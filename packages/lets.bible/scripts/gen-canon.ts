@@ -1,5 +1,5 @@
 // Regenerates src/lib/canon.ts from the BSB USX seed
-// (seed/bsb/bsb_usx/*.usx). Run with: node scripts/gen-canon.mjs
+// (seed/bsb/bsb_usx/*.usx). Run with: pnpm exec tsx scripts/gen-canon.ts
 //
 // The canon registry (book codes, slugs, names, chapter counts, aliases) is
 // derived from the seed translation so names/chapter counts stay authoritative.
@@ -14,7 +14,7 @@ const USX_DIR = join(here, '..', 'seed', 'bsb', 'USX_1');
 const OUT = join(here, '..', 'src', 'lib', 'canon.ts');
 
 // Canonical 66-book Protestant order by USFM code.
-const ORDER = [
+const ORDER: string[] = [
   'GEN',
   'EXO',
   'LEV',
@@ -84,7 +84,7 @@ const ORDER = [
 ];
 
 // Curated extra aliases (lowercase, punctuation-stripped) beyond name/abbr/code.
-const ALIASES = {
+const ALIASES: Record<string, string[]> = {
   GEN: ['gn'],
   EXO: ['ex', 'exod'],
   LEV: ['lv', 'lev'],
@@ -153,19 +153,31 @@ const ALIASES = {
   REV: ['rev', 'rv', 'apoc', 'apocalypse'],
 };
 
-const slugify = (s) => s.trim().toLowerCase().replace(/\s+/g, '-');
-const pick = (xml, style) => {
+const slugify = (s: string): string =>
+  s.trim().toLowerCase().replace(/\s+/g, '-');
+const pick = (xml: string, style: string): string => {
   const m = xml.match(new RegExp(`<para style="${style}">([^<]*)</para>`));
   return m ? m[1].trim() : '';
 };
 
-const byCode = Object.fromEntries(
+const byCode: Record<string, string> = Object.fromEntries(
   readdirSync(USX_DIR)
     .filter((f) => f.endsWith('.usx'))
     .map((f) => [f.replace('.usx', ''), f]),
 );
 
-const books = [];
+type CanonBookOut = {
+  code: string;
+  slug: string;
+  name: string;
+  longName: string;
+  testament: 'OT' | 'NT';
+  ordinal: number;
+  chapterCount: number;
+  aliases: string[];
+};
+
+const books: CanonBookOut[] = [];
 ORDER.forEach((code, i) => {
   const f = byCode[code];
   if (!f) throw new Error(`Missing USX for ${code}`);
@@ -196,7 +208,7 @@ ORDER.forEach((code, i) => {
   });
 });
 
-const ts = `// AUTO-GENERATED from the BSB USX seed (scripts/gen-canon.mjs). The 66-book
+const ts = `// AUTO-GENERATED from the BSB USX seed (scripts/gen-canon.ts). The 66-book
 // canon registry: USFM codes, url slugs, display names, chapter counts, and
 // reference-lookup aliases. Used by the reference parser (client) and the reader
 // navigation. Regenerate if the seed translation changes.
