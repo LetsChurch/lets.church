@@ -10,6 +10,56 @@ export type AnswerStreamEvent =
   | { type: 'rate-limited'; retryAfterSeconds: number };
 
 /**
+ * How long an answer may take to start streaming (retrieval, query parsing,
+ * classification). Generation itself is capped inside the answer modules.
+ * The jsonl keepalive ping (trpc.ts) stops Cloudflare's 100s idle timeout from
+ * cutting a stalled call off, so this restores that bound explicitly.
+ */
+export const ANSWER_START_DEADLINE_MS = 90_000;
+
+/**
+ * Start an answer and wait for its Response, failing with TIMEOUT after
+ * `deadlineMs`. `start` gets a signal that follows `signal` (the request's)
+ * and is also aborted at the deadline, so the answer's signal checks (e.g. it
+ * skips saving an answer nobody will see) treat it as abandoned. Pre-stream
+ * LLM calls that don't take the signal still run to completion. A Response
+ * that still arrives has its body cancelled so its generation stops instead
+ * of running for nobody.
+ */
+export async function withAnswerStartDeadline(
+  signal: AbortSignal | undefined,
+  start: (signal: AbortSignal) => Promise<Response>,
+  deadlineMs = ANSWER_START_DEADLINE_MS,
+): Promise<Response> {
+  const controller = new AbortController();
+  const onAbort = () => controller.abort(signal?.reason);
+  if (signal?.aborted) onAbort();
+  else signal?.addEventListener('abort', onAbort, { once: true });
+  const pending = start(controller.signal);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<'deadline'>((resolve) => {
+    timer = setTimeout(() => resolve('deadline'), deadlineMs);
+  });
+  try {
+    const res = await Promise.race([pending, deadline]);
+    if (res !== 'deadline') return res;
+  } finally {
+    // The listener stays: the runner keeps using `controller.signal` while
+    // it streams, so a later client abort must still reach it.
+    clearTimeout(timer);
+  }
+  controller.abort(new Error('Answer start deadline exceeded'));
+  pending.then(
+    (late) => void late.body?.cancel().catch(() => {}),
+    () => {},
+  );
+  throw new TRPCError({
+    code: 'TIMEOUT',
+    message: 'The answer took too long to start',
+  });
+}
+
+/**
  * Relay a streamed answer Response as procedure output. The answer modules
  * build plain Responses (status + streamed body); this maps them onto tRPC: 429
  * → a `rate-limited` item, 400 → BAD_REQUEST, other failures → a generic

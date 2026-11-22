@@ -1,9 +1,10 @@
 import { Combobox } from '@base-ui/react/combobox';
 import { IconCheck, IconCopy, IconRefresh, IconX } from '@tabler/icons-react';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import { createFileRoute, redirect } from '@tanstack/react-router';
+import { TRPCClientError } from '@trpc/client';
 import type { CSSProperties, ReactNode } from 'react';
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from 'use-debounce';
 import { z } from 'zod';
 
@@ -24,7 +25,7 @@ import { controlClasses } from '@/components/ui/input';
 import { showFailure } from '@/components/ui/notifications';
 import { useCopied } from '@/hooks/use-copied';
 import { idTranslator } from '@/schemas/common';
-import { useTRPC } from '@/trpc/react';
+import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 
 // Inline replacement for Mantine's <Code> — a styled inline code element.
@@ -332,7 +333,8 @@ type ResultState =
   | { status: 'pending' }
   | AnnotateOk
   | SummarizeOk
-  | { status: 'error'; error: string };
+  | { status: 'error'; error: string }
+  | { status: 'cancelled' };
 
 function LlmEvalPage() {
   const search = Route.useSearch();
@@ -428,13 +430,32 @@ function LlmEvalPage() {
     Map<string, ResultState>
   >(new Map());
 
-  const evaluateMutation = useMutation(
-    trpc.dashboard.admin.evaluateLlmModel.mutationOptions({
-      // No on{Success,Error} here — we drive per-model state updates
-      // from the per-call mutateAsync return / throw below so each
-      // card flips at its own resolution time.
-    }),
-  );
+  // One AbortController per in-flight model run. Aborting closes that run's
+  // request, and the server aborts its LLM call with it (so a cancelled run
+  // stops billing). A newer run of the same model replaces (and aborts) the
+  // older one, whose late result is then ignored.
+  const controllersRef = useRef(new Map<string, AbortController>());
+
+  const setModelState = useCallback((model: string, state: ResultState) => {
+    setResultsByModel((prev) => {
+      const next = new Map(prev);
+      next.set(model, state);
+      return next;
+    });
+  }, []);
+
+  const cancelOne = useCallback((model: string) => {
+    controllersRef.current.get(model)?.abort();
+  }, []);
+
+  const cancelAll = useCallback(() => {
+    for (const controller of controllersRef.current.values()) {
+      controller.abort();
+    }
+  }, []);
+
+  // Leaving the page cancels whatever is still running.
+  useEffect(() => cancelAll, [cancelAll]);
 
   const isAnyPending = useMemo(
     () =>
@@ -451,35 +472,47 @@ function LlmEvalPage() {
   const runOne = useCallback(
     async (model: string) => {
       if (!uploadId) return;
-      setResultsByModel((prev) => {
-        const next = new Map(prev);
-        next.set(model, { status: 'pending' });
-        return next;
-      });
+      controllersRef.current.get(model)?.abort();
+      const controller = new AbortController();
+      controllersRef.current.set(model, controller);
+      const isCurrent = () => controllersRef.current.get(model) === controller;
+      setModelState(model, { status: 'pending' });
       try {
-        const res = await evaluateMutation.mutateAsync({
-          uploadRecordId: uploadId,
-          task,
-          annotationStrategy,
-          model,
-          maxTokens,
-        });
-        setResultsByModel((prev) => {
-          const next = new Map(prev);
-          next.set(model, { status: 'ok', ...res });
-          return next;
-        });
+        // The vanilla client, not useMutation: mutateAsync takes no signal.
+        const res = await trpcClient.dashboard.admin.evaluateLlmModel.mutate(
+          {
+            uploadRecordId: uploadId,
+            task,
+            annotationStrategy,
+            model,
+            maxTokens,
+          },
+          { signal: controller.signal },
+        );
+        if (isCurrent()) setModelState(model, { status: 'ok', ...res });
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        setResultsByModel((prev) => {
-          const next = new Map(prev);
-          next.set(model, { status: 'error', error: message });
-          return next;
-        });
+        if (!isCurrent()) return;
+        if (controller.signal.aborted) {
+          setModelState(model, { status: 'cancelled' });
+          return;
+        }
+        const raw = err instanceof Error ? err.message : String(err);
+        // A tRPC error from the procedure carries `data`. A body that isn't
+        // JSON at all (e.g. a proxy's HTML error page) fails to parse instead;
+        // other data-less errors (dropped connection, abort) keep their message.
+        const message =
+          err instanceof TRPCClientError &&
+          !err.data &&
+          err.cause instanceof SyntaxError
+            ? `The server sent back a non-JSON response, likely a proxy error page (${raw})`
+            : raw;
+        setModelState(model, { status: 'error', error: message });
         showFailure({ message: `${model}: ${message}` });
+      } finally {
+        if (isCurrent()) controllersRef.current.delete(model);
       }
     },
-    [uploadId, task, annotationStrategy, maxTokens, evaluateMutation],
+    [uploadId, task, annotationStrategy, maxTokens, setModelState],
   );
 
   async function run() {
@@ -630,6 +663,11 @@ function LlmEvalPage() {
             />
 
             <div className="flex flex-wrap items-center justify-end gap-4">
+              {isAnyPending ? (
+                <Button variant="outline" color="gray" onClick={cancelAll}>
+                  Cancel all
+                </Button>
+              ) : null}
               <Button onClick={run} disabled={!canRun} loading={isAnyPending}>
                 Run evaluation
               </Button>
@@ -667,6 +705,7 @@ function LlmEvalPage() {
                     paragraphs={paragraphs}
                     paragraphsById={paragraphsById}
                     onRetry={() => void runOne(model)}
+                    onCancel={() => cancelOne(model)}
                   />
                 </div>
               ))}
@@ -684,12 +723,14 @@ function ResultCard({
   paragraphs,
   paragraphsById,
   onRetry,
+  onCancel,
 }: {
   model: string;
   state: ResultState;
   paragraphs: Array<{ id: string; order: number; text: string }>;
   paragraphsById: Map<string, { id: string; order: number; text: string }>;
   onRetry: () => void;
+  onCancel: () => void;
 }) {
   return (
     <div
@@ -734,6 +775,10 @@ function ResultCard({
               <Badge variant="light" color="red" className="mt-2.5">
                 Failed
               </Badge>
+            ) : state.status === 'cancelled' ? (
+              <Badge variant="light" color="gray" className="mt-2.5">
+                Cancelled
+              </Badge>
             ) : (
               <Badge variant="light" color="blue" className="mt-2.5">
                 Running…
@@ -744,17 +789,29 @@ function ResultCard({
             {state.status === 'ok' && state.responseText ? (
               <CopyOutputButton responseText={state.responseText} />
             ) : null}
-            <Tooltip label="Re-run this model">
-              <ActionIcon
-                variant={state.status === 'error' ? 'filled' : 'subtle'}
-                color={state.status === 'error' ? 'red' : 'gray'}
-                onClick={onRetry}
-                disabled={state.status === 'pending'}
-                aria-label="Retry"
-              >
-                <IconRefresh size={16} />
-              </ActionIcon>
-            </Tooltip>
+            {state.status === 'pending' ? (
+              <Tooltip label="Cancel this model">
+                <ActionIcon
+                  variant="subtle"
+                  color="gray"
+                  onClick={onCancel}
+                  aria-label="Cancel"
+                >
+                  <IconX size={16} />
+                </ActionIcon>
+              </Tooltip>
+            ) : (
+              <Tooltip label="Re-run this model">
+                <ActionIcon
+                  variant={state.status === 'error' ? 'filled' : 'subtle'}
+                  color={state.status === 'error' ? 'red' : 'gray'}
+                  onClick={onRetry}
+                  aria-label="Retry"
+                >
+                  <IconRefresh size={16} />
+                </ActionIcon>
+              </Tooltip>
+            )}
           </div>
         </div>
 
@@ -766,6 +823,10 @@ function ResultCard({
           <Alert color="red" variant="light">
             <Code style={{ whiteSpace: 'pre-wrap' }}>{state.error}</Code>
           </Alert>
+        ) : state.status === 'cancelled' ? (
+          <Text size="sm" c="dimmed">
+            Cancelled. Re-run to try again.
+          </Text>
         ) : state.task === 'summarize' ? (
           <div className="flex flex-col gap-3">
             <SectionLabel label="Summary" />

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   DIG_DEEPER_MAX_BODY_BYTES,
+  EVALUATE_LLM_MODEL_MAX_BODY_BYTES,
   SEARCH_ANSWER_MAX_BODY_BYTES,
   trpcMaxBodyBytes,
   WEB_TRPC_MAX_BODY_BYTES,
@@ -16,6 +17,9 @@ describe('trpcMaxBodyBytes', () => {
     );
     expect(trpcMaxBodyBytes(url('search.digDeeper'))).toBe(
       DIG_DEEPER_MAX_BODY_BYTES,
+    );
+    expect(trpcMaxBodyBytes(url('dashboard.admin.evaluateLlmModel'))).toBe(
+      EVALUATE_LLM_MODEL_MAX_BODY_BYTES,
     );
   });
 

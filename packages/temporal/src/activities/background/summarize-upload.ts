@@ -257,6 +257,8 @@ export async function runSummary(
      * `summarizeUpload` background activity.
      */
     serviceTier?: 'flex';
+    /** Aborts the LLM request (the admin eval page's cancel). */
+    signal?: AbortSignal;
   } = {},
 ): Promise<RunSummaryResult> {
   invariant(paragraphTexts.length > 0, 'runSummary: no paragraphs provided');
@@ -286,6 +288,7 @@ export async function runSummary(
   const completion = await createChatCompletionTracked({
     tracking: options.tracking,
     via: options.via ?? 'openai',
+    signal: options.signal,
     model,
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     // Same content_filter fallback hook as annotate. Most summarize prompts

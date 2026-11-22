@@ -54,6 +54,7 @@ import {
   isNull,
   ne,
   notExists,
+  notInArray,
   or,
   sql,
   sum,
@@ -242,6 +243,11 @@ const adminProcedure = authProcedure.use(async ({ ctx, next }) => {
 
 type FailedLlmRetryKind = 'annotations' | 'summaries';
 
+/** Latest-attempt outcomes that don't need an operator: a success, or a run
+ * someone cancelled on purpose. The failed lists still show cancelled runs
+ * (labelled as such), but the dashboard counts and "retry all" skip them. */
+const SETTLED_LLM_OUTCOMES = ['success', 'cancelled'];
+
 async function retryAllFailedLlmWorkflows({
   appUserId,
   kind,
@@ -283,7 +289,9 @@ async function retryAllFailedLlmWorkflows({
     .where(
       and(
         isNotNull(UploadRecord.transcribingFinishedAt),
-        outcome ? eq(LlmCall.outcome, outcome) : ne(LlmCall.outcome, 'success'),
+        outcome
+          ? eq(LlmCall.outcome, outcome)
+          : notInArray(LlmCall.outcome, SETTLED_LLM_OUTCOMES),
       ),
     );
 
@@ -450,6 +458,134 @@ async function retryAllFailedLlmWorkflows({
     retriedCount,
     skippedCount,
     failedCount,
+  };
+}
+
+const EvaluateLlmModelInputSchema = z.object({
+  uploadRecordId: IncomingIdSchema,
+  task: z.enum(['annotate', 'summarize']),
+  annotationStrategy: z.enum(['markdown', 'span-edits']).default('markdown'),
+  model: z.string().min(1),
+  // Override the activity's default output cap. Required for
+  // providers with tight output limits (e.g. DeepSeek v3.x =
+  // 8K-16K). OpenRouter rejects the request up-front when
+  // `max_tokens` exceeds the model's cap, so this is the lever
+  // for "make this model usable for this transcript".
+  maxTokens: z.number().int().positive().max(131072).optional(),
+});
+
+// The work behind the admin `evaluateLlmModel` procedure.
+async function evaluateLlmModel(
+  input: z.output<typeof EvaluateLlmModelInputSchema>,
+  signal: AbortSignal | undefined,
+) {
+  const upload = await db.query.UploadRecord.findFirst({
+    where: (t, { eq }) => eq(t.id, input.uploadRecordId),
+    columns: { id: true, title: true, description: true, channelId: true },
+  });
+  if (!upload) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'Upload not found' });
+  }
+
+  const channel = await db.query.Channel.findFirst({
+    where: (t, { eq }) => eq(t.id, upload.channelId),
+    columns: { name: true },
+  });
+  if (!channel) {
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message: 'Channel not found for upload',
+    });
+  }
+
+  const paragraphs = await db
+    .select({
+      id: TranscriptParagraph.id,
+      order: TranscriptParagraph.order,
+      text: TranscriptParagraph.text,
+      words: TranscriptParagraph.words,
+    })
+    .from(TranscriptParagraph)
+    .where(eq(TranscriptParagraph.uploadRecordId, input.uploadRecordId))
+    .orderBy(TranscriptParagraph.order);
+  moduleLogger.info(
+    {
+      uploadRecordId: input.uploadRecordId,
+      context: { paragraphCount: paragraphs.length },
+    },
+    'evaluateLlmModel paragraph lookup',
+  );
+  if (paragraphs.length === 0) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message:
+        'Upload has no transcript paragraphs — cannot evaluate models against it',
+    });
+  }
+
+  const metadata = {
+    channelName: channel.name,
+    title: upload.title,
+    description: upload.description,
+  };
+
+  if (input.task === 'annotate') {
+    const options = {
+      maxTokens: input.maxTokens,
+      signal,
+      // The eval page runs arbitrary, possibly non-OpenAI models — route it
+      // through OpenRouter (production annotate runs OpenAI-direct).
+      via: 'openrouter' as const,
+      tracking: {
+        activity: 'evalAnnotate',
+        uploadRecordId: input.uploadRecordId,
+      },
+    };
+    const r =
+      input.annotationStrategy === 'span-edits'
+        ? await runAnnotationEdits(paragraphs, metadata, input.model, options)
+        : {
+            ...(await runAnnotation(
+              paragraphs,
+              metadata,
+              input.model,
+              options,
+            )),
+            editDiagnostics: null,
+          };
+    return {
+      task: 'annotate' as const,
+      annotationStrategy: input.annotationStrategy,
+      editDiagnostics: r.editDiagnostics,
+      annotations: r.annotations,
+      stats: r.stats,
+      prompt: r.prompt,
+      responseText: r.responseText,
+      skippedItems: r.skippedItems,
+    };
+  }
+  const r = await runSummary(
+    paragraphs.map((p) => p.text),
+    metadata,
+    input.model,
+    {
+      maxTokens: input.maxTokens,
+      signal,
+      // Eval runs arbitrary models via OpenRouter (prod summarize is direct).
+      via: 'openrouter',
+      tracking: {
+        activity: 'evalSummarize',
+        uploadRecordId: input.uploadRecordId,
+      },
+    },
+  );
+  return {
+    task: 'summarize' as const,
+    summary: r.summary,
+    searchSummary: r.searchSummary,
+    stats: r.stats,
+    prompt: r.prompt,
+    responseText: r.responseText,
   };
 }
 
@@ -3743,7 +3879,8 @@ export const adminRouter = router({
   /** Count of failed-annotations matching `getFailedAnnotations` — backs
    * the admin-dashboard badge so the surface only shows up when there's
    * something to act on. Keeps the same join semantics as the list
-   * procedure so the count matches what `getFailedAnnotations` returns. */
+   * procedure, minus cancelled runs, which the list shows but which need no
+   * action. */
   getFailedAnnotationsCount: adminProcedure.query(async () => {
     const rows = await db
       .select({ cnt: count() })
@@ -3770,7 +3907,7 @@ export const adminRouter = router({
       .where(
         and(
           isNotNull(UploadRecord.transcribingFinishedAt),
-          ne(LlmCall.outcome, 'success'),
+          notInArray(LlmCall.outcome, SETTLED_LLM_OUTCOMES),
         ),
       );
     return rows[0]?.cnt ?? 0;
@@ -3914,7 +4051,7 @@ export const adminRouter = router({
       .where(
         and(
           isNotNull(UploadRecord.transcribingFinishedAt),
-          ne(LlmCall.outcome, 'success'),
+          notInArray(LlmCall.outcome, SETTLED_LLM_OUTCOMES),
         ),
       );
     return rows[0]?.cnt ?? 0;
@@ -4490,23 +4627,15 @@ export const adminRouter = router({
   // fast models render first, slow ones don't block the rest. Read-only:
   // does NOT touch the upload's persisted summary / annotations.
   evaluateLlmModel: adminProcedure
-    .input(
-      z.object({
-        uploadRecordId: IncomingIdSchema,
-        task: z.enum(['annotate', 'summarize']),
-        annotationStrategy: z
-          .enum(['markdown', 'span-edits'])
-          .default('markdown'),
-        model: z.string().min(1),
-        // Override the activity's default output cap. Required for
-        // providers with tight output limits (e.g. DeepSeek v3.x =
-        // 8K-16K). OpenRouter rejects the request up-front when
-        // `max_tokens` exceeds the model's cap, so this is the lever
-        // for "make this model usable for this transcript".
-        maxTokens: z.number().int().positive().max(131072).optional(),
-      }),
-    )
-    .mutation(async ({ ctx, input }) => {
+    .input(EvaluateLlmModelInputSchema)
+    // Routed through httpBatchStreamLink (see trpc/react.tsx) so the
+    // response starts at once and the jsonl ping (trpc.ts) keeps it alive:
+    // a full-transcript run on a slow or reasoning model easily exceeds
+    // Cloudflare's 100s origin timeout, which otherwise swaps in its HTML 524
+    // page (`Unexpected token '<' ... is not valid JSON` on the client).
+    // `signal` fires when the request is aborted (the page's Cancel, or
+    // leaving the page), which aborts the in-flight LLM request.
+    .mutation(async ({ ctx, input, signal }) => {
       moduleLogger.info(
         {
           appUserId: ctx.session.appUserId,
@@ -4515,118 +4644,7 @@ export const adminRouter = router({
         },
         'Evaluating LLM model',
       );
-
-      const upload = await db.query.UploadRecord.findFirst({
-        where: (t, { eq }) => eq(t.id, input.uploadRecordId),
-        columns: { id: true, title: true, description: true, channelId: true },
-      });
-      if (!upload) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'Upload not found' });
-      }
-
-      const channel = await db.query.Channel.findFirst({
-        where: (t, { eq }) => eq(t.id, upload.channelId),
-        columns: { name: true },
-      });
-      if (!channel) {
-        throw new TRPCError({
-          code: 'INTERNAL_SERVER_ERROR',
-          message: 'Channel not found for upload',
-        });
-      }
-
-      const paragraphs = await db
-        .select({
-          id: TranscriptParagraph.id,
-          order: TranscriptParagraph.order,
-          text: TranscriptParagraph.text,
-          words: TranscriptParagraph.words,
-        })
-        .from(TranscriptParagraph)
-        .where(eq(TranscriptParagraph.uploadRecordId, input.uploadRecordId))
-        .orderBy(TranscriptParagraph.order);
-      moduleLogger.info(
-        {
-          uploadRecordId: input.uploadRecordId,
-          context: { paragraphCount: paragraphs.length },
-        },
-        'evaluateLlmModel paragraph lookup',
-      );
-      if (paragraphs.length === 0) {
-        throw new TRPCError({
-          code: 'BAD_REQUEST',
-          message:
-            'Upload has no transcript paragraphs — cannot evaluate models against it',
-        });
-      }
-
-      const metadata = {
-        channelName: channel.name,
-        title: upload.title,
-        description: upload.description,
-      };
-
-      if (input.task === 'annotate') {
-        const options = {
-          maxTokens: input.maxTokens,
-          // The eval page runs arbitrary, possibly non-OpenAI models — route it
-          // through OpenRouter (production annotate runs OpenAI-direct).
-          via: 'openrouter' as const,
-          tracking: {
-            activity: 'evalAnnotate',
-            uploadRecordId: input.uploadRecordId,
-          },
-        };
-        const r =
-          input.annotationStrategy === 'span-edits'
-            ? await runAnnotationEdits(
-                paragraphs,
-                metadata,
-                input.model,
-                options,
-              )
-            : {
-                ...(await runAnnotation(
-                  paragraphs,
-                  metadata,
-                  input.model,
-                  options,
-                )),
-                editDiagnostics: null,
-              };
-        return {
-          task: 'annotate' as const,
-          annotationStrategy: input.annotationStrategy,
-          editDiagnostics: r.editDiagnostics,
-          annotations: r.annotations,
-          stats: r.stats,
-          prompt: r.prompt,
-          responseText: r.responseText,
-          skippedItems: r.skippedItems,
-        };
-      }
-      const r = await runSummary(
-        paragraphs.map((p) => p.text),
-        metadata,
-        input.model,
-        {
-          maxTokens: input.maxTokens,
-          // Eval runs arbitrary models via OpenRouter (prod summarize is direct).
-          via: 'openrouter',
-          tracking: {
-            activity: 'evalSummarize',
-            uploadRecordId: input.uploadRecordId,
-          },
-        },
-      );
-      return {
-        task: 'summarize' as const,
-        summary: r.summary,
-        searchSummary: r.searchSummary,
-        stats: r.stats,
-        prompt: r.prompt,
-        responseText: r.responseText,
-      };
+      return evaluateLlmModel(input, signal);
     }),
 
   // Loader for the LLM-eval page's upload picker. Used both to seed the

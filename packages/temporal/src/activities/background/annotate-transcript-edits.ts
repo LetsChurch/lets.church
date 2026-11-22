@@ -1029,6 +1029,7 @@ export async function runAnnotationEdits(
     const completion = await createChatCompletionTracked({
       tracking: options.tracking,
       via: options.via ?? 'openai',
+      signal: options.signal,
       model,
       ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
       fallbackModel:

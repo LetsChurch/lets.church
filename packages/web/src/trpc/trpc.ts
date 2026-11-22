@@ -13,7 +13,14 @@ const moduleLogger = logger.child({
   module: 'trpc/trpc',
 });
 
-const t = initTRPC.context<Context>().create({ transformer: superjson });
+const t = initTRPC.context<Context>().create({
+  transformer: superjson,
+  // Responses on the streaming link (httpBatchStreamLink, see trpc/react.tsx)
+  // send a whitespace ping while a result is pending. Prod sits behind a
+  // Cloudflare tunnel that replaces a response silent for 100s with its HTML
+  // 524 page, which slow calls like the admin LLM eval used to hit.
+  jsonl: { pingMs: 20_000 },
+});
 
 export const router = t.router;
 

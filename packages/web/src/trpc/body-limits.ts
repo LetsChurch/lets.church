@@ -13,13 +13,17 @@ export const SEARCH_ANSWER_MAX_BODY_BYTES = 96 * 1024;
 // JSON/tRPC framing. This preserves the documented conversation limits.
 export const DIG_DEEPER_MAX_BODY_BYTES = 1_310_720;
 
+// The admin LLM eval's input is an id, two enums, a model id and a number.
+export const EVALUATE_LLM_MODEL_MAX_BODY_BYTES = 16 * 1024;
+
 // Procedures with a far tighter body cap than the 129 MiB default (which exists
-// only for the bulk CSV import). The streaming AI answers take small, bounded
-// inputs, and capping their bodies keeps an oversized POST from being buffered
+// only for the bulk CSV import). The streaming AI answers and the LLM eval take
+// small, bounded inputs, and capping their bodies keeps an oversized POST from being buffered
 // and parsed before input validation would reject it.
 const PROCEDURE_MAX_BODY_BYTES: Record<string, number> = {
   'search.answer': SEARCH_ANSWER_MAX_BODY_BYTES,
   'search.digDeeper': DIG_DEEPER_MAX_BODY_BYTES,
+  'dashboard.admin.evaluateLlmModel': EVALUATE_LLM_MODEL_MAX_BODY_BYTES,
 };
 
 /**

@@ -319,7 +319,7 @@ async function settleStartedLlmCall(
  *   - `llm.chat.completions.create` throws    → `create_failed` (token
  *     counts are null because the SDK doesn't expose usage on a throw,
  *     but a row still lands so the failure shows up in audit
- *     aggregates).
+ *     aggregates), or `cancelled` when the call's signal was aborted.
  *
  * Temporal activity retries each create their own completion + their own
  * row (intentional: each retry is a separately billable call). Do not
@@ -371,6 +371,8 @@ export type CreateTrackedChatCompletionArgs =
      * (`openai/…`) in `llm_call` either way, so cost lookups don't care.
      */
     via?: 'openai' | 'openrouter';
+    /** Aborts the request, e.g. when the admin LLM-eval page cancels a run. */
+    signal?: AbortSignal;
   };
 
 export async function createChatCompletionTracked(
@@ -429,6 +431,7 @@ async function createChatCompletionTrackedAttempt(
     fallbackModel,
     via = 'openai',
     service_tier: serviceTier,
+    signal,
     ...createArgs
   } = args;
   if (
@@ -468,9 +471,8 @@ async function createChatCompletionTrackedAttempt(
 
   let completion: OpenAI.ChatCompletion;
   try {
-    completion = await client.chat.completions.create(
-      requestBody,
-      isFallbackAttempt
+    completion = await client.chat.completions.create(requestBody, {
+      ...(isFallbackAttempt
         ? {
             // One fallback invocation must mean one OpenRouter HTTP request.
             // Temporal owns durable retries and records each attempt separately.
@@ -483,8 +485,9 @@ async function createChatCompletionTrackedAttempt(
               timeout: FLEX_REQUEST_TIMEOUT_MS,
               maxRetries: 0,
             }
-          : undefined,
-    );
+          : {}),
+      ...(signal ? { signal } : {}),
+    });
   } catch (err) {
     await settleStartedLlmCall(startedCall, {
       promptTokens: null,
@@ -492,7 +495,8 @@ async function createChatCompletionTrackedAttempt(
       providerCostUsd: null,
       durationMs: Date.now() - t0,
       finishReason: null,
-      outcome: 'create_failed',
+      // A caller's cancellation isn't a provider failure.
+      outcome: signal?.aborted ? 'cancelled' : 'create_failed',
       errorMessage: err instanceof Error ? err.message : String(err),
     });
     throw err;
@@ -551,6 +555,7 @@ async function createChatCompletionTrackedAttempt(
           tracking,
           guards,
           fallbackModel: null,
+          signal,
         },
         true,
       );

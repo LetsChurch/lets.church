@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { type AnswerStreamEvent, relayAnswer } from './answer-relay';
+import {
+  type AnswerStreamEvent,
+  relayAnswer,
+  withAnswerStartDeadline,
+} from './answer-relay';
 
 function chunkedResponse(text: string, chunkSize = 1): Response {
   const bytes = new TextEncoder().encode(text);
@@ -65,5 +69,84 @@ describe('relayAnswer', () => {
       code: 'INTERNAL_SERVER_ERROR',
       message: 'Failed to generate answer',
     });
+  });
+});
+
+describe('withAnswerStartDeadline', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('passes through a Response that arrives in time', async () => {
+    const response = new Response('ok');
+    await expect(
+      withAnswerStartDeadline(
+        undefined,
+        () => Promise.resolve(response),
+        1_000,
+      ),
+    ).resolves.toBe(response);
+  });
+
+  it('times out, aborts the runner, then cancels a late body', async () => {
+    vi.useFakeTimers();
+    let cancelled = false;
+    let resolveLate!: (r: Response) => void;
+    let runnerSignal!: AbortSignal;
+
+    const result = withAnswerStartDeadline(
+      undefined,
+      (s) => {
+        runnerSignal = s;
+        return new Promise<Response>((r) => {
+          resolveLate = r;
+        });
+      },
+      1_000,
+    );
+    const assertion = expect(result).rejects.toMatchObject({
+      code: 'TIMEOUT',
+    });
+    await vi.advanceTimersByTimeAsync(1_000);
+    await assertion;
+    expect(runnerSignal.aborted).toBe(true);
+
+    resolveLate(
+      new Response(
+        new ReadableStream({
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      ),
+    );
+    await vi.runAllTimersAsync();
+    expect(cancelled).toBe(true);
+  });
+
+  it('keeps forwarding the request signal after the Response arrives', async () => {
+    const request = new AbortController();
+    let runnerSignal!: AbortSignal;
+    await withAnswerStartDeadline(
+      request.signal,
+      (s) => {
+        runnerSignal = s;
+        return Promise.resolve(new Response('ok'));
+      },
+      1_000,
+    );
+    expect(runnerSignal.aborted).toBe(false);
+    request.abort();
+    expect(runnerSignal.aborted).toBe(true);
+  });
+
+  it('passes through a rejection that happens in time', async () => {
+    await expect(
+      withAnswerStartDeadline(
+        undefined,
+        () => Promise.reject(new Error('boom')),
+        1_000,
+      ),
+    ).rejects.toThrow('boom');
   });
 });

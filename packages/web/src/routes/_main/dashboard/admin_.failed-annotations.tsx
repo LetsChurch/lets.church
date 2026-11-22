@@ -237,9 +237,15 @@ function RouteComponent() {
                   </Text>
                 </Table.Td>
                 <Table.Td>
-                  <Badge color="red" size="sm">
-                    {upload.lastAttempt.outcome}
-                  </Badge>
+                  {upload.lastAttempt.outcome === 'cancelled' ? (
+                    <Badge color="gray" size="sm">
+                      canceled
+                    </Badge>
+                  ) : (
+                    <Badge color="red" size="sm">
+                      {upload.lastAttempt.outcome}
+                    </Badge>
+                  )}
                 </Table.Td>
                 <Table.Td>
                   <Code>{upload.lastAttempt.model}</Code>

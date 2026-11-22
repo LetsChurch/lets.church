@@ -11,7 +11,6 @@ import {
   createTRPCClient,
   httpBatchLink,
   httpBatchStreamLink,
-  httpLink,
   splitLink,
 } from '@trpc/client';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
@@ -67,43 +66,32 @@ const sharedLinkOpts = {
   },
 };
 
-// Procedures that stream their output (async generators yielding answer
-// chunks). Only `httpBatchStreamLink` can deliver an AsyncIterable to the
-// caller (used here with one call per request); every other call keeps the
-// plain batching link. Must match the
-// procedure names in trpc/procedures/search-ai.ts.
-const STREAMING_PATHS = new Set(['search.answer', 'search.digDeeper']);
+// Procedures sent over `httpBatchStreamLink` (one call per request): those
+// that stream their output (async generators yielding answer chunks; only this
+// link can deliver an AsyncIterable to the caller) and long-running ones that
+// need the server's jsonl keepalive ping (see trpc.ts) to outlast Cloudflare's
+// 100s origin timeout. Every other call keeps the plain batching link. Must
+// match the procedure names in trpc/procedures/search-ai.ts and
+// dashboard/admin.ts, and each needs a body cap in trpc/body-limits.ts.
+const STREAMING_PATHS = new Set([
+  'search.answer',
+  'search.digDeeper',
+  // Not a generator, but a slow one: the stream link starts the response at
+  // once and the server's jsonl ping (trpc.ts) keeps it under Cloudflare's
+  // 100s origin timeout. One call per request (maxItems: 1 below) also keeps
+  // each model's card resolving independently.
+  'dashboard.admin.evaluateLlmModel',
+]);
 
 export const trpcClient = createTRPCClient<AppRouter>({
   links: [
-    // Route long-running LLM-eval calls through the non-batching httpLink
-    // so each per-model mutation gets its own HTTP request and resolves
-    // independently. Without this, the default httpBatchLink bundles all
-    // N parallel mutateAsync calls into one HTTP POST that only responds
-    // after the slowest model finishes — even though tRPC processes the
-    // batch entries concurrently server-side, the client can't render
-    // any card until all of them are done. Everything else stays batched.
-    //
-    // NOTE: the path string below must stay in lockstep with the
-    // procedure name in
-    // `packages/web/src/trpc/procedures/dashboard/admin.ts`. If
-    // `evaluateLlmModel` gets renamed, this string-match silently
-    // falls through to the batching path and the eval-page UX
-    // regresses to "blocks until the slowest model finishes". Update
-    // both sides together.
     splitLink({
       condition: (op) => STREAMING_PATHS.has(op.path),
       // One call per request: a batch shares a single HTTP request, so
       // aborting one answer (a new query, StrictMode's remount) couldn't stop
       // it server-side.
       true: httpBatchStreamLink({ ...sharedLinkOpts, maxItems: 1 }),
-      false: splitLink({
-        condition: (op) =>
-          op.type === 'mutation' &&
-          op.path === 'dashboard.admin.evaluateLlmModel',
-        true: httpLink(sharedLinkOpts),
-        false: httpBatchLink(sharedLinkOpts),
-      }),
+      false: httpBatchLink(sharedLinkOpts),
     }),
   ],
 });

@@ -207,6 +207,8 @@ export type RunAnnotationOptions = {
    * keep their defaults. Not forwarded to the content-filter fallback.
    */
   reasoningEffort?: OpenAI.ReasoningEffort;
+  /** Aborts the LLM request (the admin eval page's cancel). */
+  signal?: AbortSignal;
 };
 
 // One skipped inline annotation: the model asked to wrap this span but
@@ -824,6 +826,7 @@ export async function runAnnotation(
   const completion = await createChatCompletionTracked({
     tracking: options.tracking,
     via: options.via ?? 'openai',
+    signal: options.signal,
     model,
     ...(options.serviceTier ? { service_tier: options.serviceTier } : {}),
     ...(options.reasoningEffort

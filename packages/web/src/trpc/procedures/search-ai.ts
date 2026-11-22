@@ -9,7 +9,7 @@ import {
   searchAnswerInputSchema,
 } from '@/ai/search-answer.server';
 
-import { relayAnswer } from '../answer-relay';
+import { relayAnswer, withAnswerStartDeadline } from '../answer-relay';
 import { publicProcedure } from '../trpc';
 
 // The AI answer procedures. Both stream and are routed through
@@ -22,11 +22,13 @@ export const searchAiProcedures = {
     .input(searchAnswerInputSchema)
     .mutation(async function* ({ ctx, input, signal }) {
       yield* relayAnswer(
-        await runSearchAnswer(input, {
-          headers: ctx.req.headers,
-          signal: signal ?? new AbortController().signal,
-          appUserId: ctx.session?.appUserId ?? null,
-        }),
+        await withAnswerStartDeadline(signal, (answerSignal) =>
+          runSearchAnswer(input, {
+            headers: ctx.req.headers,
+            signal: answerSignal,
+            appUserId: ctx.session?.appUserId ?? null,
+          }),
+        ),
       );
     }),
 
@@ -35,11 +37,13 @@ export const searchAiProcedures = {
     .input(digDeeperInputSchema)
     .mutation(async function* ({ ctx, input, signal }) {
       yield* relayAnswer(
-        await runDigDeeperTurn(input, {
-          headers: ctx.req.headers,
-          signal: signal ?? new AbortController().signal,
-          appUserId: ctx.session?.appUserId ?? null,
-        }),
+        await withAnswerStartDeadline(signal, (answerSignal) =>
+          runDigDeeperTurn(input, {
+            headers: ctx.req.headers,
+            signal: answerSignal,
+            appUserId: ctx.session?.appUserId ?? null,
+          }),
+        ),
       );
     }),
 
