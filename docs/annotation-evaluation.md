@@ -6,6 +6,8 @@ The annotation activity (`packages/temporal/src/activities/background/annotate-t
 
 This document is the reference for evaluating that prompt — verifying that changes don't regress, and qualifying new candidate models before swapping them into the activity. Scripture references are also found by deterministic layers merged with the prompt's links; see `docs/scripture-references.md` for those and their gold-set eval (`just eval-scripture-refs`).
 
+To decide whether a new model is worth switching to, follow [Qualifying a new model](#qualifying-a-new-model).
+
 There are four evaluation surfaces:
 
 1. **In-app eval page** at `/dashboard/admin/llm-eval` (admin-only). Runs one upload against up to eight models in parallel, with a choice of production full-transcript annotations or experimental source-span edits with targeted repair. Does not write annotations to the DB, but every chat-completion call is logged to the `llm_call` table with `activity='evalAnnotate'` / `'evalSummarize'` so cost is captured. Use when comparing models and annotation strategies.
@@ -165,6 +167,150 @@ just eval-annotation-models --models openai/gpt-6-luna --item <upload-uuid>
 ```
 
 Each result records requested and concrete model IDs, timestamps, structural validity, resolved annotations, raw output, span-repair diagnostics, tokens, latency, gold-case details, and a list-price estimate. `summary.json` excludes the large raw response bodies. Pricing uses the live catalog's applicable prompt-token tier and audited prompt/completion counts. It assumes uncached input because the activity result does not expose cache-read tokens; therefore it is an estimated list price, not an invoice total.
+
+## Qualifying a new model
+
+Use this procedure when asked whether a new OpenRouter model is worth switching to, or which models "in this class" are worth testing. It has four stages: shortlist, gold matrix, production-parity check, write-up. Each stage drops candidates, so the later, slower stages run on fewer models.
+
+### 1. Shortlist from the live catalog
+
+Do not pick models from memory. The catalog changes weekly. Fetch it and price each model against a real annotate workload: about 11k prompt tokens and 7–9k completion tokens for a 45-minute sermon at Luna's token usage.
+
+```sh
+curl -s https://openrouter.ai/api/v1/models -o /tmp/models.json
+python3 - <<'EOF'
+import json, time
+for m in json.load(open('/tmp/models.json'))['data']:
+    p = m.get('pricing', {})
+    try: pin, pout = float(p['prompt']), float(p['completion'])
+    except (KeyError, ValueError): continue
+    if pin <= 0 or pout <= 0: continue
+    out = (m.get('top_provider') or {}).get('max_completion_tokens') or 0
+    cost = 11_000 * pin + 8_000 * pout
+    if cost < 0.012 and (m.get('context_length') or 0) >= 64_000:
+        print(f"${cost:.4f} {m['id']:50s} maxout={out} {time.strftime('%Y-%m', time.gmtime(m['created']))}")
+EOF
+```
+
+Keep recent general-purpose models whose cost is close to the current production model's. Drop:
+
+- models with a maximum output below about 32k tokens, because the full-transcript strategy echoes the whole transcript, and a long sermon needs 12–15k output tokens before any reasoning (Gemma 4 31B, at 16k, is borderline);
+- models more than about a year old, models under about 10B parameters, and coder, vision, guard and roleplay fine-tunes;
+- `:batch` variants as separate candidates. They are the same model at half price, so note them only as a cost option for background annotation.
+
+The price here is a floor. Reasoning models spend 25–50k completion tokens on hidden reasoning where Luna spends 4–9k, so their real cost was 2–5× this estimate in the November 2026 run. Judge cost from the stage 2 and 3 results, never from the catalog alone.
+
+### 2. Gold-corpus matrix
+
+Run the shortlist through the [reproducible model matrix](#reproducible-model-matrix), including the production model as a baseline in the same run:
+
+```sh
+just eval-annotation-models \
+  --models openai/gpt-6-luna,<candidate>,<candidate> \
+  --strategies markdown --max-tokens 65536 \
+  --output /seed-data/eval/annotation-models-YYYYMMDD --dry-run
+```
+
+Use `--max-tokens 65536` so reasoning models are not failed for running out of room. Record which ones needed more than 32768, because production uses `DEFAULT_ANNOTATION_MAX_TOKENS` (32768) and would fail on them. Drop any model with failed runs, silent summarization, or clearly lower gold recall than the baseline.
+
+### 3. Production-parity check on real sermons
+
+The gold corpus has three sermons. Also check the survivors on uploads production has already annotated, comparing each model with what production stored. Pick at least one long upload (130+ paragraphs, more than 12k completion tokens in its production `llm_call`) and one shorter one. The long one is where output caps and recall fall apart.
+
+The commands below use three values that depend on the machine. This repo doesn't define them, so set them before you start. If you can't tell how to reach production read-only, ask rather than guess.
+
+- `PROD`: a command that runs one SQL statement, given as its last argument, read-only against the production database and prints unaligned, tuples-only output (`psql -Atc`). Only read from prod. Never write to it, and never create files on its hosts.
+- `DEV`: a `psql` command for this checkout's dev database, with write access and without `-c`, for example `psql "<dev database URL>" -v ON_ERROR_STOP=1`. The commands below add `-Atc` themselves or pipe SQL in on stdin.
+- `BASE`: the URL of this checkout's dev web app.
+
+Run every command below from a scratch directory outside the repository. The exports hold production data, and the run outputs and cookie jar don't belong in the repo, so none of these files should be anywhere they could be committed.
+
+**Find candidates (read-only, prod).**
+
+```sh
+$PROD "select u.id, left(u.title,70),
+  (select count(*) from transcript_paragraph p where p.upload_record_id=u.id) paras,
+  (select model||' in='||prompt_tokens||' out='||completion_tokens from llm_call l
+    where l.upload_record_id=u.id and l.activity='annotateTranscript' and l.outcome='success'
+    order by created_at desc limit 1) last_annotate
+  from upload_record u where u.title ilike '%<topic>%' and u.transcribing_finished_at is not null
+  order by u.created_at desc limit 15"
+```
+
+**Copy them into dev.** Export the channel, the upload, the paragraphs _with_ `words`, and the production annotations. The eval matches keywords and Bible spans against `transcript_paragraph.words`, so an import without words returns zero keywords and makes every model look broken. Drop the embedding columns, which the eval doesn't need, and reassign user references to the dev admin. Prod and dev have the same columns in a different order, so go through JSON rather than `COPY`. Write the SQL to a file rather than interpolating JSON on the command line, because zsh's `echo` rewrites `\n` escapes.
+
+```sh
+IDS="'<upload-id>','<upload-id>'"
+$PROD "select jsonb_agg(to_jsonb(c) - 'approved_by_id') from channel c
+  where id in (select channel_id from upload_record where id in ($IDS))" > channel.json
+$PROD "select jsonb_agg((to_jsonb(u) - array(select k from jsonb_object_keys(to_jsonb(u)) k where k like '%embedding%'))
+  - 'upload_finalized_by_id' - 'storage_move_id') from upload_record u where id in ($IDS)" > upload.json
+$PROD "select jsonb_agg(to_jsonb(p) - 'embedding' - 'speaker_embedding')
+  from transcript_paragraph p where upload_record_id in ($IDS)" > paras.json
+$PROD "select jsonb_agg(jsonb_build_object('upload',p.upload_record_id,'order',p.\"order\",
+  'kind',a.kind,'span',a.raw_span,'metadata',a.metadata))
+  from annotation a join transcript_paragraph p on p.id=a.paragraph_id
+  where p.upload_record_id in ($IDS)" > prod-annotations.json
+
+ADMIN=$($DEV -Atc "select id from app_user where username='admin'")
+python3 - "$ADMIN" <<'EOF'
+import sys
+admin = sys.argv[1]
+j = lambda f: open(f).read().strip()
+open('import.sql', 'w').write(f"""begin;
+insert into channel select * from jsonb_populate_recordset(null::channel, $J${j('channel.json')}$J$) on conflict (id) do nothing;
+insert into upload_record select * from jsonb_populate_recordset(null::upload_record,
+  (select jsonb_agg(e || jsonb_build_object('app_user_id', '{admin}')) from jsonb_array_elements($J${j('upload.json')}$J$) e))
+  on conflict (id) do nothing;
+insert into transcript_paragraph select * from jsonb_populate_recordset(null::transcript_paragraph, $J${j('paras.json')}$J$) on conflict (id) do nothing;
+commit;
+""")
+EOF
+$DEV < import.sql
+```
+
+**Run every model on every upload** through the eval endpoint. This is the same code path as the eval page, without the browser. Each call takes up to 10 minutes, so run them in parallel. Use a placeholder (`-`) for an empty max-tokens field, because `xargs -L` treats a line that ends in a blank as continued on the next line.
+
+```sh
+curl -sk -c cj -H 'content-type: application/json' -H "origin: $BASE" -X POST "$BASE/trpc/auth.login?batch=1" \
+  -d '{"0":{"json":{"id":"admin","password":"password","hcaptchaToken":"10000000-aaaa-bbbb-cccc-000000000001"}}}'
+
+cat > run.sh <<EOF
+#!/bin/bash
+m=\$1; u=\$2; tag=\$3; mt=\$4; [ "\$mt" = "-" ] && mt=""
+extra=""; [ -n "\$mt" ] && extra=",\"maxTokens\":\$mt"
+curl -sk -b cj -m 900 -H 'content-type: application/json' -H 'origin: $BASE' -X POST \
+  '$BASE/trpc/dashboard.admin.evaluateLlmModel?batch=1' \
+  -d "{\"0\":{\"json\":{\"uploadRecordId\":\"\$u\",\"task\":\"annotate\",\"model\":\"\$m\"\$extra}}}" \
+  -o "out/\$(echo \$m | tr '/:' '__')__\$tag.json"
+EOF
+chmod +x run.sh && mkdir -p out
+# jobs.txt: one "model upload-id tag max-tokens-or-dash" per line
+xargs -P 16 -L 1 ./run.sh < jobs.txt
+```
+
+Each output file is a tRPC batch response. On success, `[0].result.data.json` holds `annotations` (`paragraphId`, `kind`, `rawSpan`, `metadata`), `stats` (counts, `durationMs`, tokens, `costUsd`) and `skippedItems`. On failure, `[0].error.json.message` holds the error. Rerun any run that ended with `finish_reason=length` at `"maxTokens":65536` before judging it.
+
+**Compare with production.** For each run, map `paragraphId` to paragraph order and compute, against `prod-annotations.json`:
+
+- **Bible-reference agreement:** F1 and recall over the set of `(book, chapter, verse)`. Compare those three fields only, since `source: "detected"` and `endVerse` vary between runs.
+- **Keyword agreement:** F1 over the lowercased keyword spans.
+- **Outline:** the number of headings, and the share of production's section starts that have a model heading within ±2 paragraphs. Also read the heading titles.
+- **Cost and speed:** `stats.costUsd` (null for some Anthropic routes, so estimate it from tokens and catalog prices), `completionTokens` and `durationMs`.
+
+### 4. Interpreting and reporting
+
+- **Production is not ground truth.** Production's annotations came from an earlier production-model run, so agreement means "agrees with a Luna run". A fresh Luna run in the same batch shows how much Luna disagrees with itself. In November 2026, Luna reached only 0.56 Bible recall against its own stored run on the long sermon, so differences smaller than that variation mean nothing. Spot-check references that only the candidate found before counting them against it. Many are real.
+- **Outline depth is a real difference.** Several models put 20–35 flat level-1 headings on a 139-paragraph sermon where production has 6–9. The titles can be good and still too granular for navigation.
+- **A model that needs more than 32768 completion tokens** can't switch in without raising the production cap, and it costs accordingly.
+- **Speed matters less in the background, but not without limit.** Annotation is a background job, so 2–3 minutes is acceptable, but 7–10 minutes per sermon (Qwen 3.8 Flash) is not.
+- **One run per model per sermon is a screen, not a verdict.** Before recommending a switch, repeat the comparison on 15–20 uploads covering the formats in [Picking a corpus](#picking-a-corpus), and check the [acceptance criteria](#acceptance-criteria).
+
+Report a table with, for each model: Bible agreement, keyword agreement, outline heading count, time, real cost per run, and whether it needed more than 32k tokens. Follow it with a recommendation: keep, trial further, or rule out, each with a reason. List the limitations too: run count, production as the reference, and estimated costs.
+
+### Last run (November 2026)
+
+Two sermons, one run each, compared with stored production annotations: none of 13 candidates clearly beat `openai/gpt-6-luna` on quality, cost, speed and reliability together. `tencent/hy4-flash` had the best Bible and keyword agreement at a similar cost (about $0.004 per run), but took 2–2.5 minutes and produced over-granular outlines (28 headings vs production's 9), so it is the one candidate worth a wider trial. `anthropic/claude-haiku-5.5` had strong Bible recall but almost no keywords, at about twice the cost. Ruled out: Gemma 4 26B and 31B, `bytedance-seed/seed-2.0-mini` (each caught only about a third of the Bible references on the long sermon), `nvidia/nemotron-3.5-lightning` (no outline or empty output), `deepseek/deepseek-v4.1-flash` and `z-ai/glm-5.3-flash` (each still ran out of tokens at 65k), `qwen/qwen3.8-flash` (7–10 minutes per sermon), `thinkingmachines/inkling-2-mini` (5–6 minutes, $0.013–0.015), `minimax/minimax-m3.1-flash` (35 headings, up to $0.018) and `meta/muse-ember` (weak on the long sermon). Re-test them only once a newer version is out.
 
 ## Direct OpenRouter testing (for prompt iteration)
 
