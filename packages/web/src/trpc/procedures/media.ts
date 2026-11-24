@@ -257,6 +257,7 @@ export const mediaProcedures = {
           downloadsEnabled: true,
           license: true,
           transcribingFinishedAt: true,
+          storyboardGeneratedAt: true,
           visibility: true,
           // Live broadcast fields. While `isLiveBroadcast` is set and the CDN
           // variants haven't landed yet, the player streams Mux's live HLS via
@@ -745,6 +746,14 @@ export const mediaProcedures = {
         isLive: isActivelyLive,
         peaksJsonUrl,
         peaksDatUrl,
+        // Timeline preview frames, served same-origin (see the
+        // /media/$mediaId/storyboard.vtt route) so the player's text track
+        // loads without CORS. Only once the storyboard exists, and never for
+        // Mux playback, whose timeline isn't ours.
+        storyboardUrl:
+          media.storyboardGeneratedAt && hasVideo && !servingMux
+            ? `/media/${OutgoingIdSchema.parse(media.id)}/storyboard.vtt`
+            : null,
         width,
         height,
         downloadsEnabled,

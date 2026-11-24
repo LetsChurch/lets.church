@@ -53,6 +53,10 @@ export {
   donationYearEndStatementWorkflow,
 } from './donation-year-end-statements';
 export { generatePeaksWorkflow } from './generate-peaks';
+export {
+  backfillStoryboardsWorkflow,
+  generateStoryboardWorkflow,
+} from './generate-storyboard';
 export { generateStudyGuideWorkflow } from './generate-study-guide';
 export { geocodeOrganizationWorkflow } from './geocode-organization';
 export {

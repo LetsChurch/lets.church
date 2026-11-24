@@ -258,10 +258,16 @@ export function PlayerSlot({
         {media.mediaSource ? (
           <div
             className={cn(
-              'overflow-hidden rounded-2xl bg-black',
+              'max-w-full overflow-hidden rounded-2xl bg-black',
               videoClassName,
             )}
-            style={{ width: videoWidth, height: videoHeight }}
+            // The size is computed from a server-side guess at the viewport, so
+            // cap it at the column and keep the shape with aspect-ratio rather
+            // than a fixed height.
+            style={{
+              width: videoWidth,
+              aspectRatio: `${videoWidth} / ${videoHeight}`,
+            }}
           >
             {media.posterThumbnailUrl ? (
               <img
@@ -708,6 +714,7 @@ export function PersistentPlayerHost() {
               audioSource={media.audioSource}
               posterThumbnailUrl={media.posterThumbnailUrl}
               peaksJsonUrl={media.peaksJsonUrl}
+              storyboardUrl={media.storyboardUrl}
               lengthSeconds={media.lengthSeconds}
               isLive={media.isLive}
               videoWidth={

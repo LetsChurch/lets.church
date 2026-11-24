@@ -1,0 +1,1 @@
+ALTER TABLE "upload_record" ADD COLUMN "storyboard_generated_at" timestamp (3);

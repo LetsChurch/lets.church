@@ -80,6 +80,7 @@ import { Route as ChannelSlugPodcastDotxmlRouteImport } from './routes/channel.$
 import { Route as ChannelSlugRssDotxmlRouteImport } from './routes/channel.$slug.rss[.]xml'
 import { Route as EmbedChannelSlugRouteImport } from './routes/embed.channel.$slug'
 import { Route as EmbedMediaMediaIdRouteImport } from './routes/embed.media.$mediaId'
+import { Route as MediaMediaIdStoryboardDotvttRouteImport } from './routes/media.$mediaId.storyboard[.]vtt'
 import { Route as MediaMediaIdStudyGuideDotpdfRouteImport } from './routes/media.$mediaId.study-guide[.]pdf'
 import { Route as MediaMediaIdTranscriptDotjsonRouteImport } from './routes/media.$mediaId.transcript[.]json'
 import { Route as OidcDotwellKnownOpenidConfigurationRouteImport } from './routes/oidc.[.]well-known.openid-configuration'
@@ -501,6 +502,12 @@ const EmbedMediaMediaIdRoute = EmbedMediaMediaIdRouteImport.update({
   path: '/embed/media/$mediaId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MediaMediaIdStoryboardDotvttRoute =
+  MediaMediaIdStoryboardDotvttRouteImport.update({
+    id: '/media/$mediaId/storyboard.vtt',
+    path: '/media/$mediaId/storyboard.vtt',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const MediaMediaIdStudyGuideDotpdfRoute =
   MediaMediaIdStudyGuideDotpdfRouteImport.update({
     id: '/media/$mediaId/study-guide.pdf',
@@ -928,6 +935,7 @@ export interface FileRoutesByFullPath {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
   '/media/$mediaId/transcript.json': typeof MediaMediaIdTranscriptDotjsonRoute
   '/oidc/.well-known/openid-configuration': typeof OidcDotwellKnownOpenidConfigurationRoute
@@ -1058,6 +1066,7 @@ export interface FileRoutesByTo {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
   '/media/$mediaId/transcript.json': typeof MediaMediaIdTranscriptDotjsonRoute
   '/oidc/.well-known/openid-configuration': typeof OidcDotwellKnownOpenidConfigurationRoute
@@ -1192,6 +1201,7 @@ export interface FileRoutesById {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
   '/media/$mediaId/transcript.json': typeof MediaMediaIdTranscriptDotjsonRoute
   '/oidc/.well-known/openid-configuration': typeof OidcDotwellKnownOpenidConfigurationRoute
@@ -1326,6 +1336,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
     | '/media/$mediaId/transcript.json'
     | '/oidc/.well-known/openid-configuration'
@@ -1456,6 +1467,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
     | '/media/$mediaId/transcript.json'
     | '/oidc/.well-known/openid-configuration'
@@ -1589,6 +1601,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
     | '/media/$mediaId/transcript.json'
     | '/oidc/.well-known/openid-configuration'
@@ -1682,6 +1695,7 @@ export interface RootRouteChildren {
   ChannelSlugRssDotxmlRoute: typeof ChannelSlugRssDotxmlRoute
   EmbedChannelSlugRoute: typeof EmbedChannelSlugRoute
   EmbedMediaMediaIdRoute: typeof EmbedMediaMediaIdRoute
+  MediaMediaIdStoryboardDotvttRoute: typeof MediaMediaIdStoryboardDotvttRoute
   MediaMediaIdStudyGuideDotpdfRoute: typeof MediaMediaIdStudyGuideDotpdfRoute
   MediaMediaIdTranscriptDotjsonRoute: typeof MediaMediaIdTranscriptDotjsonRoute
   OidcDotwellKnownOpenidConfigurationRoute: typeof OidcDotwellKnownOpenidConfigurationRoute
@@ -2186,6 +2200,13 @@ declare module '@tanstack/react-router' {
       path: '/embed/media/$mediaId'
       fullPath: '/embed/media/$mediaId'
       preLoaderRoute: typeof EmbedMediaMediaIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/media/$mediaId/storyboard.vtt': {
+      id: '/media/$mediaId/storyboard.vtt'
+      path: '/media/$mediaId/storyboard.vtt'
+      fullPath: '/media/$mediaId/storyboard.vtt'
+      preLoaderRoute: typeof MediaMediaIdStoryboardDotvttRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/media/$mediaId/study-guide.pdf': {
@@ -2899,6 +2920,7 @@ const rootRouteChildren: RootRouteChildren = {
   ChannelSlugRssDotxmlRoute: ChannelSlugRssDotxmlRoute,
   EmbedChannelSlugRoute: EmbedChannelSlugRoute,
   EmbedMediaMediaIdRoute: EmbedMediaMediaIdRoute,
+  MediaMediaIdStoryboardDotvttRoute: MediaMediaIdStoryboardDotvttRoute,
   MediaMediaIdStudyGuideDotpdfRoute: MediaMediaIdStudyGuideDotpdfRoute,
   MediaMediaIdTranscriptDotjsonRoute: MediaMediaIdTranscriptDotjsonRoute,
   OidcDotwellKnownOpenidConfigurationRoute:

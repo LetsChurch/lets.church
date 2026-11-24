@@ -38,6 +38,8 @@ vi.mock('@temporalio/workflow', () => {
     CancelledFailure,
     executeChild: mocks.executeChild,
     isCancellation: (err: unknown) => err instanceof CancelledFailure,
+    log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
+    ParentClosePolicy: { ABANDON: 2 },
     patched: mocks.patched,
     proxyActivities: (opts: { startToCloseTimeout?: string }) => {
       mocks.proxyOptions.push(opts);
@@ -54,6 +56,8 @@ vi.mock('@temporalio/workflow', () => {
     },
     setCurrentDetails: vi.fn(),
     sleep: vi.fn(),
+    startChild: vi.fn(async () => undefined),
+    WorkflowIdReusePolicy: { ALLOW_DUPLICATE: 1 },
     workflowInfo: () => ({
       attempt: mocks.attempt,
       retryPolicy: { maximumAttempts: 5 },

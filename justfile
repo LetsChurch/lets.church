@@ -336,6 +336,12 @@ eval-scripture-refs *args:
 backfill-scripture-refs:
   just temporal workflow start --task-queue background --type backfillScriptureRefsWorkflow --workflow-id backfill-scripture-refs --input '{}'
 
+# Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
+# upload that doesn't have one yet, at the lowest priority so new uploads'
+# transcodes always go first. Idempotent and resumable.
+backfill-storyboards:
+  just temporal workflow start --task-queue background --type backfillStoryboardsWorkflow --workflow-id backfill-storyboards --input '{}'
+
 # Re-run the summarize activity against the LLM-seeded uploads using whatever
 # OUTLINE annotations are currently in the DB, then re-embed the resulting
 # summary + searchSummary. Use this when the summarize prompt changes (e.g.

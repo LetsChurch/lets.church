@@ -28,6 +28,10 @@ export function makeBackupToGlacierWorkflowId(uploadKey: string) {
   return `backupToGlacier:${uploadKey}`;
 }
 
+export function makeGenerateStoryboardWorkflowId(uploadRecordId: string) {
+  return `generateStoryboard:${uploadRecordId}`;
+}
+
 export function makeDeleteUploadWorkflowId(uploadRecordId: string) {
   return `deleteUpload:${uploadRecordId}:${Date.now()}`;
 }

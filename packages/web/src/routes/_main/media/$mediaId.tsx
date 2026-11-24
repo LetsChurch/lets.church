@@ -1046,6 +1046,7 @@ function RouteComponent() {
       audioSource: media.audioSource ?? null,
       posterThumbnailUrl: media.posterThumbnailUrl ?? null,
       peaksJsonUrl: media.peaksJsonUrl ?? null,
+      storyboardUrl: media.storyboardUrl ?? null,
       lengthSeconds: media.lengthSeconds ?? null,
       width: media.width ?? null,
       height: media.height ?? null,
@@ -1063,6 +1064,7 @@ function RouteComponent() {
       media.audioSource,
       media.posterThumbnailUrl,
       media.peaksJsonUrl,
+      media.storyboardUrl,
       media.lengthSeconds,
       media.width,
       media.height,
@@ -1089,11 +1091,15 @@ function RouteComponent() {
         style={{
           gridTemplateColumns: layout.showSidebar
             ? `${layout.containerWidth}px auto ${transcriptWidth}px`
-            : '1fr',
+            : // minmax(0, …) so the column's px width (computed from a
+              // server-side guess at the viewport) can't widen the track.
+              'minmax(0, 1fr)',
         }}
       >
         <div
-          className="mb-10 min-w-0"
+          // max-w-full: until hydration the width is a server-side guess and
+          // must never push the page wider than the screen.
+          className="mb-10 max-w-full min-w-0"
           style={{ width: `${layout.containerWidth}px` }}
         >
           {/* TODO: remove mb-10 when related content is implemented */}

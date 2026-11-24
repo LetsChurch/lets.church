@@ -316,6 +316,13 @@
       "when": 1795208847956,
       "tag": "0044_upload-thumbnail-choice",
       "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1795547158232,
+      "tag": "0045_upload-storyboard",
+      "breakpoints": true
     }
   ]
 }

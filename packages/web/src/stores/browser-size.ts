@@ -1,5 +1,5 @@
 import { createIsomorphicFn } from '@tanstack/react-start';
-import { getCookie } from '@tanstack/react-start/server';
+import { getCookie, getRequestHeader } from '@tanstack/react-start/server';
 import Cookies from 'js-cookie';
 import { useSyncExternalStore } from 'react';
 
@@ -16,13 +16,57 @@ const DEFAULT_SIZE: BrowserSize = {
   height: 1080,
 };
 
-function parseBrowserSize(cookieValue: string | undefined): BrowserSize {
-  if (!cookieValue) return DEFAULT_SIZE;
-  try {
-    return JSON.parse(cookieValue);
-  } catch {
-    return DEFAULT_SIZE;
+// Typical viewports, for a visitor whose real size we don't know yet (their
+// first page view, before the root route writes the cookie). Layout widths are
+// computed from this, so guessing a desktop size for a phone would render a
+// page several times wider than the screen until hydration fixes it.
+const PHONE_SIZE: BrowserSize = { width: 390, height: 844 };
+const TABLET_SIZE: BrowserSize = { width: 820, height: 1180 };
+
+/**
+ * A best guess at the viewport from the User-Agent. The server and the client
+ * see the same string, so both make the same guess and hydration matches.
+ * iPadOS Safari presents itself as a Mac, so it gets the desktop guess.
+ */
+export function guessBrowserSize(userAgent: string | undefined): BrowserSize {
+  if (!userAgent) return DEFAULT_SIZE;
+  if (
+    /iPhone|iPod|Android.+Mobile|Mobile.+Firefox|Windows Phone/i.test(userAgent)
+  ) {
+    return PHONE_SIZE;
   }
+  if (/iPad|Android|Tablet|Silk|Kindle/i.test(userAgent)) {
+    return TABLET_SIZE;
+  }
+  return DEFAULT_SIZE;
+}
+
+function parseBrowserSize(
+  cookieValue: string | undefined,
+  userAgent: string | undefined,
+): BrowserSize {
+  if (!cookieValue) return guessBrowserSize(userAgent);
+  try {
+    // The cookie is client-writable, so check its shape before trusting it.
+    const parsed: unknown = JSON.parse(cookieValue);
+    if (
+      parsed &&
+      typeof parsed === 'object' &&
+      'width' in parsed &&
+      'height' in parsed &&
+      typeof parsed.width === 'number' &&
+      typeof parsed.height === 'number' &&
+      Number.isFinite(parsed.width) &&
+      Number.isFinite(parsed.height) &&
+      parsed.width > 0 &&
+      parsed.height > 0
+    ) {
+      return { width: parsed.width, height: parsed.height };
+    }
+  } catch {
+    // Not JSON: fall through to the guess.
+  }
+  return guessBrowserSize(userAgent);
 }
 
 // The size the server rendered with. On the client this is the cookie as it
@@ -35,10 +79,18 @@ function parseBrowserSize(cookieValue: string | undefined): BrowserSize {
 const hydrationBrowserSize: BrowserSize | null =
   typeof document === 'undefined'
     ? null
-    : parseBrowserSize(Cookies.get(BROWSER_SIZE_COOKIE_NAME));
+    : parseBrowserSize(
+        Cookies.get(BROWSER_SIZE_COOKIE_NAME),
+        navigator.userAgent,
+      );
 
 const getServerBrowserSize = createIsomorphicFn()
-  .server(() => parseBrowserSize(getCookie(BROWSER_SIZE_COOKIE_NAME)))
+  .server(() =>
+    parseBrowserSize(
+      getCookie(BROWSER_SIZE_COOKIE_NAME),
+      getRequestHeader('user-agent'),
+    ),
+  )
   .client(() => hydrationBrowserSize);
 
 let windowSnapshot: BrowserSize | null = null;

@@ -6,6 +6,7 @@ import { client } from '../../client';
 import logger from '../../util/logger';
 import {
   makeBackupToGlacierWorkflowId,
+  makeGenerateStoryboardWorkflowId,
   makeProcessMediaWorkflowId,
 } from '../../workflow-ids';
 import { findUploadRecord } from './get-finalized-upload-key';
@@ -22,7 +23,8 @@ const WAIT_FOR_CLOSE_MS = 5 * 60_000;
 /**
  * Workflow IDs that may be processing or backing up this upload: processMedia
  * and backupToGlacier as started on upload/import (keyed by the finalized
- * upload key), plus bulk-backup runs (keyed by each UploadState id).
+ * upload key), bulk-backup runs (keyed by each UploadState id), and its
+ * storyboard (started detached by processMedia, or by the backfill).
  */
 async function processingWorkflowIds(uploadRecordId: string) {
   const record = await findUploadRecord(uploadRecordId);
@@ -37,6 +39,7 @@ async function processingWorkflowIds(uploadRecordId: string) {
       ? [makeProcessMediaWorkflowId(key), makeBackupToGlacierWorkflowId(key)]
       : []),
     ...states.map((s) => makeBackupToGlacierWorkflowId(s.id)),
+    makeGenerateStoryboardWorkflowId(uploadRecordId),
   ];
 }
 

@@ -3,10 +3,14 @@ import {
   ApplicationFailure,
   CancellationScope,
   executeChild,
+  log,
+  ParentClosePolicy,
   patched,
   proxyActivities,
   setCurrentDetails,
   sleep,
+  startChild,
+  WorkflowIdReusePolicy,
   workflowInfo,
 } from '@temporalio/workflow';
 import { invariant } from 'es-toolkit';
@@ -16,6 +20,7 @@ import type * as probeActivities from '../../activities/probe';
 import type * as transcodeActivities from '../../activities/transcode';
 import {
   BACKGROUND_QUEUE,
+  PRIORITY_REPROCESS,
   PRIORITY_USER,
   PROBE_QUEUE,
   TRANSCODE_QUEUE,
@@ -29,6 +34,7 @@ import {
 } from '../../util/llm-completion-guards';
 import { type Probe, probeIsVideoFile } from '../../util/zod';
 import { annotateTranscriptWorkflow } from './annotate-transcript';
+import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
 import { moveUploadRecordWorkflow } from './storage-move';
 import { summarizeUploadWorkflow } from './summarize-upload';
@@ -279,6 +285,48 @@ export async function processMediaWorkflow(
 
     if (storageLocationsV1) {
       await measurePublicUsage(targetId);
+    }
+
+    // The timeline storyboard is sampled from the renditions the transcode
+    // just wrote. Nice to have, so a failure here doesn't fail the upload;
+    // the storyboard backfill picks up anything left without one.
+    if (
+      patched('storyboard-v1') &&
+      (scope === 'everything' || scope === 'transcode') &&
+      probeIsVideoFile(probeRes)
+    ) {
+      try {
+        // Detached: preview frames mustn't hold up transcript storage, LLM
+        // post-processing and the final index (the activity shares the busy
+        // transcode queue). Upload deletion cancels it directly by id.
+        await startChild(generateStoryboardWorkflow, {
+          // Matches makeGenerateStoryboardWorkflowId (workflow-ids.ts isn't
+          // workflow-safe).
+          workflowId: `generateStoryboard:${targetId}`,
+          args: [targetId],
+          taskQueue: BACKGROUND_QUEUE,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          // Lowest priority: other users' transcodes go first on the shared
+          // transcode queue.
+          priority: { priorityKey: PRIORITY_REPROCESS },
+          typedSearchAttributes: childSearchAttrs,
+          ...staticMeta({ summary: 'Generate storyboard', links }),
+        });
+      } catch (err) {
+        if (CancellationScope.current().consideredCancelled) throw err;
+        // Already running (e.g. from the backfill) is fine; anything else is
+        // logged, and the backfill picks the upload up later.
+        if (
+          !(err instanceof Error) ||
+          err.name !== 'WorkflowExecutionAlreadyStartedError'
+        ) {
+          log.warn('Could not start storyboard generation', {
+            uploadRecordId: targetId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
     }
 
     if (transcribePromise) {

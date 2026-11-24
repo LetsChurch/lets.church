@@ -31,7 +31,10 @@ export default function MainLayout({
   backgroundImageUrl,
 }: MainLayoutProps) {
   return (
-    <div className="min-h-screen bg-white dark:bg-zinc-950">
+    // overflow-x-clip: content that deliberately bleeds sideways (the media
+    // carousels) mustn't make <main> horizontally scrollable. clip, unlike
+    // hidden, isn't a scroll container, so sticky children keep working.
+    <div className="min-h-screen overflow-x-clip bg-white dark:bg-zinc-950">
       <Header
         defaultSearchValue={defaultSearchValue}
         searchPlaceholder={searchPlaceholder}

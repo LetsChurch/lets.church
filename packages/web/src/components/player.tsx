@@ -17,6 +17,7 @@ import {
   PlaybackRateButton,
   SeekButton,
   SeekIndicator,
+  Slider,
   Time,
   TimeSlider,
 } from '@videojs/react';
@@ -67,6 +68,8 @@ type Props = {
   videoWidth: number;
   videoHeight: number;
   peaksJsonUrl?: string | null;
+  // WebVTT storyboard for timeline hover previews (video only).
+  storyboardUrl?: string | null;
   lengthSeconds?: number | null;
   videoClassName?: string | null;
   embed?: boolean;
@@ -143,6 +146,24 @@ function serializeTimeRanges(
 }
 
 /**
+ * The play/seek buttons' hover label, matching media-chrome's built-in button
+ * tooltip exactly: pure CSS, shown at once on hover or keyboard focus with a
+ * 0.3s fade, 12px above the button, with a small arrow. It repeats the
+ * button's accessible name, so it's hidden from assistive technology.
+ */
+function ControlTooltip({ children }: { children: ReactNode }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none invisible absolute bottom-[calc(100%+12px)] left-1/2 z-1 -translate-x-1/2 rounded-[5px] bg-[rgb(20_20_30/0.7)] px-[0.7em] py-[0.35em] text-[13px]/[18px] font-normal whitespace-nowrap text-[rgb(238_238_238)] opacity-0 drop-shadow-[0_0_4px_rgb(0_0_0/0.2)] transition-[opacity,visibility] duration-300 group-hover/control:visible group-hover/control:opacity-100 group-focus-visible/control:visible group-focus-visible/control:opacity-100"
+    >
+      {children}
+      <span className="absolute top-full left-1/2 -translate-x-1/2 border-x-[6px] border-t-[5px] border-x-transparent border-t-[rgb(20_20_30/0.7)]" />
+    </span>
+  );
+}
+
+/**
  * The player's surface: Video.js's Container (the fullscreen and user-activity
  * target), marked with `data-fullscreen` so the controls can restyle themselves
  * through `group-data-fullscreen:` variants.
@@ -178,6 +199,7 @@ export function Player({
   videoWidth,
   videoHeight,
   peaksJsonUrl,
+  storyboardUrl,
   lengthSeconds,
   videoClassName,
   embed = false,
@@ -566,12 +588,12 @@ export function Player({
     surface,
   );
   const seekButton = cn(
-    'flex size-8 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-12',
+    'group/control relative flex size-8 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-12',
     focusRing,
     surface,
   );
   const playButton = cn(
-    'flex size-12 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-18',
+    'group/control relative flex size-12 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-18',
     focusRing,
     surface,
   );
@@ -648,7 +670,17 @@ export function Player({
                   // The element's own fallback link, shown only by browsers that
                   // can't play video at all, isn't wanted inside our layout.
                   fallback={null}
-                />
+                >
+                  {/* Read by the time slider's thumbnail preview. */}
+                  {isVideo && storyboardUrl ? (
+                    <track
+                      kind="metadata"
+                      label="thumbnails"
+                      src={storyboardUrl}
+                      default
+                    />
+                  ) : null}
+                </HlsJsVideo>
 
                 <Controls.Root visibility={isVideo ? 'auto' : 'always'}>
                   <Controls.Content
@@ -772,47 +804,37 @@ export function Player({
                         seconds={-BUTTON_SEEK_SECONDS}
                         className={seekButton}
                         render={(props) => (
-                          <LcTooltip
-                            content={`Seek backward ${BUTTON_SEEK_SECONDS} seconds`}
-                            render={
-                              <button type="button" {...props}>
-                                <SeekIcon
-                                  direction="backward"
-                                  seconds={BUTTON_SEEK_SECONDS}
-                                />
-                              </button>
-                            }
-                          />
+                          <button type="button" {...props}>
+                            <SeekIcon
+                              direction="backward"
+                              seconds={BUTTON_SEEK_SECONDS}
+                            />
+                            <ControlTooltip>Seek backward</ControlTooltip>
+                          </button>
                         )}
                       />
                       <PlayButton
                         className={playButton}
                         render={(props, state) => (
-                          <LcTooltip
-                            content={state.paused ? 'Play' : 'Pause'}
-                            render={
-                              <button type="button" {...props}>
-                                {state.paused ? <PlayIcon /> : <PauseIcon />}
-                              </button>
-                            }
-                          />
+                          <button type="button" {...props}>
+                            {state.paused ? <PlayIcon /> : <PauseIcon />}
+                            <ControlTooltip>
+                              {state.paused ? 'Play' : 'Pause'}
+                            </ControlTooltip>
+                          </button>
                         )}
                       />
                       <SeekButton
                         seconds={BUTTON_SEEK_SECONDS}
                         className={seekButton}
                         render={(props) => (
-                          <LcTooltip
-                            content={`Seek forward ${BUTTON_SEEK_SECONDS} seconds`}
-                            render={
-                              <button type="button" {...props}>
-                                <SeekIcon
-                                  direction="forward"
-                                  seconds={BUTTON_SEEK_SECONDS}
-                                />
-                              </button>
-                            }
-                          />
+                          <button type="button" {...props}>
+                            <SeekIcon
+                              direction="forward"
+                              seconds={BUTTON_SEEK_SECONDS}
+                            />
+                            <ControlTooltip>Seek forward</ControlTooltip>
+                          </button>
                         )}
                       />
                     </div>
@@ -865,7 +887,10 @@ export function Player({
                         )}
                       </div>
 
-                      <div className="relative h-[3px] w-full group-data-fullscreen:h-[5px]">
+                      {/* 3px in fullscreen too: the media-chrome range this
+                          replaces kept an inline 3px height that overrode its
+                          fullscreen size. */}
+                      <div className="relative h-[3px] w-full">
                         <TimeSlider.Root
                           className={cn(
                             'absolute inset-x-2.5 top-1/2 flex h-5 -translate-y-1/2 cursor-pointer items-center',
@@ -884,6 +909,12 @@ export function Player({
                             overflow="clamp"
                             className="pointer-events-none invisible absolute bottom-[16.5px] flex flex-col items-center opacity-0 transition-[visibility,opacity] duration-250 data-pointing:visible data-pointing:opacity-100 data-pointing:delay-250 data-pointing:duration-500"
                           >
+                            {/* The storyboard frame under the pointer; hidden
+                                (data-hidden) when there's no storyboard, which
+                                leaves just the time, as before. */}
+                            <Slider.Thumbnail.Root className="mb-[5px] max-w-40 overflow-hidden rounded-[4px] bg-[rgb(20_20_30/0.7)] shadow-[0_0_4px_rgb(0_0_0/0.2)] data-hidden:hidden">
+                              <Slider.Thumbnail.Image className="block" />
+                            </Slider.Thumbnail.Root>
                             <TimeSlider.Value
                               type="pointer"
                               format={formatClockTime}

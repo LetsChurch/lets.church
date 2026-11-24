@@ -15,6 +15,8 @@ export type NowPlayingMedia = {
   audioSource: string | null;
   posterThumbnailUrl: string | null;
   peaksJsonUrl: string | null;
+  // Timeline preview frames (WebVTT storyboard), when generated.
+  storyboardUrl: string | null;
   lengthSeconds: number | null;
   width: number | null;
   height: number | null;

@@ -106,7 +106,7 @@ export function useVideoLayout({
   return { ...layout, setTranscriptWidth: setDynamicTranscriptWidth };
 }
 
-type CalculateLayoutParams = VideoLayoutParams & {
+export type CalculateLayoutParams = VideoLayoutParams & {
   vw: number;
   vh: number;
   aspectWidth: number;
@@ -122,7 +122,7 @@ type CalculateLayoutParams = VideoLayoutParams & {
   hasSidebar: boolean;
 };
 
-function calculateLayout({
+export function calculateLayout({
   vw,
   vh,
   aspectWidth,
@@ -214,6 +214,14 @@ function calculateLayout({
       h = minVisibleHeight;
       w = h * aspect;
     }
+  }
+
+  // The height floor must never make the video wider than the space it has:
+  // on a phone narrower than ~388px, 16:9 at full width is under 200px tall,
+  // and growing it to the floor pushed it past the edge of the screen.
+  if (w > availableWidth) {
+    w = availableWidth;
+    h = w / aspect;
   }
 
   return {

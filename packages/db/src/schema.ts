@@ -1768,6 +1768,12 @@ export const UploadRecord = pgTable(
     // a later choice is discarded rather than overwriting it.
     thumbnailChosenAt: timestamp('thumbnail_chosen_at', { precision: 3 }),
     thumbnailCount: integer('thumbnail_count'),
+    // When the timeline storyboard (storyboard.vtt + storyboard_NNN.jpg sprite
+    // sheets in the public bucket) was last generated. Null until then; the
+    // player only asks for the storyboard once it exists.
+    storyboardGeneratedAt: timestamp('storyboard_generated_at', {
+      precision: 3,
+    }),
     lengthSeconds: doublePrecision('length_seconds'),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 })

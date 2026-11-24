@@ -163,6 +163,15 @@ export {
   type TriggerPagerDutyAlertArgs,
   triggerPagerDutyAlert,
 } from './trigger-pagerduty-alert';
+export {
+  getStoryboardBackfillBatch,
+  getStoryboardBackfillCount,
+  getStoryboardTarget,
+  markStoryboardGenerated,
+  type StoryboardBackfillBatch,
+  type StoryboardBackfillBatchParams,
+  type StoryboardTarget,
+} from './storyboard';
 export { default as updateCommentScores } from './update-comment-scores';
 export { default as updateDailySalt } from './update-daily-salt';
 export { default as updateUploadRecord } from './update-upload-record';
