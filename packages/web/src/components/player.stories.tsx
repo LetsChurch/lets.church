@@ -70,8 +70,8 @@ export const VideoPlayer: Story = {
     videoHeight: 1080,
   },
   play: ({ canvasElement }) => {
-    expect(canvasElement.querySelector('hls-video')).toBeInTheDocument();
-    expect(canvasElement.querySelector('media-controller')).toBeInTheDocument();
+    expect(canvasElement.querySelector('video')).toBeInTheDocument();
+    expect(canvasElement.querySelector('[data-lc-player]')).toBeInTheDocument();
   },
 };
 

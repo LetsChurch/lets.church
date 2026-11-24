@@ -11,7 +11,7 @@ const DOCKED_STYLE_PROPS = ['position', 'top', 'left', 'width', 'z-index'];
  * player scrolls out of view, and undocks it when it scrolls back.
  *
  * The player element is never moved in the DOM: detaching a media element
- * pauses it (and re-mounting <hls-video> risks orphaned audio), so docking
+ * pauses it (and re-mounting the player risks orphaned audio), so docking
  * only switches the floating wrapper to `position: fixed` over the slot. The
  * placeholder keeps the inline player's height so the page doesn't jump, and
  * the move between the two spots is animated with a FLIP transform.

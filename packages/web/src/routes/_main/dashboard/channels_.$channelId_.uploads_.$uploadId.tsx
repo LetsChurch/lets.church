@@ -41,8 +41,7 @@ import {
   redirect,
   useNavigate,
 } from '@tanstack/react-router';
-import type { HlsVideoElement } from 'hls-video-element';
-import HlsVideo from 'hls-video-element/react';
+import { HlsJsVideo } from '@videojs/react/media/hlsjs-video';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from 'use-debounce';
 
@@ -214,13 +213,12 @@ function ChannelUploadPage() {
   // both for the post-delete redirect and for the LLM-eval admin shortcut.
   const navigate = useNavigate();
 
-  // Fully stop the preview <hls-video> on unmount. Custom-element media players
-  // don't stop on disconnect, so navigating away mid-playback would leave a
-  // detached element emitting audio. See stopMediaElement. A callback ref (that
+  // Stop the preview video on unmount, so navigating away mid-playback can't
+  // leave a detached element emitting audio. See stopMediaElement. A callback ref (that
   // only records non-null elements) is used instead of capture-at-mount because
   // the preview element mounts *late* — only once transcoding produces a source.
-  const previewVideoRef = useRef<HlsVideoElement | null>(null);
-  const setPreviewVideo = useCallback((el: HlsVideoElement | null) => {
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const setPreviewVideo = useCallback((el: HTMLVideoElement | null) => {
     if (el) previewVideoRef.current = el;
   }, []);
   useEffect(() => () => stopMediaElement(previewVideoRef.current), []);
@@ -1915,19 +1913,21 @@ function ChannelUploadPage() {
                   ) : null}
                 </>
               ) : upload.mediaSource ? (
-                <HlsVideo
+                <HlsJsVideo
                   ref={setPreviewVideo}
                   src={upload.mediaSource}
                   className="w-full"
                   playsInline
                   controls
+                  fallback={null}
                 />
               ) : upload.audioSource ? (
-                <HlsVideo
+                <HlsJsVideo
                   ref={setPreviewVideo}
                   src={upload.audioSource}
                   className="w-full"
                   controls
+                  fallback={null}
                   style={{ height: '54px' }}
                 />
               ) : (

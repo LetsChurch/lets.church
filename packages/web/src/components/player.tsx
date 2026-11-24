@@ -1,34 +1,53 @@
 import { useStore } from '@nanostores/react';
 import { IconRewindBackward10, IconRewindForward10 } from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
-import type { HlsVideoElement } from 'hls-video-element';
-import { Hls } from 'hls-video-element';
-import HlsVideo from 'hls-video-element/react';
-import type { MediaController as MediaControllerElement } from 'media-chrome';
+import { Hls, type HlsJsAdapter } from '@videojs/hlsjs-video';
 import {
-  MediaController,
-  MediaDurationDisplay,
-  MediaFullscreenButton,
-  MediaLiveButton,
-  MediaMuteButton,
-  MediaPipButton,
-  MediaPlayButton,
-  MediaPlaybackRateButton,
-  MediaSeekBackwardButton,
-  MediaSeekForwardButton,
-  MediaTimeDisplay,
-  MediaTimeRange,
-} from 'media-chrome/react';
+  Container,
+  Controls,
+  createPlayer,
+  FullscreenButton,
+  Gesture,
+  Hotkey,
+  LiveButton,
+  liveFeature,
+  MuteButton,
+  PiPButton,
+  PlayButton,
+  PlaybackRateButton,
+  SeekButton,
+  SeekIndicator,
+  Time,
+  TimeSlider,
+} from '@videojs/react';
+import { HlsJsVideo } from '@videojs/react/media/hlsjs-video';
+import { videoFeatures } from '@videojs/react/video';
 import posthog from 'posthog-js';
-import { useEffect, useRef, useState } from 'react';
+import {
+  type CSSProperties,
+  type HTMLAttributes,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { LcTooltip } from '@/components/lc-tooltip';
 import Logo from '@/components/logo';
 import { MediaSwitcher } from '@/components/media-switcher';
+import {
+  FullscreenIcon,
+  PauseIcon,
+  PipIcon,
+  PlayIcon,
+  SeekIcon,
+  VolumeIcon,
+} from '@/components/player-icons';
 import { WaveformBackground } from '@/components/waveform-background';
 import { $currentTime, $setPlayAt } from '@/stores/player';
 import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
+import { formatTime } from '@/util/format';
 import { playMedia } from '@/util/play-media';
 import { stopMediaElement } from '@/util/stop-media-element';
 
@@ -71,11 +90,45 @@ type Props = {
   mini?: boolean;
   // Receives the underlying media element, so controls outside the player
   // (the mini player's) can drive it.
-  onMediaElement?: (el: HlsVideoElement | null) => void;
+  onMediaElement?: (el: HTMLVideoElement | null) => void;
 };
 
 const AUDIO_PLAYER_HEIGHT = 240;
 export const DOCKED_AUDIO_PLAYER_HEIGHT = 176;
+
+// The seek buttons' step, and the J/L keyboard step.
+const BUTTON_SEEK_SECONDS = 15;
+const KEY_SEEK_SECONDS = 10;
+// media-chrome's playback-rate cycle, kept so the button steps the same way.
+const PLAYBACK_RATES = [1, 1.2, 1.5, 1.7, 2];
+
+// media-chrome's control typeface. The controls keep it (rather than the app's
+// Inter) so they look exactly as they did before the move to Video.js.
+const CONTROL_FONT: CSSProperties = {
+  fontFamily: '"helvetica neue", "segoe ui", roboto, arial, sans-serif',
+};
+
+// One player store for every <Player>: the stock video features plus live-edge
+// tracking, so a live broadcast gets a working LIVE button without remounting
+// into a separate live preset (which would break the live→VOD handoff and the
+// persistent player's never-remount invariant).
+const { Player: MediaPlayer, usePlayer } = createPlayer({
+  features: [...videoFeatures, liveFeature],
+  displayName: 'LcMediaPlayer',
+});
+
+// media-chrome's clock format ("1:00", "1:02:03"): unlike Video.js's default,
+// minutes aren't zero-padded to the duration's width.
+function formatClockTime(seconds: number) {
+  return formatTime(Math.floor(Math.max(0, seconds)) * 1000);
+}
+
+function renderClockTime(
+  props: HTMLAttributes<HTMLElement>,
+  state: { seconds: number },
+) {
+  return <span {...props}>{formatClockTime(state.seconds)}</span>;
+}
 
 function serializeTimeRanges(
   ranges: TimeRanges,
@@ -87,6 +140,33 @@ function serializeTimeRanges(
   }
 
   return res;
+}
+
+/**
+ * The player's surface: Video.js's Container (the fullscreen and user-activity
+ * target), marked with `data-fullscreen` so the controls can restyle themselves
+ * through `group-data-fullscreen:` variants.
+ */
+function PlayerSurface({
+  className,
+  style,
+  children,
+}: {
+  className?: string;
+  style?: CSSProperties;
+  children: ReactNode;
+}) {
+  const fullscreen = usePlayer((s) => s.isFullscreen);
+  return (
+    <Container
+      data-lc-player=""
+      data-fullscreen={fullscreen ? '' : undefined}
+      className={className}
+      style={style}
+    >
+      {children}
+    </Container>
+  );
 }
 
 export function Player({
@@ -111,8 +191,8 @@ export function Player({
   onMediaElement,
 }: Props) {
   const trpc = useTRPC();
-  const videoRef = useRef<HlsVideoElement>(null);
-  const controllerRef = useRef<MediaControllerElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const adapterRef = useRef<HlsJsAdapter>(null);
   const reportTimerRef = useRef<number | undefined>(undefined);
   const currentTime = useStore($currentTime);
   const [elementDuration, setElementDuration] = useState<number>(0);
@@ -127,11 +207,6 @@ export function Player({
 
   const [savedPosition, setSavedPosition] = useState(0);
   const [savedPlayState, setSavedPlayState] = useState(false);
-  const [seekFeedback, setSeekFeedback] = useState<{
-    direction: 'forward' | 'backward';
-    visible: boolean;
-  } | null>(null);
-  const seekFeedbackTimeoutRef = useRef<number | undefined>(undefined);
   // Track if we auto-switched to audio due to page being backgrounded
   const autoSwitchedToAudioRef = useRef(false);
 
@@ -142,31 +217,9 @@ export function Player({
 
   const currentSource = mediaType === 'video' ? mediaSource : audioSource;
 
-  // For audio mode, ensure controls are visible on mount by triggering user activity
-  useEffect(() => {
-    if (mediaType === 'audio' && controllerRef.current) {
-      // Dispatch a pointermove event to trigger activity detection
-      // This ensures controls are visible immediately for audio-only content
-      controllerRef.current.dispatchEvent(
-        new PointerEvent('pointermove', { bubbles: true }),
-      );
-    }
-  }, [mediaType]);
-
-  // Tell media-chrome whether this is a live (DVR) stream so the controls
-  // render the live timeline / DVR window and the live button works, instead
-  // of a fixed-duration on-demand timeline (which jumps as the edge advances).
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-    controller.setAttribute('streamtype', isLive ? 'live' : 'on-demand');
-  }, [isLive]);
-
-  // Fully tear down the underlying media element when the player unmounts, so a
-  // detached element can't keep emitting audio. Custom-element media players
-  // don't stop playback on disconnect, and hls-video-element defers autoplay to
-  // hls.js's MANIFEST_PARSED — which can fire *after* a fast unmount and start a
-  // detached, unpausable stream. See stopMediaElement. Mirrors the mini-player.
+  // Defensive teardown when the player unmounts. Video.js destroys the hls.js
+  // engine itself on unmount; this also pauses the element and drops its
+  // autoplay so nothing can start a detached element. See stopMediaElement.
   //
   // Only once the element has actually left the document: StrictMode's dev-only
   // effect replay runs this cleanup on a still-mounted player, and tearing that
@@ -183,60 +236,6 @@ export function Player({
     onMediaElement?.(videoRef.current);
     return () => onMediaElement?.(null);
   }, [onMediaElement]);
-
-  // Keyboard shortcuts for media controls
-  useEffect(() => {
-    if (!videoRef.current) {
-      return;
-    }
-
-    const videoElement = videoRef.current;
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't trigger if user is typing in an input
-      if (
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLTextAreaElement
-      ) {
-        return;
-      }
-
-      const showSeekFeedback = (direction: 'forward' | 'backward') => {
-        clearTimeout(seekFeedbackTimeoutRef.current);
-        setSeekFeedback({ direction, visible: true });
-        seekFeedbackTimeoutRef.current = window.setTimeout(() => {
-          setSeekFeedback(null);
-        }, 500);
-      };
-
-      switch (e.key.toLowerCase()) {
-        case 'k':
-          if (videoElement.paused) {
-            playMedia(videoElement);
-          } else {
-            videoElement.pause();
-          }
-          break;
-        case 'j':
-          videoElement.currentTime = Math.max(0, videoElement.currentTime - 10);
-          showSeekFeedback('backward');
-          break;
-        case 'l':
-          videoElement.currentTime = Math.min(
-            videoElement.duration || 0,
-            videoElement.currentTime + 10,
-          );
-          showSeekFeedback('forward');
-          break;
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, []);
 
   // Auto-switch between video and audio based on page visibility (iOS background playback)
   useEffect(() => {
@@ -289,7 +288,7 @@ export function Player({
       if (videoRef.current) {
         videoRef.current.currentTime = Math.min(
           videoRef.current.duration || 0,
-          videoRef.current.currentTime + 15,
+          videoRef.current.currentTime + BUTTON_SEEK_SECONDS,
         );
       }
     });
@@ -297,7 +296,7 @@ export function Player({
       if (videoRef.current) {
         videoRef.current.currentTime = Math.max(
           0,
-          videoRef.current.currentTime - 15,
+          videoRef.current.currentTime - BUTTON_SEEK_SECONDS,
         );
       }
     });
@@ -321,8 +320,6 @@ export function Player({
 
     const seekToTimestamp = () => {
       if (hasSeekCompleted) return;
-
-      console.log(`seeking to ${initialTimestamp}`);
 
       // Check if we can seek (readyState >= HAVE_METADATA)
       if (videoElement.readyState >= 1) {
@@ -494,9 +491,12 @@ export function Player({
     let hasStarted = false;
     let hlsCleanup: (() => void) | undefined;
 
+    // The hls.js instance, when playing through MSE (null under native HLS).
+    const getHls = () => adapterRef.current?.engine ?? null;
+
     const setupHls = () => {
       if (hlsCleanup || mediaType !== 'video') return;
-      const hls = videoElement.api;
+      const hls = getHls();
       if (!hls) return;
 
       const onLevelSwitched = (_event: string, data: { level: number }) => {
@@ -519,7 +519,7 @@ export function Player({
       hasStarted = true;
       onPlaybackStart?.();
       if (mediaType === 'video') {
-        const hls = videoElement.api;
+        const hls = getHls();
         const idx = hls?.currentLevel ?? -1;
         const level = idx >= 0 ? hls?.levels[idx] : undefined;
         posthog.capture('media_playback_started', {
@@ -540,8 +540,8 @@ export function Player({
     setupHls();
     videoElement.addEventListener('canplay', setupHls, { signal: ac.signal });
     videoElement.addEventListener('play', onPlay, { signal: ac.signal });
-    // The SSR'd element can start autoplaying before hydration attaches the
-    // listener above, in which case its `play` event has already fired.
+    // Playback can already be under way by the time this effect attaches its
+    // listener (autoplay starting during the first commit).
     if (!videoElement.paused) onPlay();
 
     return () => {
@@ -550,311 +550,424 @@ export function Player({
     };
   }, [uploadRecordId, mediaType, onPlaybackStart]);
 
+  const isVideo = mediaType === 'video';
+
+  // Shared control styling. Sizes, padding and colors match the media-chrome
+  // controls this player used before, including media-chrome's keyboard focus
+  // ring (an inset 2px blue box-shadow).
+  const focusRing =
+    'outline-none focus-visible:shadow-[inset_0_0_0_2px_rgb(27_127_204/0.9)]';
+  const surface = isVideo
+    ? 'border-fancy-pants bg-black/30 backdrop-blur-lg text-[rgb(238_238_238)]'
+    : 'bg-transparent text-primary';
+  const topButton = cn(
+    'flex size-7 cursor-pointer items-center justify-center rounded-lg p-1 group-data-fullscreen:size-10 group-data-fullscreen:p-1.5',
+    focusRing,
+    surface,
+  );
+  const seekButton = cn(
+    'flex size-8 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-12',
+    focusRing,
+    surface,
+  );
+  const playButton = cn(
+    'flex size-12 cursor-pointer items-center justify-center rounded-lg group-data-fullscreen:size-18',
+    focusRing,
+    surface,
+  );
+  const timeText = cn(
+    'flex text-xs tabular-nums group-data-fullscreen:text-base',
+    isVideo ? 'text-white' : 'text-primary',
+  );
+
   return (
     <LcTooltip.Provider>
       <div
         className={cn(
           'relative overflow-hidden',
           !embed && (mini ? 'rounded-lg' : 'rounded-2xl'),
-          mediaType === 'video' && 'bg-black',
-          mediaType === 'video' && videoClassName,
-          mediaType === 'audio' && embed && 'w-full',
-          mediaType === 'audio' &&
+          isVideo && 'bg-black',
+          isVideo && videoClassName,
+          !isVideo && embed && 'w-full',
+          !isVideo &&
             docked &&
             'border-fancy-pants bg-zinc-100 dark:bg-zinc-900',
           mini && 'bg-black',
         )}
       >
         {isLive && currentSource && !mini && (
-          <div className="pointer-events-none absolute top-3 left-3 z-10 flex items-center gap-1.5 rounded-md bg-red-600 px-2 py-1 text-xs font-semibold tracking-wide text-white uppercase group-[[mediaisfullscreen]]:top-6 group-[[mediaisfullscreen]]:left-6">
+          <div className="pointer-events-none absolute top-3 left-3 z-10 flex items-center gap-1.5 rounded-md bg-red-600 px-2 py-1 text-xs font-semibold tracking-wide text-white uppercase">
             <span className="size-2 animate-pulse rounded-full bg-white" />
             Live
           </div>
         )}
         {currentSource ? (
           <>
-            {mediaType === 'audio' && !mini && (
+            {!isVideo && !mini && (
               <WaveformBackground
                 peaksJsonUrl={peaksJsonUrl}
                 currentTime={currentTime}
                 lengthSeconds={elementDuration || lengthSeconds || undefined}
               />
             )}
-            <MediaController
-              ref={controllerRef}
-              className="group relative block [&[userinactive]:not([mediapaused])]:cursor-none"
-              style={{
-                '--media-background-color': 'none',
-                width:
-                  (mediaType === 'audio' || embed) && !mini
-                    ? '100%'
-                    : `${videoWidth}px`,
-                height: embed
-                  ? '100%'
-                  : mediaType === 'audio' && !mini
-                    ? `${docked ? DOCKED_AUDIO_PLAYER_HEIGHT : AUDIO_PLAYER_HEIGHT}px`
-                    : `${videoHeight}px`,
-              }}
-              autohide={mediaType === 'audio' ? '-1' : '2'}
-            >
-              <HlsVideo
-                ref={videoRef}
-                slot="media"
-                // The hls-video custom element manages its own attributes (e.g.
-                // tabindex) on the client once it upgrades, which the SSR markup
-                // can't know about. Without this, React treats the attribute
-                // drift as a hydration mismatch and regenerates the whole Player
-                // subtree — orphaning the already-autoplaying SSR media element,
-                // which then keeps emitting audio that the UI can't pause.
-                suppressHydrationWarning
-                preload="metadata"
-                src={currentSource}
-                poster={
-                  mediaType === 'video'
-                    ? posterThumbnailUrl || undefined
-                    : undefined
-                }
-                playsInline
-                autoplay={autoplay}
-                className={
-                  mediaType === 'video'
-                    ? 'bg-black'
-                    : 'bg-linear-to-t from-gray-100 to-gray-400/0 to-50% dark:from-gray-900 dark:to-gray-900/0'
-                }
-              />
-
-              <div
+            <MediaPlayer>
+              <PlayerSurface
                 className={cn(
-                  'pointer-events-none absolute inset-0 flex flex-col transition-opacity duration-300',
-                  mediaType === 'video' &&
-                    'group-[[userinactive]:not([mediapaused])]:opacity-0',
-                  // Hidden rather than unmounted so the controls don't have to
-                  // re-associate with the controller on every expand.
-                  mini && 'hidden',
+                  'group relative block outline-none',
+                  // Hide the pointer with the idle controls while video plays.
+                  isVideo && '[&:not([data-controls-visible])]:cursor-none',
                 )}
+                style={{
+                  width:
+                    (!isVideo || embed) && !mini ? '100%' : `${videoWidth}px`,
+                  height: embed
+                    ? '100%'
+                    : !isVideo && !mini
+                      ? `${docked ? DOCKED_AUDIO_PLAYER_HEIGHT : AUDIO_PLAYER_HEIGHT}px`
+                      : `${videoHeight}px`,
+                }}
               >
-                <div
+                <HlsJsVideo
+                  ref={videoRef}
+                  mediaRef={adapterRef}
+                  src={currentSource}
+                  // Tell the player whether this is a live (DVR) stream so the
+                  // live button and timeline follow the live window instead of
+                  // a fixed on-demand duration.
+                  streamType={isLive ? 'live' : 'on-demand'}
+                  preload="metadata"
+                  poster={isVideo ? posterThumbnailUrl || undefined : undefined}
+                  playsInline
+                  autoPlay={autoplay}
                   className={cn(
-                    'pointer-events-auto flex h-16 px-3 pt-3 group-[[mediaisfullscreen]]:h-24 group-[[mediaisfullscreen]]:px-6 group-[[mediaisfullscreen]]:pt-6',
-                    showToggle || embed ? 'justify-between' : 'justify-end',
-                    showToggle && 'group-[[mediaisfullscreen]]:justify-end',
-                    mediaType === 'video' &&
-                      'bg-linear-to-b from-gray-950/70 to-transparent',
+                    'block size-full',
+                    isVideo
+                      ? 'bg-black'
+                      : 'bg-linear-to-t from-gray-100 to-gray-400/0 to-50% dark:from-gray-900 dark:to-gray-900/0',
                   )}
-                  onPointerMove={() => {
-                    // Trigger activity detection on MediaController
-                    controllerRef.current?.dispatchEvent(
-                      new PointerEvent('pointermove', { bubbles: true }),
-                    );
-                  }}
-                >
-                  {showToggle ? (
-                    <div className="group-[[mediaisfullscreen]]:hidden">
-                      <MediaSwitcher
-                        value={mediaType}
-                        onValueChange={(value) => {
-                          if (value && videoRef.current) {
-                            // Save current position and play state
-                            setSavedPosition(videoRef.current.currentTime);
-                            setSavedPlayState(!videoRef.current.paused);
-                            // Clear auto-switch flag since user manually switched
-                            autoSwitchedToAudioRef.current = false;
-                            setMediaType(value);
-                          }
-                        }}
+                  // The element's own fallback link, shown only by browsers that
+                  // can't play video at all, isn't wanted inside our layout.
+                  fallback={null}
+                />
+
+                <Controls.Root visibility={isVideo ? 'auto' : 'always'}>
+                  <Controls.Content
+                    className={cn(
+                      'pointer-events-none absolute inset-0 flex flex-col transition-opacity duration-300',
+                      isVideo && 'not-data-visible:opacity-0',
+                      // Hidden rather than unmounted so the controls don't have
+                      // to re-associate with the player on every expand.
+                      mini && 'hidden',
+                    )}
+                    style={CONTROL_FONT}
+                  >
+                    <div
+                      className={cn(
+                        'pointer-events-auto flex h-16 px-3 pt-3 group-data-fullscreen:h-24 group-data-fullscreen:px-6 group-data-fullscreen:pt-6',
+                        showToggle || embed ? 'justify-between' : 'justify-end',
+                        showToggle && 'group-data-fullscreen:justify-end',
+                        isVideo &&
+                          'bg-linear-to-b from-gray-950/70 to-transparent',
+                      )}
+                    >
+                      {showToggle ? (
+                        <div className="group-data-fullscreen:hidden">
+                          <MediaSwitcher
+                            value={mediaType}
+                            onValueChange={(value) => {
+                              if (value && videoRef.current) {
+                                // Save current position and play state
+                                setSavedPosition(videoRef.current.currentTime);
+                                setSavedPlayState(!videoRef.current.paused);
+                                // Clear auto-switch flag since user manually switched
+                                autoSwitchedToAudioRef.current = false;
+                                setMediaType(value);
+                              }
+                            }}
+                          />
+                        </div>
+                      ) : embed ? (
+                        <a
+                          href={`https://lets.church/media/${uploadRecordId}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="flex items-start"
+                        >
+                          <Logo variant="light" />
+                        </a>
+                      ) : null}
+                      <div className="flex items-start gap-2.5 group-data-fullscreen:gap-4">
+                        <MuteButton
+                          className={topButton}
+                          render={(props, state) => (
+                            <LcTooltip
+                              content="Mute"
+                              side="bottom"
+                              render={
+                                <button type="button" {...props}>
+                                  <VolumeIcon level={state.volumeLevel} />
+                                </button>
+                              }
+                            />
+                          )}
+                        />
+                        <PlaybackRateButton
+                          rates={PLAYBACK_RATES}
+                          className={cn(
+                            topButton,
+                            'w-auto min-w-[5ch] text-sm/6 font-bold',
+                          )}
+                          render={(props, state) => (
+                            <LcTooltip
+                              content="Playback Rate"
+                              side="bottom"
+                              render={
+                                <button type="button" {...props}>
+                                  {state.rate}x
+                                </button>
+                              }
+                            />
+                          )}
+                        />
+                        {isVideo ? (
+                          <>
+                            <PiPButton
+                              className={cn(topButton, 'data-hidden:hidden')}
+                              render={(props) => (
+                                <LcTooltip
+                                  content="Picture in Picture"
+                                  side="bottom"
+                                  render={
+                                    <button type="button" {...props}>
+                                      <PipIcon />
+                                    </button>
+                                  }
+                                />
+                              )}
+                            />
+                            <FullscreenButton
+                              className={cn(topButton, 'data-hidden:hidden')}
+                              render={(props, state) => (
+                                <LcTooltip
+                                  content="Fullscreen"
+                                  side="bottom"
+                                  render={
+                                    <button type="button" {...props}>
+                                      <FullscreenIcon
+                                        fullscreen={state.fullscreen}
+                                      />
+                                    </button>
+                                  }
+                                />
+                              )}
+                            />
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    {/* Clicking this area plays/pauses (the Gesture below). */}
+                    <div className="pointer-events-auto relative flex grow items-center justify-center gap-6 group-data-fullscreen:gap-10">
+                      <SeekButton
+                        seconds={-BUTTON_SEEK_SECONDS}
+                        className={seekButton}
+                        render={(props) => (
+                          <LcTooltip
+                            content={`Seek backward ${BUTTON_SEEK_SECONDS} seconds`}
+                            render={
+                              <button type="button" {...props}>
+                                <SeekIcon
+                                  direction="backward"
+                                  seconds={BUTTON_SEEK_SECONDS}
+                                />
+                              </button>
+                            }
+                          />
+                        )}
+                      />
+                      <PlayButton
+                        className={playButton}
+                        render={(props, state) => (
+                          <LcTooltip
+                            content={state.paused ? 'Play' : 'Pause'}
+                            render={
+                              <button type="button" {...props}>
+                                {state.paused ? <PlayIcon /> : <PauseIcon />}
+                              </button>
+                            }
+                          />
+                        )}
+                      />
+                      <SeekButton
+                        seconds={BUTTON_SEEK_SECONDS}
+                        className={seekButton}
+                        render={(props) => (
+                          <LcTooltip
+                            content={`Seek forward ${BUTTON_SEEK_SECONDS} seconds`}
+                            render={
+                              <button type="button" {...props}>
+                                <SeekIcon
+                                  direction="forward"
+                                  seconds={BUTTON_SEEK_SECONDS}
+                                />
+                              </button>
+                            }
+                          />
+                        )}
                       />
                     </div>
-                  ) : embed ? (
-                    <a
-                      href={`https://lets.church/media/${uploadRecordId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-start"
+
+                    <div
+                      className={cn(
+                        'pointer-events-auto flex h-16 flex-col justify-end gap-1 px-4 pb-4 group-data-fullscreen:h-24 group-data-fullscreen:gap-2 group-data-fullscreen:px-8 group-data-fullscreen:pb-8',
+                        isVideo &&
+                          'bg-linear-to-t from-gray-950/70 to-transparent',
+                      )}
                     >
-                      <Logo variant="light" />
-                    </a>
-                  ) : null}
-                  <div className="flex items-start gap-2.5 group-[[mediaisfullscreen]]:gap-4">
-                    <LcTooltip content="Mute" side="bottom">
-                      <MediaMuteButton
-                        noTooltip
-                        className={cn(
-                          'size-7 rounded-lg bg-transparent p-1 group-[[mediaisfullscreen]]:size-10 group-[[mediaisfullscreen]]:p-1.5',
-                          mediaType === 'video'
-                            ? 'border-fancy-pants bg-black/30 backdrop-blur-lg'
-                            : '[--media-icon-color:var(--color-primary)]',
-                        )}
-                      />
-                    </LcTooltip>
-                    <LcTooltip content="Playback Rate" side="bottom">
-                      <MediaPlaybackRateButton
-                        noTooltip
-                        className={cn(
-                          'size-7 rounded-lg bg-transparent p-1 group-[[mediaisfullscreen]]:size-10 group-[[mediaisfullscreen]]:p-1.5',
-                          mediaType === 'video'
-                            ? 'border-fancy-pants bg-black/30 backdrop-blur-lg'
-                            : 'text-primary',
-                        )}
-                      />
-                    </LcTooltip>
-                    {mediaType === 'video' ? (
-                      <>
-                        <LcTooltip content="Picture in Picture" side="bottom">
-                          <MediaPipButton
-                            noTooltip
-                            className="border-fancy-pants size-7 rounded-lg bg-black/30 p-1 backdrop-blur-lg group-[[mediaisfullscreen]]:size-10 group-[[mediaisfullscreen]]:p-1.5"
+                      <div className="flex justify-between px-2 font-normal tracking-[-0.2px]">
+                        {isLive ? (
+                          // Live: a LIVE button (lit at the edge, click to jump
+                          // back to live) replaces the meaningless fixed
+                          // duration; the range below acts as the DVR scrubber.
+                          <LiveButton
+                            className={cn(
+                              'flex cursor-pointer items-center gap-1 text-xs font-bold group-data-fullscreen:text-base',
+                              focusRing,
+                              isVideo ? 'text-white' : 'text-primary',
+                            )}
+                            render={(props, state) => (
+                              <button type="button" {...props}>
+                                <span
+                                  className={cn(
+                                    'size-2 rounded-full',
+                                    state.liveEdge
+                                      ? 'bg-red-600'
+                                      : 'bg-[rgb(140_140_140)]',
+                                  )}
+                                />
+                                LIVE
+                              </button>
+                            )}
                           />
-                        </LcTooltip>
-                        <LcTooltip content="Fullscreen" side="bottom">
-                          <MediaFullscreenButton
-                            noTooltip
-                            className="border-fancy-pants size-7 rounded-lg bg-black/30 p-1 backdrop-blur-lg group-[[mediaisfullscreen]]:size-10 group-[[mediaisfullscreen]]:p-1.5"
-                          />
-                        </LcTooltip>
-                      </>
-                    ) : null}
-                  </div>
-                </div>
+                        ) : (
+                          <>
+                            <Time.Value
+                              type="current"
+                              className={timeText}
+                              render={renderClockTime}
+                            />
+                            <Time.Value
+                              type="duration"
+                              className={timeText}
+                              render={renderClockTime}
+                            />
+                          </>
+                        )}
+                      </div>
 
-                <button
-                  type="button"
-                  className="pointer-events-auto relative flex grow items-center justify-center gap-6 group-[[mediaisfullscreen]]:gap-10"
-                  onClick={(e) => {
-                    // Only toggle play/pause if clicking the background, not a button
-                    if (e.target === e.currentTarget && videoRef.current) {
-                      if (videoRef.current.paused) {
-                        playMedia(videoRef.current);
-                      } else {
-                        videoRef.current.pause();
-                      }
-                    }
-                  }}
-                  onPointerMove={() => {
-                    // Trigger activity detection on MediaController
-                    controllerRef.current?.dispatchEvent(
-                      new PointerEvent('pointermove', { bubbles: true }),
-                    );
-                  }}
-                >
-                  <MediaSeekBackwardButton
-                    seekOffset={15}
-                    className={cn(
-                      'size-8 rounded-lg bg-transparent group-[[mediaisfullscreen]]:size-12',
-                      mediaType === 'video'
-                        ? 'border-fancy-pants bg-black/30 backdrop-blur-lg'
-                        : '[--media-icon-color:var(--color-primary)]',
-                    )}
-                  />
-                  <MediaPlayButton
-                    className={cn(
-                      'size-12 rounded-lg bg-transparent group-[[mediaisfullscreen]]:size-18',
-                      mediaType === 'video'
-                        ? 'border-fancy-pants bg-black/30 backdrop-blur-lg'
-                        : '[--media-icon-color:var(--color-primary)]',
-                    )}
-                  />
-                  <MediaSeekForwardButton
-                    seekOffset={15}
-                    className={cn(
-                      'size-8 rounded-lg bg-transparent group-[[mediaisfullscreen]]:size-12',
-                      mediaType === 'video'
-                        ? 'border-fancy-pants bg-black/30 backdrop-blur-lg'
-                        : '[--media-icon-color:var(--color-primary)]',
-                    )}
-                  />
-                </button>
+                      <div className="relative h-[3px] w-full group-data-fullscreen:h-[5px]">
+                        <TimeSlider.Root
+                          className={cn(
+                            'absolute inset-x-2.5 top-1/2 flex h-5 -translate-y-1/2 cursor-pointer items-center',
+                            focusRing,
+                          )}
+                        >
+                          <TimeSlider.Track className="relative h-1 w-full overflow-hidden rounded-[3px] bg-gray-950/20 dark:bg-white/20">
+                            <TimeSlider.Buffer className="absolute inset-y-0 left-0 w-(--media-slider-buffer) bg-white/40" />
+                            <TimeSlider.Fill className="bg-brand/60 absolute inset-y-0 left-0 w-(--media-slider-fill)" />
+                          </TimeSlider.Track>
+                          <TimeSlider.Thumb className="bg-brand absolute top-1/2 left-(--media-slider-fill) size-[7px] -translate-1/2 rounded-[6px] bg-[linear-gradient(45deg,--alpha(var(--color-brand)/0%)_50%,var(--color-indigo-300)_100%)] shadow-[0_1px_6px_0_--alpha(var(--color-black)/50%),0_2px_12px_0_var(--color-brand)]" />
+                          {/* The time under the pointer, as media-chrome showed it.
+                              Preview centers itself on the pointer and keeps
+                              within the slider's bounds. */}
+                          <TimeSlider.Preview
+                            overflow="clamp"
+                            className="pointer-events-none invisible absolute bottom-[16.5px] flex flex-col items-center opacity-0 transition-[visibility,opacity] duration-250 data-pointing:visible data-pointing:opacity-100 data-pointing:delay-250 data-pointing:duration-500"
+                          >
+                            <TimeSlider.Value
+                              type="pointer"
+                              format={formatClockTime}
+                              className="rounded-[4px] bg-[rgb(20_20_30/0.7)] px-[9px] py-[3.5px] text-[13px]/[17px] text-[rgb(238_238_238)] tabular-nums"
+                            />
+                            <span
+                              aria-hidden="true"
+                              className="h-[5px] w-3 bg-[rgb(20_20_30/0.7)] [clip-path:polygon(0_0,100%_0,50%_100%)]"
+                            />
+                          </TimeSlider.Preview>
+                        </TimeSlider.Root>
+                      </div>
+                    </div>
+                  </Controls.Content>
+                </Controls.Root>
 
-                <div
-                  className={cn(
-                    'pointer-events-auto flex h-16 flex-col justify-end gap-1 px-4 pb-4 group-[[mediaisfullscreen]]:h-24 group-[[mediaisfullscreen]]:gap-2 group-[[mediaisfullscreen]]:px-8 group-[[mediaisfullscreen]]:pb-8',
-                    mediaType === 'video' &&
-                      'bg-linear-to-t from-gray-950/70 to-transparent',
+                {/* Click/tap the picture to play or pause. Off in the mini
+                    player, which brings its own controls. */}
+                <Gesture type="tap" action="togglePaused" disabled={mini} />
+
+                {/* YouTube-style J/K/L anywhere on the page, plus media-chrome's
+                    shortcuts while the player has focus. */}
+                <Hotkey keys="k" action="togglePaused" target="document" />
+                <Hotkey
+                  keys="j"
+                  action="seekStep"
+                  value={-KEY_SEEK_SECONDS}
+                  target="document"
+                />
+                <Hotkey
+                  keys="l"
+                  action="seekStep"
+                  value={KEY_SEEK_SECONDS}
+                  target="document"
+                />
+                <Hotkey keys="Space" action="togglePaused" />
+                <Hotkey keys="m" action="toggleMuted" />
+                <Hotkey keys="f" action="toggleFullscreen" />
+                <Hotkey
+                  keys="ArrowLeft"
+                  action="seekStep"
+                  value={-KEY_SEEK_SECONDS}
+                />
+                <Hotkey
+                  keys="ArrowRight"
+                  action="seekStep"
+                  value={KEY_SEEK_SECONDS}
+                />
+
+                {/* Seek feedback for the keyboard seeks above. */}
+                <SeekIndicator.Root
+                  closeDelay={500}
+                  className="pointer-events-none absolute inset-0"
+                  render={(props, state) => (
+                    <div {...props} aria-hidden="true">
+                      {state.direction ? (
+                        <div
+                          className={cn(
+                            'absolute top-1/2 flex size-16 -translate-1/2 animate-ping items-center justify-center rounded-full bg-black/50',
+                            state.direction === 'backward'
+                              ? 'left-1/4'
+                              : 'left-3/4',
+                          )}
+                        >
+                          {state.direction === 'backward' ? (
+                            <IconRewindBackward10 className="size-8 text-white" />
+                          ) : (
+                            <IconRewindForward10 className="size-8 text-white" />
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
                   )}
-                >
-                  <div className="flex justify-between px-2 font-normal tracking-[-0.2px]">
-                    {isLive ? (
-                      // Live: a LIVE button (lit at the edge, click to jump back
-                      // to live) replaces the meaningless fixed duration; the
-                      // range below acts as the DVR window scrubber.
-                      <MediaLiveButton
-                        className={cn(
-                          'bg-transparent text-xs group-[[mediaisfullscreen]]:text-base',
-                          mediaType === 'video'
-                            ? '[--media-text-color:white]'
-                            : '[--media-text-color:var(--color-primary)]',
-                        )}
-                      />
-                    ) : (
-                      <>
-                        <MediaTimeDisplay
-                          className={cn(
-                            'bg-transparent text-xs group-[[mediaisfullscreen]]:text-base',
-                            mediaType === 'video'
-                              ? '[--media-text-color:white]'
-                              : '[--media-text-color:var(--color-primary)]',
-                            'tabular-nums',
-                          )}
-                          showDuration={false}
-                        />
-                        <MediaDurationDisplay
-                          className={cn(
-                            'bg-transparent text-xs group-[[mediaisfullscreen]]:text-base',
-                            mediaType === 'video'
-                              ? '[--media-text-color:white]'
-                              : '[--media-text-color:var(--color-primary)]',
-                            'tabular-nums',
-                          )}
-                        />
-                      </>
-                    )}
-                  </div>
+                />
+              </PlayerSurface>
+            </MediaPlayer>
 
-                  <MediaTimeRange
-                    className={cn(
-                      '[--media-range-bar-color:--alpha(var(--color-brand)/60%)]',
-                      '[--media-range-track-background:--alpha(var(--color-gray-950)/20%)]',
-                      'dark:[--media-range-track-background:--alpha(var(--color-white)/20%)]',
-                      '[--media-range-thumb-background:linear-gradient(45deg,--alpha(var(--color-brand)/0%)_50%,var(--color-indigo-300)_100%),var(--color-brand)]',
-                      '[--media-range-thumb-box-shadow:0_1px_6px_0_--alpha(var(--color-black)/50%),0_2px_12px_0_var(--color-brand)]',
-                      'group-[[mediaisfullscreen]]:h-[5px]',
-                    )}
-                    style={{
-                      width: '100%',
-                      height: '3px',
-                      background: 'none',
-                      '--media-range-track-border-radius': '3px',
-                      '--media-range-thumb-width': '7px',
-                      '--media-range-thumb-height': '7px',
-                      '--media-range-thumb-border-radius': '6px',
-                    }}
-                  />
-                </div>
-              </div>
-            </MediaController>
-
-            {mini && mediaType === 'audio' && posterThumbnailUrl ? (
+            {mini && !isVideo && posterThumbnailUrl ? (
               <img
                 src={posterThumbnailUrl}
                 alt=""
                 className="pointer-events-none absolute inset-0 size-full object-cover"
               />
             ) : null}
-
-            {/* Seek feedback layer - independent of controls visibility */}
-            {seekFeedback && (
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
-                {seekFeedback.direction === 'backward' && (
-                  <div className="absolute left-1/4 flex size-16 -translate-x-1/2 animate-ping items-center justify-center rounded-full bg-black/50">
-                    <IconRewindBackward10 className="size-8 text-white" />
-                  </div>
-                )}
-                {seekFeedback.direction === 'forward' && (
-                  <div className="absolute right-1/4 flex size-16 translate-x-1/2 animate-ping items-center justify-center rounded-full bg-black/50">
-                    <IconRewindForward10 className="size-8 text-white" />
-                  </div>
-                )}
-              </div>
-            )}
           </>
         ) : (
           <div className="flex size-full items-center justify-center">

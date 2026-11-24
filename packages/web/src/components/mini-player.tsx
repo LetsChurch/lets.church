@@ -1,6 +1,5 @@
 import { useStore } from '@nanostores/react';
-import type { HlsVideoElement } from 'hls-video-element';
-import HlsVideo from 'hls-video-element/react';
+import { HlsJsVideo } from '@videojs/react/media/hlsjs-video';
 import { useEffect, useRef, useState } from 'react';
 
 import { $isNowPlayingPlaying } from '@/stores/now-playing';
@@ -32,7 +31,7 @@ export function MiniPlayer({
   currentTimeRef,
   title,
 }: Props) {
-  const videoRef = useRef<HlsVideoElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [displayTime, setDisplayTime] = useState(initialTimestamp);
   // Don't talk over the persistent player: preview the picture silently while
@@ -42,11 +41,10 @@ export function MiniPlayer({
   const hasVideo = Boolean(mediaSource);
   const source = mediaSource ?? audioSource;
 
-  // Fully tear down the media element on unmount so a detached <hls-video> can't
-  // keep emitting audio. The seek effect's pause() below only handles the live
+  // Stop the media element on unmount so a detached element can't keep
+  // emitting audio. The seek effect's pause() below only handles the live
   // element (and re-runs on re-seek); this dedicated unmount-only teardown also
-  // kills hls.js and strips autoplay, defeating the deferred MANIFEST_PARSED
-  // autoplay that otherwise resurrects a detached element. See stopMediaElement.
+  // strips autoplay. HlsJsVideo destroys hls.js itself. See stopMediaElement.
   useEffect(() => {
     const el = videoRef.current;
     return () => {
@@ -228,12 +226,13 @@ export function MiniPlayer({
     >
       {hasVideo ? (
         <div className="relative bg-black">
-          <HlsVideo
+          <HlsJsVideo
             ref={videoRef}
             src={source}
             poster={thumbnailUrl ?? undefined}
-            autoplay
+            autoPlay
             muted={muted}
+            fallback={null}
             playsInline
             style={{ width: '100%', display: 'block' }}
           />
@@ -254,11 +253,12 @@ export function MiniPlayer({
             />
           ) : null}
           {/* Hidden video element used purely for HLS audio playback + Web Audio tap */}
-          <HlsVideo
+          <HlsJsVideo
             ref={videoRef}
             src={source}
-            autoplay
+            autoPlay
             muted={muted}
+            fallback={null}
             playsInline
             style={{ position: 'absolute', width: 0, height: 0, opacity: 0 }}
           />

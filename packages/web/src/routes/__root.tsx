@@ -26,8 +26,8 @@ const brandColorDark = '#2B2B6E';
 
 // Exceptions that are expected browser behavior, not bugs, and carry no
 // actionable detail: a play() rejected by autoplay policy (NotAllowedError) or
-// interrupted by pause() (AbortError), mostly from hls-video-element's own
-// unguarded autoplay call, and "Script error.", a cross-origin script (in
+// interrupted by pause() (AbortError), mostly from the media element's own
+// autoplay, and "Script error.", a cross-origin script (in
 // practice a browser extension) whose details the browser hides. Only the
 // top-level exception is checked, and only playback messages, so permission
 // errors from share/clipboard and aborted fetches are still reported.

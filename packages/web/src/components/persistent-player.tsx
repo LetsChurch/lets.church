@@ -10,7 +10,6 @@ import {
   IconX,
 } from '@tabler/icons-react';
 import { Link } from '@tanstack/react-router';
-import type { HlsVideoElement } from 'hls-video-element';
 import {
   type ComponentProps,
   type ReactElement,
@@ -48,11 +47,10 @@ import { cn } from '@/util/cn';
  * The <Player> renders (through a portal) into a single container element that
  * is created once and then *moved* between slots — the media page's inline
  * slot, or the mini player's — rather than re-mounted. A synchronous DOM move
- * doesn't pause a media element, and neither custom-media-element nor
- * media-chrome's controller tear anything down on disconnect (they just
- * re-attach their listeners on reconnect), so the <hls-video> keeps playing,
- * buffered and all, through every move. Each move is FLIP-animated, like the
- * sidebar dock in useDockedPlayer.
+ * doesn't pause a media element, and React never unmounts the player during a
+ * move, so Video.js keeps its hls.js engine attached and the <video> keeps
+ * playing, buffered and all, through every move. Each move is FLIP-animated,
+ * like the sidebar dock in useDockedPlayer.
  */
 
 let container: HTMLDivElement | null = null;
@@ -281,7 +279,7 @@ export function PlayerSlot({
   );
 }
 
-function useMediaElementState(el: HlsVideoElement | null) {
+function useMediaElementState(el: HTMLVideoElement | null) {
   const [state, setState] = useState({
     paused: true,
     currentTime: 0,
@@ -337,7 +335,7 @@ export function PersistentPlayerHost() {
   const page = useStore($playerPage);
   const browserSize = useBrowserSize();
   const [portalTarget, setPortalTarget] = useState<HTMLDivElement | null>(null);
-  const [mediaEl, setMediaEl] = useState<HlsVideoElement | null>(null);
+  const [mediaEl, setMediaEl] = useState<HTMLVideoElement | null>(null);
   const [dismissing, setDismissing] = useState(false);
   const [panel, setPanel] = useState<MiniPanel | null>(null);
   // The panel last shown, for the mobile expand button to reopen.
