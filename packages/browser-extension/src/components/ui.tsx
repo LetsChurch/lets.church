@@ -12,6 +12,7 @@ import {
   type ReactNode,
   useContext,
   useId,
+  useState,
 } from 'react';
 
 const PortalContainerContext = createContext<HTMLElement | null>(null);
@@ -292,4 +293,41 @@ export function formatBytes(bytes: number | null) {
     unit++;
   }
   return `${n.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+/**
+ * A video's thumbnail. Studio's signed i9.ytimg.com URLs expire, so a URL
+ * stored with a job stops loading after a while. When it fails, fall back to
+ * the public thumbnail for the video ID (works for public and unlisted
+ * videos), then to nothing rather than a broken image.
+ */
+export function VideoThumbnail({
+  videoId,
+  src,
+  className,
+}: {
+  videoId: string;
+  src: string | null;
+  className?: string;
+}) {
+  const candidates = [
+    src,
+    `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/mqdefault.jpg`,
+  ].filter((url): url is string => Boolean(url));
+  const [attempt, setAttempt] = useState(0);
+  const current = candidates[attempt];
+
+  if (!current) {
+    return null;
+  }
+
+  return (
+    <img
+      key={current}
+      src={current}
+      alt=""
+      className={className}
+      onError={() => setAttempt((n) => n + 1)}
+    />
+  );
 }

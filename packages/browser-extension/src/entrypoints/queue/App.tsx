@@ -5,6 +5,7 @@ import {
   formatBytes,
   formatDuration,
   ProgressBar,
+  VideoThumbnail,
 } from '@/components/ui';
 import { uploadEditUrl } from '@/lib/config';
 import {
@@ -36,13 +37,11 @@ function JobRow({ job }: { job: MirrorJob }) {
     <li className="border-rule bg-surface flex flex-col gap-2 rounded-xl border p-4">
       <div className="flex items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3">
-          {job.video.thumbnailUrl ? (
-            <img
-              src={job.video.thumbnailUrl}
-              alt=""
-              className="aspect-video w-24 shrink-0 rounded-md object-cover"
-            />
-          ) : null}
+          <VideoThumbnail
+            videoId={job.video.videoId}
+            src={job.video.thumbnailUrl}
+            className="aspect-video w-24 shrink-0 rounded-md object-cover"
+          />
           <div className="min-w-0">
             <p className="truncate font-medium" title={job.video.title}>
               {job.video.title || job.video.videoId}
