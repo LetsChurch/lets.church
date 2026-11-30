@@ -4,11 +4,14 @@
  * a `#xywh=` fragment. The player reads the VTT as a `kind="metadata"` track
  * labeled "thumbnails" and shows the frame under the pointer while scrubbing.
  *
- * Frames are sampled from the upload's lowest video rendition, not the
- * original: it's already in the public bucket (originals may be archived), it's
- * a fraction of the download, and 320px frames don't need more resolution. The
- * rendition is downloaded through the S3 API rather than read from the CDN, so
- * a backfill doesn't pay for (or churn) CDN traffic.
+ * New uploads get theirs from the thumbnail pass (createThumbnails), which
+ * already decodes the whole original: the frames are a second output of the
+ * same decode. Uploads processed before that, and re-runs, sample the lowest
+ * video rendition instead (createStoryboard): it's already in the public
+ * bucket (originals may be archived), it's a fraction of the download, and
+ * 320px frames don't need more resolution. The rendition is downloaded
+ * through the S3 API rather than read from the CDN, so a backfill doesn't
+ * pay for (or churn) CDN traffic.
  */
 
 /**
@@ -197,6 +200,40 @@ export function isStoryboardSheet(filename: string): boolean {
   return /^storyboard_\d+\.jpg$/.test(filename);
 }
 
+/**
+ * The filter chain that samples one frame per `interval` and tiles the frames
+ * into sprite sheets.
+ */
+export function storyboardFilters(interval: number): string {
+  return [
+    `fps=1/${interval}`,
+    // Logs each sampled frame, so the cues can match what was written
+    // (see countSampledFrames).
+    'showinfo',
+    // The height follows the display aspect ratio (non-square pixels
+    // applied; rotation is already applied by the decoder), rounded to an
+    // even number; the frames are then square-pixeled.
+    `scale=w=${STORYBOARD_FRAME_WIDTH}:h=trunc(${STORYBOARD_FRAME_WIDTH}/dar/2)*2`,
+    'setsar=1',
+    `tile=${STORYBOARD_COLUMNS}x${STORYBOARD_ROWS}:padding=${STORYBOARD_PADDING}`,
+  ].join(',');
+}
+
+/** Output options for the sprite sheets (the filtered stream's encoder). */
+export const STORYBOARD_OUTPUT_ARGS = [
+  // JPEG quality (2 = best, 31 = worst). At 160px, 8 looks the same as 5
+  // at about two thirds of the size (~190 KB per full sheet).
+  '-q:v',
+  '8',
+  // Every tile is a new image; without this ffmpeg treats the sequence as
+  // one stream and may drop the partially filled final sheet.
+  '-fps_mode',
+  'passthrough',
+] as const;
+
+/** The sheets' output pattern; ffmpeg numbers them from 001. */
+export const STORYBOARD_SHEET_PATTERN = 'storyboard_%03d.jpg';
+
 /** ffmpeg arguments that sample frames from `input` into sprite sheets. */
 export function ffmpegStoryboardArgs(
   input: string,
@@ -215,23 +252,8 @@ export function ffmpegStoryboardArgs(
     '-progress',
     '-',
     '-vf',
-    [
-      `fps=1/${interval}`,
-      // Logs each sampled frame, so the cues can match what was written
-      // (see countSampledFrames).
-      'showinfo',
-      // -2 keeps the aspect ratio with an even height.
-      `scale=${STORYBOARD_FRAME_WIDTH}:-2`,
-      `tile=${STORYBOARD_COLUMNS}x${STORYBOARD_ROWS}:padding=${STORYBOARD_PADDING}`,
-    ].join(','),
-    // JPEG quality (2 = best, 31 = worst). At 160px, 8 looks the same as 5
-    // at about two thirds of the size (~190 KB per full sheet).
-    '-q:v',
-    '8',
-    // Every tile is a new image; without this ffmpeg treats the sequence as
-    // one stream and may drop the partially filled final sheet.
-    '-fps_mode',
-    'passthrough',
-    'storyboard_%03d.jpg',
+    storyboardFilters(interval),
+    ...STORYBOARD_OUTPUT_ARGS,
+    STORYBOARD_SHEET_PATTERN,
   ];
 }

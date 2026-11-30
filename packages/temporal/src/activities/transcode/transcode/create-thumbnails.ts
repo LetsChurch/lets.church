@@ -16,18 +16,43 @@ import { amaDeviceBudget } from '../../../util/ama-budget';
 import {
   probeToDecodeCost,
   resolveHwAccel,
+  hasPrimaryVideoStream,
   runFfmpegThumbnails,
+  type ThumbnailStoryboard,
   thumbnailsUseAma,
 } from '../../../util/ffmpeg';
 import { concatThumbs, imageToBlurhash } from '../../../util/images';
 import logger from '../../../util/logger';
+import { compactProcessError } from '../../../util/process-error';
+import {
+  storyboardFrameCount,
+  storyboardInterval,
+} from '../../../util/storyboard';
 import type { Probe } from '../../../util/zod';
+import {
+  type CreateStoryboardResult,
+  publishStoryboard,
+} from './create-storyboard';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/transcode/create-thumbnails',
 });
 
 const WORK_DIR = process.env.THUMBNAILS_WORKING_DIRECTORY ?? '/data/thumbnails';
+
+// Inside the working directory, so the thumbnail glob (*.jpg) skips the sheets.
+const STORYBOARD_DIR = 'storyboard';
+
+export type CreateThumbnailsResult = {
+  /**
+   * The timeline storyboard made from the same decode. When created, its
+   * sheets and VTT are uploaded but the record isn't marked yet: the caller
+   * marks it. Null when none was made (not asked for, the AMA path, an
+   * unknown duration, or it failed), so the caller falls back to
+   * generateStoryboardWorkflow.
+   */
+  storyboard: CreateStoryboardResult | null;
+};
 
 export default async function createThumbnails(
   uploadRecordId: string,
@@ -36,7 +61,11 @@ export default async function createThumbnails(
   // Workers on this queue have no DB access, so the workflow passes the
   // record's location. Absent for workflows started before locations existed.
   storageLocation?: string,
-) {
+  // Also make the timeline storyboard. Only processMedia asks: it marks the
+  // upload afterwards (remakeThumbnailsWorkflow doesn't, so it leaves the
+  // storyboard alone).
+  options: { storyboard?: boolean } = {},
+): Promise<CreateThumbnailsResult> {
   const { ingest: ingestS3, public: publicS3 } = getLocation(
     locationFromArg(storageLocation),
   );
@@ -78,6 +107,7 @@ export default async function createThumbnails(
   const hwAccel = resolveHwAccel();
   let releaseBudget: () => void = () => {};
   let generatedThumbnailCount = 0;
+  let storyboardResult: CreateStoryboardResult | null = null;
 
   try {
     if (thumbnailsUseAma(probe, hwAccel)) {
@@ -103,17 +133,65 @@ export default async function createThumbnails(
       }
     }
 
-    activityLogger.info('Creating thumbnails with ffmpeg');
-    const proc = runFfmpegThumbnails(
-      workingDir,
-      downloadPath,
-      probe,
-      cancellationSignal,
-      hwAccel,
+    // When asked, the same decode also samples the timeline storyboard
+    // (software path only; otherwise generateStoryboardWorkflow makes it).
+    const durationSeconds = Number(probe.format.duration);
+    const interval = storyboardInterval(durationSeconds);
+    let storyboard: ThumbnailStoryboard | undefined;
+    if (!options.storyboard || thumbnailsUseAma(probe, hwAccel)) {
+      storyboardResult = null;
+    } else if (!hasPrimaryVideoStream(probe)) {
+      // e.g. audio with cover art: no renditions, so no storyboard either.
+      storyboardResult = { status: 'skipped', reason: 'no-video' };
+    } else if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+      // No container duration: generateStoryboardWorkflow gets it from the
+      // renditions' playlist instead.
+      storyboardResult = null;
+    } else if (storyboardFrameCount(durationSeconds, interval) === 0) {
+      storyboardResult = { status: 'skipped', reason: 'too-short' };
+    } else {
+      storyboard = { interval, dir: STORYBOARD_DIR };
+      await mkdirp(join(workingDir, STORYBOARD_DIR));
+    }
+
+    const runFfmpeg = async (sb: ThumbnailStoryboard | undefined) => {
+      const proc = runFfmpegThumbnails(
+        workingDir,
+        downloadPath,
+        probe,
+        cancellationSignal,
+        hwAccel,
+        sb,
+      );
+      proc.stdout?.on('data', () => Context.current().heartbeat('stdout'));
+      proc.stderr?.on('data', () => Context.current().heartbeat('stderr'));
+      const { stderr } = await proc.catch((err: unknown) => {
+        throw compactProcessError(err);
+      });
+      return String(stderr);
+    };
+
+    activityLogger.info(
+      storyboard
+        ? `Creating thumbnails and storyboard (every ${interval}s) with ffmpeg`
+        : 'Creating thumbnails with ffmpeg',
     );
-    proc.stdout?.on('data', () => Context.current().heartbeat('stdout'));
-    proc.stderr?.on('data', () => Context.current().heartbeat('stderr'));
-    await proc;
+    let ffmpegStderr = '';
+    try {
+      ffmpegStderr = await runFfmpeg(storyboard);
+    } catch (e) {
+      if (!storyboard || cancellationSignal.aborted) throw e;
+      // The storyboard is nice to have: never let it cost the thumbnails.
+      // Retry without it (generateStoryboardWorkflow makes it instead).
+      activityLogger.warn(
+        { err: e instanceof Error ? e : new Error(String(e)) },
+        'ffmpeg failed with the storyboard output; retrying thumbnails alone',
+      );
+      storyboard = undefined;
+      storyboardResult = null;
+      await rimraf(join(workingDir, '*.jpg'), { glob: true });
+      await runFfmpeg(undefined);
+    }
     // The device is done decoding; release before the CPU/IO tail (uploads,
     // blurhash, hovernail). Idempotent with the finally below.
     releaseBudget();
@@ -212,6 +290,51 @@ export default async function createThumbnails(
     });
     Context.current().heartbeat();
     activityLogger.info('Done uploading hovernail');
+
+    // Publish the candidate count and completion signal together, only after
+    // all individual frames and the hovernail have finished uploading. This
+    // keeps clients from constructing URLs for objects that are not available
+    // yet. (Before the storyboard, which mustn't hold it up.)
+    await pRetry(
+      async (attempt) => {
+        activityLogger.info(
+          `Publishing generated thumbnails: attempt ${attempt}`,
+        );
+        await updateUploadRecord(uploadRecordId, {
+          thumbnailCount: generatedThumbnailCount,
+        });
+      },
+      {
+        retries: 5,
+        onFailedAttempt: (e) => {
+          activityLogger.warn(
+            `${e.attemptNumber}: Failed to publish generated thumbnails: ${e}`,
+          );
+        },
+      },
+    );
+
+    if (storyboard) {
+      try {
+        storyboardResult = await publishStoryboard({
+          uploadRecordId,
+          publicS3,
+          dir: join(workingDir, storyboard.dir),
+          durationSeconds,
+          interval: storyboard.interval,
+          ffmpegStderr,
+          signal: cancellationSignal,
+          log: activityLogger,
+        });
+      } catch (e) {
+        if (cancellationSignal.aborted) throw e;
+        // Left to generateStoryboardWorkflow (storyboardResult stays null).
+        activityLogger.warn(
+          { err: e instanceof Error ? e : new Error(String(e)) },
+          'Failed to publish the storyboard',
+        );
+      }
+    }
   } catch (e) {
     activityLogger.error(
       { err: e instanceof Error ? e : new Error(String(e)) },
@@ -226,25 +349,5 @@ export default async function createThumbnails(
     await rimraf(workingDir);
   }
 
-  // Publish the candidate count and completion signal together, only after all
-  // individual frames and the hovernail have finished uploading. This keeps
-  // clients from constructing URLs for objects that are not available yet.
-  await pRetry(
-    async (attempt) => {
-      activityLogger.info(
-        `Publishing generated thumbnails: attempt ${attempt}`,
-      );
-      await updateUploadRecord(uploadRecordId, {
-        thumbnailCount: generatedThumbnailCount,
-      });
-    },
-    {
-      retries: 5,
-      onFailedAttempt: (e) => {
-        activityLogger.warn(
-          `${e.attemptNumber}: Failed to publish generated thumbnails: ${e}`,
-        );
-      },
-    },
-  );
+  return { storyboard: storyboardResult };
 }

@@ -2,6 +2,11 @@ import type { UploadVariant } from '@letschurch/db';
 import { execa } from 'execa';
 
 import logger from '../util/logger';
+import {
+  STORYBOARD_OUTPUT_ARGS,
+  STORYBOARD_SHEET_PATTERN,
+  storyboardFilters,
+} from './storyboard';
 import { type Probe, probeIsVideoFile } from './zod';
 
 type UploadVariantValue = (typeof UploadVariant.enumValues)[number];
@@ -64,6 +69,11 @@ function primaryVideoStream(probe: Probe): VideoStream | undefined {
       (s.disposition as { attached_pic?: number } | undefined)?.attached_pic !==
         1,
   );
+}
+
+/** Whether the source has a real picture stream (not just cover art). */
+export function hasPrimaryVideoStream(probe: Probe): boolean {
+  return primaryVideoStream(probe) !== undefined;
 }
 
 export function getVariants(probe: Probe): Array<UploadVariantValue> {
@@ -793,10 +803,18 @@ export function thumbnailsUseAma(probe: Probe, hwAccel: HwAccel): boolean {
   );
 }
 
+/**
+ * Where the thumbnail pass also writes the upload's storyboard sheets (see
+ * util/storyboard), sampling one frame per `interval` seconds. Software path
+ * only.
+ */
+export type ThumbnailStoryboard = { interval: number; dir: string };
+
 export function ffmpegThumbnailArgs(
   inputFilename: string,
   probe: Probe,
   hwAccel: HwAccel,
+  storyboard?: ThumbnailStoryboard,
 ): Array<string> {
   const rate = thumbnailRate(probe);
 
@@ -817,6 +835,30 @@ export function ffmpegThumbnailArgs(
       '-c:v',
       'jpeg_ama',
       'screenshot_v1_%03d.jpg',
+    ];
+  }
+
+  if (storyboard) {
+    // One decode feeds both outputs: the thumbnail candidates, and the
+    // storyboard's frames tiled into sprite sheets.
+    return [
+      '-hide_banner',
+      '-y',
+      '-i',
+      inputFilename,
+      '-progress',
+      '-',
+      '-filter_complex',
+      `${videoInputLabel(probe)}split=2[thumbs][sb];[sb]${storyboardFilters(storyboard.interval)}[storyboard]`,
+      '-map',
+      '[thumbs]',
+      '-r',
+      `${rate}`,
+      'screenshot_v1_%03d.jpg',
+      '-map',
+      '[storyboard]',
+      ...STORYBOARD_OUTPUT_ARGS,
+      `${storyboard.dir}/${STORYBOARD_SHEET_PATTERN}`,
     ];
   }
 
@@ -842,10 +884,11 @@ export function runFfmpegThumbnails(
   probe: Probe,
   signal: AbortSignal,
   hwAccel: HwAccel = 'none',
+  storyboard?: ThumbnailStoryboard,
 ) {
   const proc = execa(
     'ffmpeg',
-    ffmpegThumbnailArgs(inputFilename, probe, hwAccel),
+    ffmpegThumbnailArgs(inputFilename, probe, hwAccel, storyboard),
     { cwd, cancelSignal: signal },
   );
 

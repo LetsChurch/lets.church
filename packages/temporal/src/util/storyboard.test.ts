@@ -8,6 +8,7 @@ import {
   playlistDuration,
   playlistFiles,
   storyboardFrameCount,
+  storyboardFilters,
   storyboardFrameSize,
   storyboardInterval,
   storyboardSheetName,
@@ -202,5 +203,13 @@ describe('isStoryboardSheet', () => {
     expect(isStoryboardSheet('storyboard_120.jpg')).toBe(true);
     expect(isStoryboardSheet('storyboard.vtt')).toBe(false);
     expect(isStoryboardSheet('thumbnail_001.jpg')).toBe(false);
+  });
+});
+
+describe('storyboardFilters', () => {
+  test('samples, sizes by display aspect, and tiles', () => {
+    expect(storyboardFilters(5)).toBe(
+      'fps=1/5,showinfo,scale=w=320:h=trunc(320/dar/2)*2,setsar=1,tile=5x5:padding=4',
+    );
   });
 });

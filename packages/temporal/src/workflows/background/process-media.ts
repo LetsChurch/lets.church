@@ -3,6 +3,7 @@ import {
   ApplicationFailure,
   CancellationScope,
   executeChild,
+  getExternalWorkflowHandle,
   log,
   ParentClosePolicy,
   patched,
@@ -107,6 +108,7 @@ const {
   ensureStorageCapacity,
   getUploadStorageLocation,
   createRecordMove,
+  markStoryboardGenerated,
 } = proxyActivities<typeof backgroundActivities>({
   startToCloseTimeout: '10 minute',
   heartbeatTimeout: '1 minute',
@@ -120,6 +122,21 @@ const { measurePublicUsage } = proxyActivities<typeof backgroundActivities>({
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 5 },
 });
+
+/**
+ * Ask a running generateStoryboardWorkflow for the upload to stop. Its
+ * activity sees the cancellation at its next heartbeat. Nothing running (the
+ * usual case) is fine.
+ */
+async function cancelStoryboardWorkflow(targetId: string) {
+  try {
+    // Matches makeGenerateStoryboardWorkflowId (workflow-ids.ts isn't
+    // workflow-safe).
+    await getExternalWorkflowHandle(`generateStoryboard:${targetId}`).cancel();
+  } catch (err) {
+    if (CancellationScope.current().consideredCancelled) throw err;
+  }
+}
 
 // How often a parked upload re-checks for storage capacity.
 const STORAGE_RECHECK_INTERVAL = '10 minutes';
@@ -200,6 +217,7 @@ export async function processMediaWorkflow(
   const storageLocationsV1 = patched('storage-locations-v1');
   const stopQuietlyWhenDeleted = patched('process-media-stop-when-deleted-v1');
   const annotateFailureNonFatal = patched('process-media-annotate-nonfatal-v1');
+  const storyboardInThumbnails = patched('storyboard-in-thumbnails-v1');
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
   // search attributes automatically — see handle-multipart-media-upload.ts
@@ -244,13 +262,24 @@ export async function processMediaWorkflow(
           : 'Transcoding & transcribing',
     );
 
+    // The thumbnail pass rewrites the storyboard (and prunes sheets it didn't
+    // write), so stop any generateStoryboardWorkflow still writing this
+    // upload's (a backfill child, or one an earlier attempt started) rather
+    // than let the two interleave.
+    if (
+      storyboardInThumbnails &&
+      (scope === 'everything' || scope === 'transcode') &&
+      probeIsVideoFile(probeRes)
+    ) {
+      await cancelStoryboardWorkflow(targetId);
+    }
+
     const transcribePromise =
       scope === 'everything' || scope === 'transcribe'
         ? transcribeFor(probeRes)(targetId, s3UploadKey, storageLocation)
         : null;
 
-    const work = [
-      transcribePromise,
+    const transcodePromise =
       scope === 'everything' || scope === 'transcode'
         ? transcodeActivitiesFor(probeRes).transcode(
             targetId,
@@ -258,19 +287,26 @@ export async function processMediaWorkflow(
             probeRes,
             storageLocation,
           )
-        : null,
-      ...((scope === 'everything' || scope === 'transcode') &&
+        : null;
+    const thumbnailsPromise =
+      (scope === 'everything' || scope === 'transcode') &&
       probeIsVideoFile(probeRes)
-        ? [
-            transcodeActivitiesFor(probeRes).createThumbnails(
+        ? storyboardInThumbnails
+          ? transcodeActivitiesFor(probeRes).createThumbnails(
               targetId,
               s3UploadKey,
               probeRes,
               storageLocation,
-            ),
-          ]
-        : []),
-    ];
+              { storyboard: true },
+            )
+          : transcodeActivitiesFor(probeRes).createThumbnails(
+              targetId,
+              s3UploadKey,
+              probeRes,
+              storageLocation,
+            )
+        : null;
+    const work = [transcribePromise, transcodePromise, thumbnailsPromise];
     try {
       await Promise.all(work);
     } catch (err) {
@@ -287,10 +323,36 @@ export async function processMediaWorkflow(
       await measurePublicUsage(targetId);
     }
 
-    // The timeline storyboard is sampled from the renditions the transcode
-    // just wrote. Nice to have, so a failure here doesn't fail the upload;
-    // the storyboard backfill picks up anything left without one.
-    if (
+    // The timeline storyboard. createThumbnails makes it from the same
+    // decode as the thumbnails, so it only needs marking; otherwise (the AMA
+    // path, or it failed there) generateStoryboardWorkflow samples it from
+    // the renditions the transcode just wrote. Nice to have, so a failure
+    // here doesn't fail the upload; the storyboard backfill picks up anything
+    // left without one.
+    const storyboard =
+      storyboardInThumbnails && thumbnailsPromise
+        ? (await thumbnailsPromise)?.storyboard
+        : null;
+    if (storyboard?.status === 'created' && storageLocation) {
+      try {
+        if (!(await markStoryboardGenerated(targetId, storageLocation))) {
+          // Moved, moving or deleted meanwhile; the backfill retries it.
+          log.info(
+            'Storyboard left unmarked: the upload moved or was deleted',
+            {
+              uploadRecordId: targetId,
+            },
+          );
+        }
+      } catch (err) {
+        if (CancellationScope.current().consideredCancelled) throw err;
+        log.warn('Could not mark the storyboard generated', {
+          uploadRecordId: targetId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } else if (
+      storyboard?.status !== 'skipped' &&
       patched('storyboard-v1') &&
       (scope === 'everything' || scope === 'transcode') &&
       probeIsVideoFile(probeRes)

@@ -19,7 +19,13 @@ const mocks = vi.hoisted(() => ({
   })),
   transcribe: vi.fn(async () => ({ transcriptJsonKey: 'k/transcript.json' })),
   transcode: vi.fn(async () => undefined),
-  createThumbnails: vi.fn(async () => undefined),
+  createThumbnails: vi.fn(
+    async (): Promise<{ storyboard: { status: string } | null } | undefined> =>
+      undefined,
+  ),
+  markStoryboardGenerated: vi.fn(async () => true),
+  startChild: vi.fn(async () => undefined),
+  cancelExternal: vi.fn(async (_id: string) => undefined),
   measurePublicUsage: vi.fn(async () => undefined),
   storeTranscriptParagraphs: vi.fn(async () => undefined),
 }));
@@ -37,6 +43,9 @@ vi.mock('@temporalio/workflow', () => {
     },
     CancelledFailure,
     executeChild: mocks.executeChild,
+    getExternalWorkflowHandle: (id: string) => ({
+      cancel: () => mocks.cancelExternal(id),
+    }),
     isCancellation: (err: unknown) => err instanceof CancelledFailure,
     log: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
     ParentClosePolicy: { ABANDON: 2 },
@@ -56,7 +65,7 @@ vi.mock('@temporalio/workflow', () => {
     },
     setCurrentDetails: vi.fn(),
     sleep: vi.fn(),
-    startChild: vi.fn(async () => undefined),
+    startChild: mocks.startChild,
     WorkflowIdReusePolicy: { ALLOW_DUPLICATE: 1 },
     workflowInfo: () => ({
       attempt: mocks.attempt,
@@ -253,5 +262,120 @@ describe('processMediaWorkflow when annotation fails', () => {
     await expect(processMediaWorkflow('upload-1')).rejects.toThrow(
       'annotate failed',
     );
+  });
+});
+
+describe('processMediaWorkflow storyboard', () => {
+  beforeEach(() => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(probeOf('600'));
+    mocks.markStoryboardGenerated.mockClear();
+    mocks.startChild.mockClear();
+    mocks.cancelExternal.mockReset().mockResolvedValue(undefined);
+  });
+
+  test('stops a storyboard workflow still writing the upload first', async () => {
+    mocks.createThumbnails.mockClear();
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.cancelExternal).toHaveBeenCalledWith(
+      'generateStoryboard:upload-1',
+    );
+    expect(mocks.cancelExternal.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.createThumbnails.mock.invocationCallOrder[0] ?? 0,
+    );
+  });
+
+  test('carries on when there is none to stop', async () => {
+    mocks.cancelExternal.mockRejectedValueOnce(new Error('not found'));
+    mocks.createThumbnails.mockResolvedValueOnce({
+      storyboard: { status: 'created' },
+    });
+
+    await expect(processMediaWorkflow('upload-1')).resolves.toBeUndefined();
+    expect(mocks.markStoryboardGenerated).toHaveBeenCalledOnce();
+  });
+
+  const storyboardChildren = () =>
+    mocks.startChild.mock.calls
+      .map((call) => (call as unknown[])[1] as { workflowId: string })
+      .filter((opts) => opts.workflowId.startsWith('generateStoryboard:'));
+
+  test('marks the storyboard the thumbnail pass made', async () => {
+    mocks.createThumbnails.mockResolvedValueOnce({
+      storyboard: { status: 'created' },
+    });
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.markStoryboardGenerated).toHaveBeenCalledWith(
+      'upload-1',
+      'idrive',
+    );
+    expect(storyboardChildren()).toEqual([]);
+  });
+
+  test('does nothing more for uploads too short for one', async () => {
+    mocks.createThumbnails.mockResolvedValueOnce({
+      storyboard: { status: 'skipped' },
+    });
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.markStoryboardGenerated).not.toHaveBeenCalled();
+    expect(storyboardChildren()).toEqual([]);
+  });
+
+  test('falls back to generateStoryboardWorkflow when the pass made none', async () => {
+    mocks.createThumbnails.mockResolvedValueOnce({ storyboard: null });
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.markStoryboardGenerated).not.toHaveBeenCalled();
+    expect(storyboardChildren()).toEqual([
+      expect.objectContaining({ workflowId: 'generateStoryboard:upload-1' }),
+    ]);
+  });
+
+  test('runs started before the patch keep starting the child', async () => {
+    mocks.patched.mockImplementation(
+      (id: string) => id !== 'storyboard-in-thumbnails-v1',
+    );
+    mocks.createThumbnails.mockResolvedValueOnce({
+      storyboard: { status: 'created' },
+    });
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.markStoryboardGenerated).not.toHaveBeenCalled();
+    expect(storyboardChildren()).toHaveLength(1);
+  });
+
+  test("a failed mark doesn't fail the upload", async () => {
+    mocks.createThumbnails.mockResolvedValueOnce({
+      storyboard: { status: 'created' },
+    });
+    mocks.markStoryboardGenerated.mockRejectedValueOnce(new Error('db down'));
+
+    await expect(processMediaWorkflow('upload-1')).resolves.toBeUndefined();
+    expect(mocks.markStoryboardGenerated).toHaveBeenCalledOnce();
+    expect(storyboardChildren()).toEqual([]);
+  });
+
+  test('asks the thumbnail pass for the storyboard only behind the patch', async () => {
+    mocks.createThumbnails.mockClear();
+    await processMediaWorkflow('upload-1');
+    expect(mocks.createThumbnails.mock.calls.at(-1)?.at(4)).toEqual({
+      storyboard: true,
+    });
+
+    mocks.createThumbnails.mockClear();
+    mocks.cancelExternal.mockClear();
+    mocks.patched.mockImplementation(
+      (id: string) => id !== 'storyboard-in-thumbnails-v1',
+    );
+    await processMediaWorkflow('upload-1');
+    expect(mocks.createThumbnails.mock.calls.at(-1)).toHaveLength(4);
+    expect(mocks.cancelExternal).not.toHaveBeenCalled();
   });
 });

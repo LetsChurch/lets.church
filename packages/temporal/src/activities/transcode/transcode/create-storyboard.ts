@@ -1,6 +1,7 @@
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import type { LcS3Client } from '@letschurch/s3';
 import { getLocation } from '@letschurch/s3/locations';
 import { Context } from '@temporalio/activity';
 import { execa } from 'execa';
@@ -12,6 +13,7 @@ import sharp from 'sharp';
 
 import { locationFromArg } from '../../../storage/legacy';
 import logger from '../../../util/logger';
+import { compactProcessError } from '../../../util/process-error';
 import {
   buildStoryboardVtt,
   countSampledFrames,
@@ -108,93 +110,128 @@ export default async function createStoryboard(
       { cwd: workingDir, cancelSignal: signal },
     );
     proc.stdout?.on('data', () => Context.current().heartbeat('ffmpeg'));
-    const { stderr } = await proc;
-
-    const sheets = (
-      await fastGlob('storyboard_*.jpg', { cwd: workingDir })
-    ).sort();
-    const first = sheets[0];
-    if (!first) {
-      throw new Error(`ffmpeg produced no storyboard sheets for ${variant}`);
-    }
-    const { width = 0, height = 0 } = await sharp(
-      await readFile(join(workingDir, first)),
-    ).metadata();
-    const { width: frameWidth, height: frameHeight } = storyboardFrameSize(
-      width,
-      height,
-    );
-
-    // Cue exactly the frames ffmpeg sampled: the playlist's duration can
-    // differ slightly from the stream's, so the prediction can be off by
-    // one either way. Whatever the count, keep the cues within the sheets
-    // actually written (never past the last one, and reaching into it).
-    const perSheet = STORYBOARD_COLUMNS * STORYBOARD_ROWS;
-    const sampled = countSampledFrames(String(stderr));
-    const frames = Math.min(
-      Math.max(
-        sampled || storyboardFrameCount(duration, interval),
-        (sheets.length - 1) * perSheet + 1,
-      ),
-      sheets.length * perSheet,
-    );
-    const vttPath = join(workingDir, STORYBOARD_VTT);
-    await writeFile(
-      vttPath,
-      buildStoryboardVtt({
-        durationSeconds: duration,
-        interval,
-        frameWidth,
-        frameHeight,
-        frames,
-      }),
-    );
-
-    for (const sheet of sheets) {
-      Context.current().heartbeat(`upload ${sheet}`);
-      const path = join(workingDir, sheet);
-      await publicS3.retryablePutFile({
-        key: `${uploadRecordId}/${sheet}`,
-        contentType: 'image/jpeg',
-        path,
-        contentLength: (await stat(path)).size,
-        signal,
-      });
-    }
-    // The index goes last, so a reader never sees cues for sheets that
-    // aren't uploaded yet.
-    await publicS3.retryablePutFile({
-      key: `${uploadRecordId}/${STORYBOARD_VTT}`,
-      contentType: 'text/vtt',
-      path: vttPath,
-      contentLength: (await stat(vttPath)).size,
-      signal,
+    const { stderr } = await proc.catch((err: unknown) => {
+      throw compactProcessError(err);
     });
 
-    // A shorter re-run writes fewer sheets; drop the previous run's extras
-    // (only after the new index is up, so it never points at a missing one).
-    const written = new Set(sheets);
-    const staleKeys: string[] = [];
-    for await (const key of publicS3.listKeys(`${uploadRecordId}/`)) {
-      const filename = key.slice(uploadRecordId.length + 1);
-      if (isStoryboardSheet(filename) && !written.has(filename)) {
-        staleKeys.push(key);
-      }
-    }
-    if (staleKeys.length > 0) {
-      activityLogger.info(
-        `Deleting ${staleKeys.length} stale storyboard sheets`,
-      );
-      await publicS3.deleteKeys(staleKeys, () =>
-        Context.current().heartbeat('delete stale sheets'),
-      );
-    }
-
-    activityLogger.info(
-      `Uploaded storyboard: ${sheets.length} sheets of ${frameWidth}x${frameHeight} frames`,
-    );
-    return { status: 'created', sheets: sheets.length, interval };
+    return await publishStoryboard({
+      uploadRecordId,
+      publicS3,
+      dir: workingDir,
+      durationSeconds: duration,
+      interval,
+      ffmpegStderr: String(stderr),
+      signal,
+      log: activityLogger,
+    });
   } finally {
     await rimraf(workingDir);
   }
+}
+
+/**
+ * Upload the sprite sheets ffmpeg wrote to `dir` (see util/storyboard's
+ * ffmpeg args) and their storyboard.vtt, then delete any sheets a previous,
+ * longer run left behind. Shared by createStoryboard and createThumbnails.
+ */
+export async function publishStoryboard({
+  uploadRecordId,
+  publicS3,
+  dir,
+  durationSeconds,
+  interval,
+  ffmpegStderr,
+  signal,
+  log,
+}: {
+  uploadRecordId: string;
+  publicS3: LcS3Client;
+  dir: string;
+  durationSeconds: number;
+  interval: number;
+  /** ffmpeg's stderr, for the showinfo frame count. */
+  ffmpegStderr: string;
+  signal: AbortSignal;
+  log: { info: (message: string) => unknown };
+}): Promise<Extract<CreateStoryboardResult, { status: 'created' }>> {
+  const sheets = (await fastGlob('storyboard_*.jpg', { cwd: dir })).sort();
+  const first = sheets[0];
+  if (!first) {
+    throw new Error('ffmpeg produced no storyboard sheets');
+  }
+  const { width = 0, height = 0 } = await sharp(
+    await readFile(join(dir, first)),
+  ).metadata();
+  const { width: frameWidth, height: frameHeight } = storyboardFrameSize(
+    width,
+    height,
+  );
+
+  // Cue exactly the frames ffmpeg sampled: the stated duration can differ
+  // slightly from the stream's, so the prediction can be off by one either
+  // way. Whatever the count, keep the cues within the sheets actually
+  // written (never past the last one, and reaching into it).
+  const perSheet = STORYBOARD_COLUMNS * STORYBOARD_ROWS;
+  const sampled = countSampledFrames(ffmpegStderr);
+  const frames = Math.min(
+    Math.max(
+      sampled || storyboardFrameCount(durationSeconds, interval),
+      (sheets.length - 1) * perSheet + 1,
+    ),
+    sheets.length * perSheet,
+  );
+  const vttPath = join(dir, STORYBOARD_VTT);
+  await writeFile(
+    vttPath,
+    buildStoryboardVtt({
+      durationSeconds,
+      interval,
+      frameWidth,
+      frameHeight,
+      frames,
+    }),
+  );
+
+  for (const sheet of sheets) {
+    Context.current().heartbeat(`upload ${sheet}`);
+    const path = join(dir, sheet);
+    await publicS3.retryablePutFile({
+      key: `${uploadRecordId}/${sheet}`,
+      contentType: 'image/jpeg',
+      path,
+      contentLength: (await stat(path)).size,
+      signal,
+    });
+  }
+  // The index goes last, so a reader never sees cues for sheets that
+  // aren't uploaded yet.
+  await publicS3.retryablePutFile({
+    key: `${uploadRecordId}/${STORYBOARD_VTT}`,
+    contentType: 'text/vtt',
+    path: vttPath,
+    contentLength: (await stat(vttPath)).size,
+    signal,
+  });
+
+  // A shorter re-run writes fewer sheets; drop the previous run's extras
+  // (only after the new index is up, so it never points at a missing one).
+  const written = new Set(sheets);
+  const staleKeys: string[] = [];
+  for await (const key of publicS3.listKeys(`${uploadRecordId}/`)) {
+    const filename = key.slice(uploadRecordId.length + 1);
+    if (isStoryboardSheet(filename) && !written.has(filename)) {
+      staleKeys.push(key);
+    }
+  }
+  if (staleKeys.length > 0) {
+    log.info(`Deleting ${staleKeys.length} stale storyboard sheets`);
+    await publicS3.deleteKeys(staleKeys, () =>
+      Context.current().heartbeat('delete stale sheets'),
+    );
+  }
+
+  log.info(
+    `Uploaded storyboard: ${sheets.length} sheets of ${frameWidth}x${frameHeight} frames`,
+  );
+  return { status: 'created', sheets: sheets.length, interval };
 }

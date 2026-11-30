@@ -252,6 +252,25 @@ describe('thumbnailsUseAma / ffmpegThumbnailArgs', () => {
     expect(args.join(' ')).toContain('-r 1'); // 100 frames / 100s duration
   });
 
+  test('software args can also tile storyboard sheets from the same decode', () => {
+    const args = ffmpegThumbnailArgs(
+      'in.mp4',
+      mockProbe(1920, 1080, 'h264', true, '30/1', '100'),
+      'none',
+      { interval: 5, dir: 'storyboard' },
+    );
+    const joined = args.join(' ');
+    // One input, split into both outputs.
+    expect(args.filter((a) => a === '-i')).toHaveLength(1);
+    expect(args[args.indexOf('-filter_complex') + 1]).toMatch(
+      /^\[0:\d+\]split=2\[thumbs\]\[sb\];\[sb\]fps=1\/5,showinfo,.*tile=5x5:padding=4\[storyboard\]$/,
+    );
+    expect(joined).toContain('-map [thumbs] -r 1 screenshot_v1_%03d.jpg');
+    expect(joined).toContain(
+      '-map [storyboard] -q:v 8 -fps_mode passthrough storyboard/storyboard_%03d.jpg',
+    );
+  });
+
   test('AMA args hardware-decode the source and JPEG-encode on device', () => {
     process.env.AMA_HW_THUMBNAILS = 'true';
     const args = ffmpegThumbnailArgs(
