@@ -5,7 +5,7 @@ import { Podcast } from 'podcast';
 import { idTranslator } from '@/schemas/common';
 import { podcastImage } from '@/util/image-sizes';
 import logger from '@/util/logger';
-import { imageUrl, makeDownloadServiceUrl } from '@/util/server-env';
+import { imageUrl } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 import { escapeHtml } from '@/util/xss';
 
@@ -127,7 +127,6 @@ export const Route = createFileRoute('/channel/$slug/podcast.xml')({
               overrideThumbnailPath: true,
               storageLocation: true,
               variants: true,
-              transcodingFinishedAt: true,
               lengthSeconds: true,
             },
             orderBy: (t, { desc }) => desc(t.publishedAt),
@@ -156,18 +155,10 @@ export const Route = createFileRoute('/channel/$slug/podcast.xml')({
             // link uses the canonical short id.
             const uploadGuid = `${siteUrl}/media/${upload.id}`;
             const uploadUrl = `${siteUrl}/media/${idTranslator.fromUUID(upload.id)}`;
-            const baseFilename = (upload.title ?? `media_${upload.id}`).replace(
-              /[^\w\s.-]/g,
-              '_',
-            );
-            const audioDownloadUrl = await makeDownloadServiceUrl(
-              upload.id,
-              upload.storageLocation,
-              'AUDIO',
-              `${baseFilename}.m4a`,
-              false,
-              upload.transcodingFinishedAt,
-            );
+            // Not a download-service link: those expire in minutes, and
+            // podcast apps fetch episodes long after reading the feed. This
+            // route makes a fresh one on each request.
+            const audioDownloadUrl = `${uploadUrl}/podcast.m4a`;
 
             // The download service transcodes on the fly, so we don't know the
             // exact byte size up front — estimate from duration at ~192kbps.
