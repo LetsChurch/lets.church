@@ -27,6 +27,9 @@ export async function makeDownloadServiceUrl(
   variant: string,
   filename: string,
   includeAudio = false,
+  // When the upload was last transcoded: the download service asks the CDN
+  // for this transcode's playlists (see transcodedFileUrl).
+  transcodedAt?: Date | null,
 ): Promise<string> {
   const expiry = Math.floor(Date.now() / 1000) + 15 * 60;
   // The download service holds no storage config: the signed token tells it
@@ -37,6 +40,7 @@ export async function makeDownloadServiceUrl(
     filename,
     includeAudio,
     mediaUrl: getLocation(storageLocation).publicUrl,
+    ...(transcodedAt ? { version: String(transcodedAt.getTime()) } : {}),
   })
     .setProtectedHeader({ alg: 'HS256' })
     .setExpirationTime(expiry)
@@ -49,6 +53,23 @@ export async function makeDownloadServiceUrl(
 /** Public CDN URL for `key` in a storage location's public bucket. */
 export function getPublicMediaUrl(storageLocation: string, key: string) {
   return getLocation(storageLocation).publicObjectUrl(key);
+}
+
+/**
+ * Public CDN URL of a file a transcode writes (the root HLS playlist,
+ * `master.m3u8` or `AUDIO.m3u8`, and the waveform peaks), versioned by when
+ * the upload was last transcoded. A re-transcode writes them under the same
+ * names, and the CDN caches them for a year: a new query string is a new
+ * cache entry. The URIs inside the playlists carry the transcode's own
+ * version (temporal's versionPlaylistUris).
+ */
+export function transcodedFileUrl(
+  storageLocation: string,
+  key: string,
+  transcodedAt: Date | null | undefined,
+) {
+  const url = getPublicMediaUrl(storageLocation, key);
+  return transcodedAt ? `${url}?v=${transcodedAt.getTime()}` : url;
 }
 
 type Optional<T> = T | undefined | null;

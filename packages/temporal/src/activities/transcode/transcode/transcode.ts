@@ -1,4 +1,4 @@
-import { stat, unlink } from 'node:fs/promises';
+import { readFile, stat, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { setTimeout } from 'node:timers/promises';
 
@@ -25,7 +25,9 @@ import {
   variantsToEncodeCost,
   variantsToMasterVideoPlaylist,
 } from '../../../util/ffmpeg';
+import { versionPlaylistUris } from '../../../util/hls';
 import logger from '../../../util/logger';
+import { compactProcessError } from '../../../util/process-error';
 import type { Probe } from '../../../util/zod';
 
 const moduleLogger = logger.child({
@@ -135,6 +137,10 @@ export default async function transcode(
   // WITHOUT a destructive up-front wipe — the old rendition stays
   // playable until the new one is fully uploaded.
   const writtenFiles = new Set<string>();
+
+  // This run's version for the URIs in its playlists (see
+  // versionPlaylistUris): files keep their names, URLs change per transcode.
+  const uriVersion = Date.now().toString(36);
 
   // On the AMA hardware path, a job must claim a share of the device's encoder
   // budget before it can start ffmpeg (see util/ama-budget.ts). `releaseBudget`
@@ -293,8 +299,9 @@ export default async function transcode(
       await publicS3.retryablePutFile({
         key: `${uploadRecordId}/${filename}`,
         contentType: 'application/x-mpegURL',
-        path,
-        contentLength: (await stat(path)).size,
+        body: Buffer.from(
+          versionPlaylistUris(await readFile(path, 'utf8'), uriVersion),
+        ),
         signal,
       });
       writtenFiles.add(filename);
@@ -312,7 +319,10 @@ export default async function transcode(
       activityLogger.info('Uploading master playlist file');
       Context.current().heartbeat(`Uploading playlist file`);
       const playlistBuffer = Buffer.from(
-        variantsToMasterVideoPlaylist(variants, probe),
+        versionPlaylistUris(
+          variantsToMasterVideoPlaylist(variants, probe),
+          uriVersion,
+        ),
       );
       await publicS3.retryablePutFile({
         key: `${uploadRecordId}/master.m3u8`,
@@ -445,7 +455,9 @@ export default async function transcode(
         'Failed to reset upload record after transcode failure',
       );
     }
-    throw e;
+    // ffmpeg's error carries all of its output: hours of progress lines for
+    // a long upload, too big for Temporal to report.
+    throw compactProcessError(e);
   } finally {
     // Safety net: return any still-held encode budget (e.g. ffmpeg threw before
     // the post-encode release). Idempotent, so the success path's earlier

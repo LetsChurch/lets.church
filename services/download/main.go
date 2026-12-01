@@ -20,6 +20,9 @@ import (
 var (
 	safeSegment    = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 	unsafeFilename = regexp.MustCompile(`[\x00-\x1f\x7f"\\;]`)
+	// A transcode version (milliseconds since the epoch, from the web app):
+	// it goes into a URL unescaped.
+	validVersion = regexp.MustCompile(`^[0-9]{1,20}$`)
 )
 
 func parsePath(path string) (uploadId, variant string, ok bool) {
@@ -41,7 +44,17 @@ const (
 	videoAudioSeparate
 )
 
+// mediaRequestOrigin is sent as the Origin of every request ffmpeg makes to
+// the CDN. The CDN caches a segment with the CORS headers of the request that
+// filled the cache, so a fetch without an Origin (a download of a segment no
+// browser has played yet) would leave it unplayable in browsers.
+var mediaRequestOrigin = envOrDefault("MEDIA_REQUEST_ORIGIN", "https://lets.church")
+
 func appendHLSInput(args []string, playlistURL string) []string {
+	// ffmpeg rejects the option for a local file (the tests' inputs).
+	if lower := strings.ToLower(playlistURL); strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		args = append(args, "-headers", "Origin: "+mediaRequestOrigin+"\r\n")
+	}
 	return append(args,
 		"-protocol_whitelist", "file,crypto,data,http,https,tcp,tls",
 		"-allowed_extensions", "m3u8,m4s,mp4",
@@ -49,14 +62,22 @@ func appendHLSInput(args []string, playlistURL string) []string {
 	)
 }
 
-func mediaPlaylistURL(mediaURL, uploadId, variant string) string {
-	return fmt.Sprintf("%s/%s/%s.m3u8", mediaURL, uploadId, variant)
+// mediaPlaylistURL is a variant's media playlist on the CDN. version, when
+// set, is the upload's last transcode: a re-transcode rewrites its playlists
+// under the same names, and the CDN caches them for a year, so each transcode
+// gets its own cache entry (the playlists version their own URIs too).
+func mediaPlaylistURL(mediaURL, uploadId, variant, version string) string {
+	u := fmt.Sprintf("%s/%s/%s.m3u8", mediaURL, uploadId, variant)
+	if version != "" {
+		u += "?v=" + version
+	}
+	return u
 }
 
-func buildFfmpegArgs(mediaURL, uploadId, variant string, videoAudio videoAudioSource) []string {
+func buildFfmpegArgs(mediaURL, uploadId, variant, version string, videoAudio videoAudioSource) []string {
 	args := appendHLSInput(
 		[]string{"-hide_banner"},
-		mediaPlaylistURL(mediaURL, uploadId, variant),
+		mediaPlaylistURL(mediaURL, uploadId, variant, version),
 	)
 
 	if variant == "AUDIO" {
@@ -72,7 +93,7 @@ func buildFfmpegArgs(mediaURL, uploadId, variant string, videoAudio videoAudioSo
 		)
 	} else {
 		if videoAudio == videoAudioSeparate {
-			args = appendHLSInput(args, mediaPlaylistURL(mediaURL, uploadId, "AUDIO"))
+			args = appendHLSInput(args, mediaPlaylistURL(mediaURL, uploadId, "AUDIO", version))
 		}
 
 		args = append(args, "-map", "0:v:0")
@@ -117,6 +138,7 @@ type authResult struct {
 	filename     string
 	includeAudio bool
 	mediaURL     string
+	version      string
 }
 
 // parseMediaURL validates the token's `mediaUrl` claim: the public CDN base of
@@ -184,12 +206,23 @@ func authenticate(r *http.Request, jwtSecret []byte) (*authResult, int, string) 
 		return nil, http.StatusBadRequest, "token has invalid mediaUrl"
 	}
 
+	// When the upload was last transcoded (see mediaPlaylistURL). Tokens from
+	// before this claim existed have none; they fetch the unversioned URLs.
+	var version string
+	if token.Has("version") {
+		version, err = jwt.Get[string](token, "version")
+		if err != nil || !validVersion.MatchString(version) {
+			return nil, http.StatusBadRequest, "token has invalid version"
+		}
+	}
+
 	return &authResult{
 		uploadId:     uploadId,
 		variant:      variant,
 		filename:     filename,
 		includeAudio: includeAudio,
 		mediaURL:     mediaURL,
+		version:      version,
 	}, http.StatusOK, ""
 }
 
@@ -227,7 +260,7 @@ func main() {
 		if !isAudio && auth.includeAudio {
 			hasEmbeddedAudio, err := playlistHasAudio(
 				ctx,
-				mediaPlaylistURL(mediaURL, uploadId, variant),
+				mediaPlaylistURL(mediaURL, uploadId, variant, auth.version),
 			)
 			if err != nil {
 				http.Error(w, "failed to inspect media", http.StatusBadGateway)
@@ -240,7 +273,7 @@ func main() {
 				videoAudio = videoAudioSeparate
 			}
 		}
-		args := buildFfmpegArgs(mediaURL, uploadId, variant, videoAudio)
+		args := buildFfmpegArgs(mediaURL, uploadId, variant, auth.version, videoAudio)
 
 		contentType := "video/mp4"
 		if isAudio {

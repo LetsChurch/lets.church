@@ -37,9 +37,9 @@ import { getMuxLivePlaybackUrl } from '@/util/mux';
 import { getClientIpAddress } from '@/util/request-ip';
 import { isSafeUrl } from '@/util/safe-url';
 import {
-  getPublicMediaUrl,
   imageUrl,
   makeDownloadServiceUrl,
+  transcodedFileUrl,
 } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 import { ffprobeSchema } from '@/util/zod';
@@ -252,6 +252,7 @@ export const mediaProcedures = {
           overrideThumbnailPath: true,
           storageLocation: true,
           variants: true,
+          transcodingFinishedAt: true,
           probe: true,
           userCommentsEnabled: true,
           downloadsEnabled: true,
@@ -403,12 +404,20 @@ export const mediaProcedures = {
       const mediaSource = servingMux
         ? getMuxLivePlaybackUrl(muxPlaybackId as string)
         : hasVideo
-          ? getPublicMediaUrl(storageLocation, `${media.id}/master.m3u8`)
+          ? transcodedFileUrl(
+              storageLocation,
+              `${media.id}/master.m3u8`,
+              media.transcodingFinishedAt,
+            )
           : null;
 
       const audioSource =
         !servingMux && hasAudio
-          ? getPublicMediaUrl(storageLocation, `${media.id}/AUDIO.m3u8`)
+          ? transcodedFileUrl(
+              storageLocation,
+              `${media.id}/AUDIO.m3u8`,
+              media.transcodingFinishedAt,
+            )
           : null;
 
       // Extract video dimensions from probe data
@@ -429,13 +438,15 @@ export const mediaProcedures = {
       }
 
       // Generate peaks URLs
-      const peaksJsonUrl = getPublicMediaUrl(
+      const peaksJsonUrl = transcodedFileUrl(
         storageLocation,
         `${media.id}/peaks.json`,
+        media.transcodingFinishedAt,
       );
-      const peaksDatUrl = getPublicMediaUrl(
+      const peaksDatUrl = transcodedFileUrl(
         storageLocation,
         `${media.id}/peaks.dat`,
+        media.transcodingFinishedAt,
       );
 
       const [
@@ -648,6 +659,7 @@ export const mediaProcedures = {
               entry.variant,
               filename,
               entry.kind !== 'AUDIO' && variants.includes('AUDIO'),
+              media.transcodingFinishedAt,
             ),
           });
         }
@@ -784,6 +796,7 @@ export const mediaProcedures = {
         columns: {
           id: true,
           variants: true,
+          transcodingFinishedAt: true,
           probe: true,
           visibility: true,
           storageLocation: true,
@@ -823,10 +836,18 @@ export const mediaProcedures = {
       if (!hasVideo && !hasAudio) return null;
 
       const mediaSource = hasVideo
-        ? getPublicMediaUrl(media.storageLocation, `${media.id}/master.m3u8`)
+        ? transcodedFileUrl(
+            media.storageLocation,
+            `${media.id}/master.m3u8`,
+            media.transcodingFinishedAt,
+          )
         : null;
       const audioSource = hasAudio
-        ? getPublicMediaUrl(media.storageLocation, `${media.id}/AUDIO.m3u8`)
+        ? transcodedFileUrl(
+            media.storageLocation,
+            `${media.id}/AUDIO.m3u8`,
+            media.transcodingFinishedAt,
+          )
         : null;
 
       let videoWidth = 1280;

@@ -12,6 +12,7 @@ import { rimraf } from 'rimraf';
 import sharp from 'sharp';
 
 import { locationFromArg } from '../../../storage/legacy';
+import { unversionPlaylistUris } from '../../../util/hls';
 import logger from '../../../util/logger';
 import { compactProcessError } from '../../../util/process-error';
 import {
@@ -65,14 +66,18 @@ export default async function createStoryboard(
   const signal = Context.current().cancellationSignal;
   const workingDir = join(WORK_DIR, uploadRecordId);
 
-  const master = await publicS3.getObjectText(`${uploadRecordId}/master.m3u8`);
+  // Read with the versions off the URIs (see versionPlaylistUris): they name
+  // the bucket's files, and the local copy below must name local files.
+  const master = unversionPlaylistUris(
+    await publicS3.getObjectText(`${uploadRecordId}/master.m3u8`),
+  );
   const variant = lowestVideoVariant(master);
   if (!variant) {
     activityLogger.info('No video variant; skipping storyboard');
     return { status: 'skipped', reason: 'no-video' };
   }
-  const variantPlaylist = await publicS3.getObjectText(
-    `${uploadRecordId}/${variant}`,
+  const variantPlaylist = unversionPlaylistUris(
+    await publicS3.getObjectText(`${uploadRecordId}/${variant}`),
   );
   const duration = playlistDuration(variantPlaylist);
   const interval = storyboardInterval(duration);

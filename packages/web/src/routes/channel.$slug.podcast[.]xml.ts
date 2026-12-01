@@ -127,6 +127,7 @@ export const Route = createFileRoute('/channel/$slug/podcast.xml')({
               overrideThumbnailPath: true,
               storageLocation: true,
               variants: true,
+              transcodingFinishedAt: true,
               lengthSeconds: true,
             },
             orderBy: (t, { desc }) => desc(t.publishedAt),
@@ -164,6 +165,8 @@ export const Route = createFileRoute('/channel/$slug/podcast.xml')({
               upload.storageLocation,
               'AUDIO',
               `${baseFilename}.m4a`,
+              false,
+              upload.transcodingFinishedAt,
             );
 
             // The download service transcodes on the fly, so we don't know the

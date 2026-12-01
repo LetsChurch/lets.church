@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -59,8 +60,18 @@ func TestBuildFfmpegArgs(t *testing.T) {
 		"https://media.example.com",
 		"upload-id-123",
 		"VIDEO_720P",
-		videoAudioEmbedded,
+		"", videoAudioEmbedded,
 	)
+
+	versioned := buildFfmpegArgs("https://media.example.com", "upload-id-123", "VIDEO_720P", "123", videoAudioSeparate)
+	for _, want := range []string{
+		"https://media.example.com/upload-id-123/VIDEO_720P.m3u8?v=123",
+		"https://media.example.com/upload-id-123/AUDIO.m3u8?v=123",
+	} {
+		if !slices.Contains(versioned, want) {
+			t.Errorf("buildFfmpegArgs with version: expected %q in args %v", want, versioned)
+		}
+	}
 
 	// Must reference the correct playlist URL
 	wantURL := "https://media.example.com/upload-id-123/VIDEO_720P.m3u8"
@@ -87,6 +98,12 @@ func TestBuildFfmpegArgs(t *testing.T) {
 		t.Errorf("buildFfmpegArgs: expected protocol_whitelist containing https in args %v", args)
 	}
 
+	// The CDN caches segments with the CORS headers of the request that
+	// filled it, so CDN inputs carry the site's Origin.
+	if i := slices.Index(args, "-headers"); i < 0 || args[i+1] != "Origin: "+mediaRequestOrigin+"\r\n" {
+		t.Errorf("buildFfmpegArgs: expected an Origin header in args %v", args)
+	}
+
 	// Legacy video variants already contain audio and must not add a second copy.
 	for _, a := range args {
 		if strings.Contains(a, "AUDIO.m3u8") {
@@ -105,7 +122,7 @@ func TestBuildFfmpegArgs(t *testing.T) {
 		"https://media.example.com",
 		"upload-id-123",
 		"VIDEO_720P",
-		videoAudioSeparate,
+		"", videoAudioSeparate,
 	)
 	for _, want := range []string{
 		"https://media.example.com/upload-id-123/AUDIO.m3u8",
@@ -122,7 +139,7 @@ func TestBuildFfmpegArgs(t *testing.T) {
 		"https://media.example.com",
 		"upload-id-123",
 		"AUDIO",
-		videoAudioNone,
+		"", videoAudioNone,
 	)
 	wantAudioURL := "https://media.example.com/upload-id-123/AUDIO.m3u8"
 	found = false
@@ -207,7 +224,7 @@ func TestAudioFfmpegArgsProduceDecodableAudio(t *testing.T) {
 
 	download := exec.Command(
 		ffmpegPath,
-		buildFfmpegArgs(mediaRoot, uploadID, "AUDIO", videoAudioNone)...,
+		buildFfmpegArgs(mediaRoot, uploadID, "AUDIO", "", videoAudioNone)...,
 	)
 	var container bytes.Buffer
 	var downloadStderr bytes.Buffer
@@ -301,7 +318,7 @@ func TestVideoFfmpegArgsMuxSeparateAudio(t *testing.T) {
 
 	download := exec.Command(
 		ffmpegPath,
-		buildFfmpegArgs(mediaRoot, uploadID, "VIDEO_720P", videoAudioSeparate)...,
+		buildFfmpegArgs(mediaRoot, uploadID, "VIDEO_720P", "", videoAudioSeparate)...,
 	)
 	var container bytes.Buffer
 	var downloadStderr bytes.Buffer
@@ -448,6 +465,52 @@ func TestAuthenticate(t *testing.T) {
 		}
 		if result.includeAudio {
 			t.Errorf("legacy token unexpectedly enabled audio: %+v", result)
+		}
+	})
+
+	versionToken := func(t *testing.T, version any) string {
+		t.Helper()
+		tok, err := jwt.NewBuilder().
+			Expiration(time.Now().Add(time.Hour)).
+			Claim("uploadId", "upload123").
+			Claim("variant", "VIDEO_720P").
+			Claim("filename", "sermon.mp4").
+			Claim("mediaUrl", testMediaURL).
+			Claim("version", version).
+			Build()
+		if err != nil {
+			t.Fatalf("build token: %v", err)
+		}
+		signed, err := jwt.Sign(tok, jwt.WithKey(jwa.HS256(), secret))
+		if err != nil {
+			t.Fatalf("sign token: %v", err)
+		}
+		return string(signed)
+	}
+
+	t.Run("version claim", func(t *testing.T) {
+		req := httptest.NewRequest("GET", "/upload123/VIDEO_720P?token="+versionToken(t, "1796066831981"), nil)
+		result, code, _ := authenticate(req, secret)
+		if code != http.StatusOK || result == nil || result.version != "1796066831981" {
+			t.Fatalf("expected version 1796066831981, got code=%d result=%+v", code, result)
+		}
+	})
+
+	t.Run("no version claim", func(t *testing.T) {
+		tok := makeToken(t, secret, "upload123", "VIDEO_720P", "sermon.mp4")
+		req := httptest.NewRequest("GET", "/upload123/VIDEO_720P?token="+tok, nil)
+		result, code, _ := authenticate(req, secret)
+		if code != http.StatusOK || result == nil || result.version != "" {
+			t.Fatalf("expected no version, got code=%d result=%+v", code, result)
+		}
+	})
+
+	t.Run("invalid version claim", func(t *testing.T) {
+		for _, version := range []any{"1&x=y", "", 12} {
+			req := httptest.NewRequest("GET", "/upload123/VIDEO_720P?token="+versionToken(t, version), nil)
+			if result, code, _ := authenticate(req, secret); code != http.StatusBadRequest || result != nil {
+				t.Errorf("version %v: expected 400, got code=%d result=%+v", version, code, result)
+			}
 		}
 	})
 

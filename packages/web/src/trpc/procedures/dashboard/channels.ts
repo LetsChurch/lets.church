@@ -128,6 +128,7 @@ import {
   getPublicImageUrl,
   getPublicMediaUrl,
   imageUrl,
+  transcodedFileUrl,
 } from '@/util/server-env';
 import { slugify } from '@/util/slugify';
 import {
@@ -2810,11 +2811,19 @@ export const channelRouter = router({
       const hasAudio = variants.includes('AUDIO');
 
       const mediaSource = hasVideo
-        ? getPublicMediaUrl(storageLocation, `${upload.id}/master.m3u8`)
+        ? transcodedFileUrl(
+            storageLocation,
+            `${upload.id}/master.m3u8`,
+            uploadRest.transcodingFinishedAt,
+          )
         : null;
 
       const audioSource = hasAudio
-        ? getPublicMediaUrl(storageLocation, `${upload.id}/AUDIO.m3u8`)
+        ? transcodedFileUrl(
+            storageLocation,
+            `${upload.id}/AUDIO.m3u8`,
+            uploadRest.transcodingFinishedAt,
+          )
         : null;
 
       const generatedThumbnailCount =

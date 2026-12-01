@@ -1,6 +1,57 @@
-// Minimal HLS playlist parsing for the storage audit's recursive integrity
-// check. We do not need a full HLS implementation — only the set of object
-// keys a playlist references so we can verify they exist in S3.
+// Minimal HLS playlist handling: versioning the URIs a transcode writes, and
+// the storage audit's recursive integrity check. We do not need a full HLS
+// implementation — only the URIs a playlist references.
+
+/**
+ * Rewrite every URI a playlist references (segments, init segments, variant
+ * and audio playlists) to end in `?v=<version>`.
+ *
+ * A re-transcode writes its files under the same names, and the CDN caches
+ * them for a year. A new version per transcode gives each file a new URL
+ * (the CDN keys its cache on the query string), so players and downloads
+ * get the new files without a purge. The bucket ignores the query.
+ */
+export function versionPlaylistUris(playlist: string, version: string): string {
+  return mapPlaylistUris(
+    playlist,
+    (uri) => `${stripUriQuery(uri)}?v=${encodeURIComponent(version)}`,
+  );
+}
+
+/**
+ * A playlist with the versions taken off its URIs, for reading the files it
+ * names from the bucket or from a local copy (ffmpeg won't open a local
+ * segment named with a query string).
+ */
+export function unversionPlaylistUris(playlist: string): string {
+  return mapPlaylistUris(playlist, stripUriQuery);
+}
+
+/** A playlist URI without its query string or fragment: the file it names. */
+export function stripUriQuery(uri: string): string {
+  return uri.replace(/[?#].*$/, '');
+}
+
+function mapPlaylistUris(
+  playlist: string,
+  map: (uri: string) => string,
+): string {
+  return playlist
+    .split('\n')
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      // Tags name files in a URI attribute (EXT-X-MAP, EXT-X-MEDIA, ...).
+      if (trimmed.startsWith('#')) {
+        return line.replace(
+          /URI="([^"]+)"/i,
+          (_, uri: string) => `URI="${map(uri)}"`,
+        );
+      }
+      return map(trimmed);
+    })
+    .join('\n');
+}
 
 /**
  * Extract every referenced URI from one playlist body:
@@ -36,7 +87,7 @@ export function resolveHlsKey(playlistKey: string, uri: string): string {
   const baseDir = playlistKey.includes('/')
     ? playlistKey.slice(0, playlistKey.lastIndexOf('/'))
     : '';
-  const stripped = uri.replace(/^\.\//, '');
+  const stripped = stripUriQuery(uri).replace(/^\.\//, '');
   const parts = (baseDir ? `${baseDir}/${stripped}` : stripped).split('/');
   const out: Array<string> = [];
   for (const part of parts) {
