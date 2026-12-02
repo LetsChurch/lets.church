@@ -60,6 +60,9 @@ check-python:
   script:
     - uvx ruff format --check services/transcribe
     - uvx ruff check services/transcribe
+    # Light runtime deps only; the torch/NeMo stack may stay unresolved, see
+    # services/transcribe/ty-ci.toml.
+    - cd services/transcribe && uv run --locked --only-group dev --only-group typecheck ty check --config-file ty-ci.toml
 
 test-python:
   image: ghcr.io/astral-sh/uv:python3.11-bookworm-slim

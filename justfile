@@ -430,6 +430,7 @@ check:
   pnpm -r run check
   ruff format --check services/transcribe
   ruff check services/transcribe
+  uv run --directory services/transcribe --locked --only-group dev --only-group typecheck ty check --config-file ty-ci.toml
 
 knip:
   pnpm knip

@@ -186,9 +186,12 @@ async def transcribe(
         # 2. CTC forced alignment refines whisper's word_timestamps to true
         # frame ranges (much tighter for word-level highlighting). Skipped via
         # ALIGN_ENABLED=false; falls back per-segment on internal errors.
-        if models.align is not None:
+        # Bind to a local: the `is not None` narrowing doesn't carry into the
+        # lambda, which reads the attribute again when it runs.
+        align_model = models.align
+        if align_model is not None:
             segments = await run_blocking_with_heartbeat(
-                lambda: align_segments(audio, segments, models.align),
+                lambda: align_segments(audio, segments, align_model),
                 heartbeat=activity.heartbeat,
                 detail="aligning",
             )

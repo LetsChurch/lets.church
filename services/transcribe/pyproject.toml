@@ -47,10 +47,22 @@ packages = ["src"]
 [dependency-groups]
 dev = [
     "ruff>=0.8.0",
-    "mypy>=1.13.0",
+    "ty>=1.0.0",
     "pytest>=8.0.0",
     "hypothesis>=6.0.0",
 ]
+# The runtime deps that are cheap to install, so CI can type-check against
+# their real types without the multi-GB ML stack (torch cu128, NeMo, ...).
+# Versions come from uv.lock, same as the full install. See ty-ci.toml.
+typecheck = [
+    "temporalio",
+    "python-dotenv",
+    "boto3",
+    "numpy",
+]
+
+[tool.ty.terminal]
+error-on-warning = true
 
 [tool.pytest.ini_options]
 # Tests target the stdlib-only modules (vtt, windowing, segmentation), so they

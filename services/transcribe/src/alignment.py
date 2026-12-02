@@ -175,7 +175,6 @@ def _refine_words(
     return out
 
 
-@torch.inference_mode()
 def align_segments(audio: np.ndarray, segments: list[dict], am: AlignModel) -> list[dict]:
     """Refine word `start`/`end` for every whisper segment.
 
@@ -186,53 +185,56 @@ def align_segments(audio: np.ndarray, segments: list[dict], am: AlignModel) -> l
     forced_align call errors. Returns a new list — inputs are not mutated.
     """
     out: list[dict] = []
-    for seg in segments:
-        words = seg.get("words", [])
-        if not words:
-            out.append(seg)
-            continue
+    # Inference mode as a block, not a decorator: a torch decorator hides the
+    # signature from ty in CI, where torch isn't installed.
+    with torch.inference_mode():
+        for seg in segments:
+            words = seg.get("words", [])
+            if not words:
+                out.append(seg)
+                continue
 
-        seg_start = float(seg.get("start", words[0]["start"]))
-        seg_end = float(seg.get("end", words[-1]["end"]))
-        f1 = max(0, int(seg_start * SAMPLE_RATE))
-        f2 = min(audio.shape[0], int(seg_end * SAMPLE_RATE))
-        # wav2vec2's convolutional front-end needs a minimum input length;
-        # ~400 samples (~25ms) is the conservative floor used by the project.
-        if f2 - f1 < 400:
-            out.append(seg)
-            continue
+            seg_start = float(seg.get("start", words[0]["start"]))
+            seg_end = float(seg.get("end", words[-1]["end"]))
+            f1 = max(0, int(seg_start * SAMPLE_RATE))
+            f2 = min(audio.shape[0], int(seg_end * SAMPLE_RATE))
+            # wav2vec2's convolutional front-end needs a minimum input length;
+            # ~400 samples (~25ms) is the conservative floor used by the project.
+            if f2 - f1 < 400:
+                out.append(seg)
+                continue
 
-        target_ids, token_to_word = _encode_target([w["word"] for w in words], am.dictionary)
-        if not target_ids:
-            out.append(seg)
-            continue
+            target_ids, token_to_word = _encode_target([w["word"] for w in words], am.dictionary)
+            if not target_ids:
+                out.append(seg)
+                continue
 
-        chunk = torch.from_numpy(audio[f1:f2]).float().unsqueeze(0).to(am.device)
-        emissions, _ = am.model(chunk)
-        log_probs = torch.log_softmax(emissions, dim=-1)
-        num_frames = log_probs.shape[1]
-        if num_frames < len(target_ids):
-            # CTC can't fit the target into fewer frames than tokens.
-            out.append(seg)
-            continue
-        sec_per_frame = (f2 - f1) / SAMPLE_RATE / num_frames
+            chunk = torch.from_numpy(audio[f1:f2]).float().unsqueeze(0).to(am.device)
+            emissions, _ = am.model(chunk)
+            log_probs = torch.log_softmax(emissions, dim=-1)
+            num_frames = log_probs.shape[1]
+            if num_frames < len(target_ids):
+                # CTC can't fit the target into fewer frames than tokens.
+                out.append(seg)
+                continue
+            sec_per_frame = (f2 - f1) / SAMPLE_RATE / num_frames
 
-        new_words = _refine_words(
-            words,
-            log_probs,
-            target_ids,
-            token_to_word,
-            am,
-            seg_start,
-            sec_per_frame,
-        )
+            new_words = _refine_words(
+                words,
+                log_probs,
+                target_ids,
+                token_to_word,
+                am,
+                seg_start,
+                sec_per_frame,
+            )
 
-        new_seg = dict(seg)
-        new_seg["words"] = new_words
-        # Snap segment bounds to the refined word bounds.
-        if new_words:
-            new_seg["start"] = float(new_words[0]["start"])
-            new_seg["end"] = float(new_words[-1]["end"])
-        out.append(new_seg)
+            new_seg = dict(seg)
+            new_seg["words"] = new_words
+            # Snap segment bounds to the refined word bounds.
+            if new_words:
+                new_seg["start"] = float(new_words[0]["start"])
+                new_seg["end"] = float(new_words[-1]["end"])
+            out.append(new_seg)
 
     return out

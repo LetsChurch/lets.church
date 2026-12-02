@@ -1,0 +1,30 @@
+# ty settings for type-checking without the ML stack (CI and `just check`):
+#
+#   uv run --locked --only-group dev --only-group typecheck \
+#     ty check --config-file ty-ci.toml
+#
+# Only the cheap runtime deps (the `typecheck` group in pyproject.toml) are
+# installed, so these imports are allowed to resolve to Unknown instead of
+# failing. Settings in pyproject.toml's [tool.ty] still apply.
+#
+# This file is kept out of pyproject.toml on purpose: with a full `uv sync`,
+# a plain `ty check` (and the editor) resolves these packages and reports
+# imports of names or submodules that don't exist in them.
+
+[analysis]
+allowed-unresolved-imports = [
+    "torch",
+    "torch.**",
+    "torchaudio",
+    "torchaudio.**",
+    "nemo",
+    "nemo.**",
+    "faster_whisper",
+    "faster_whisper.**",
+    "wtpsplit",
+    "wtpsplit.**",
+    "sklearn",
+    "sklearn.**",
+    "huggingface_hub",
+    "huggingface_hub.**",
+]

@@ -59,6 +59,18 @@ jobs:
         with:
           src: "services/transcribe"
 
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+
+      # Type-check against the light runtime deps only (the `typecheck` group);
+      # the torch/NeMo stack is allowed to be unresolved, see
+      # services/transcribe/ty-ci.toml.
+      - name: ty check
+        working-directory: services/transcribe
+        run: uv run --locked --only-group dev --only-group typecheck ty check --config-file ty-ci.toml
+
   test-python:
     runs-on: depot-ubuntu-24.04
 

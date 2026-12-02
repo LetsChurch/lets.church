@@ -105,7 +105,6 @@ class TitanetDiarizer:
         self.model.eval()
         logger.info("titanet model loaded")
 
-    @torch.inference_mode()
     def _embed_batch(self, chunks: list[np.ndarray]) -> np.ndarray:
         """Embed a batch of variable-length audio chunks; returns (B, D)."""
         min_len = int(self.min_window_size * SAMPLE_RATE)
@@ -120,11 +119,14 @@ class TitanetDiarizer:
             batch[i, : c.shape[0]] = c
             lengths[i] = c.shape[0]
 
-        signal = torch.from_numpy(batch).to(self.device)
-        length = torch.from_numpy(lengths).to(self.device)
-        # Call the module (not .forward) so nn.Module hooks / NeMo type-checks run.
-        _logits, emb = self.model(input_signal=signal, input_signal_length=length)
-        return emb.cpu().numpy()
+        # Inference mode as a block, not a decorator: a torch decorator hides the
+        # signature from ty in CI, where torch isn't installed.
+        with torch.inference_mode():
+            signal = torch.from_numpy(batch).to(self.device)
+            length = torch.from_numpy(lengths).to(self.device)
+            # Call the module (not .forward) so nn.Module hooks / NeMo type-checks run.
+            _logits, emb = self.model(input_signal=signal, input_signal_length=length)
+            return emb.cpu().numpy()
 
     def _embed_windows(self, audio: np.ndarray, windows: list[Window], sr: int) -> np.ndarray:
         """Batch-embed every window; returns (n_windows, D)."""
