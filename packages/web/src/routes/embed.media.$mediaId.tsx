@@ -64,7 +64,7 @@ export const Route = createFileRoute('/embed/media/$mediaId')({
       typeof window !== 'undefined'
         ? window.location.href
         : `https://lets.church/embed/media/${media.id}`;
-    const imageUrl = media.fullSizeThumbnailUrl || media.posterThumbnailUrl;
+    const imageUrl = media.ogImageUrl;
 
     return {
       meta: [
@@ -96,22 +96,6 @@ export const Route = createFileRoute('/embed/media/$mediaId')({
               {
                 property: 'og:image',
                 content: imageUrl,
-              },
-            ]
-          : []),
-        ...(media.width
-          ? [
-              {
-                property: 'og:image:width',
-                content: media.width.toString(),
-              },
-            ]
-          : []),
-        ...(media.height
-          ? [
-              {
-                property: 'og:image:height',
-                content: media.height.toString(),
               },
             ]
           : []),

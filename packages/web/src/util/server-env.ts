@@ -1,4 +1,7 @@
-import pb, { type ResizeOptions } from '@bitpatty/imgproxy-url-builder';
+import pb, {
+  type FormatOptions,
+  type ResizeOptions,
+} from '@bitpatty/imgproxy-url-builder';
 import { getLocation } from '@letschurch/s3/locations';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
@@ -77,6 +80,8 @@ type Optional<T> = T | undefined | null;
 type ImageUrlOptions = Partial<{
   resize: Optional<ResizeOptions>;
   quality: Optional<number>;
+  /** Output format; imgproxy keeps the source format when omitted. */
+  format: Optional<FormatOptions>;
 }>;
 
 /**
@@ -100,13 +105,7 @@ export function imageUrl(
 /** Signed imgproxy URL for an arbitrary allow-listed source URL. */
 export function getPublicImageUrl(
   path: string,
-  {
-    resize,
-    quality,
-  }: Partial<{
-    resize: Optional<ResizeOptions>;
-    quality: Optional<number>;
-  }> = {},
+  { resize, quality, format }: ImageUrlOptions = {},
 ) {
   const builder = pb();
 
@@ -116,6 +115,10 @@ export function getPublicImageUrl(
 
   if (quality) {
     builder.quality(quality);
+  }
+
+  if (format) {
+    builder.format(format);
   }
 
   return builder.build({

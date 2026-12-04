@@ -368,6 +368,16 @@ export const mediaProcedures = {
         size: 'featured',
       });
 
+      // Small JPEG for og:image / twitter:image (see getThumbnailResize).
+      const ogImageUrl = resolveThumbnailUrl({
+        storageLocation,
+        overrideThumbnailPath,
+        defaultThumbnailPath,
+        channelDefaultThumbnailPath: channel.defaultThumbnailPath,
+        channelDefaultThumbnailLocation: channel.defaultThumbnailLocation,
+        size: 'og',
+      });
+
       const posterThumbnailUrl = resolveThumbnailUrl({
         storageLocation,
         overrideThumbnailPath,
@@ -747,6 +757,7 @@ export const mediaProcedures = {
         thumbnailUrl,
         fullSizeThumbnailUrl,
         posterThumbnailUrl,
+        ogImageUrl,
         mediaSource,
         audioSource,
         // `isLiveBroadcast` marks the record as a broadcast. `servingMux` is

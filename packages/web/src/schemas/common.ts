@@ -23,7 +23,13 @@ export const finalizeMultipartUploadSchema = z.object({
   s3PartETags: z.array(z.string()),
 });
 
-export const ThumbnailSize = z.enum(['featured', 'card', 'table', 'poster']);
+export const ThumbnailSize = z.enum([
+  'featured',
+  'og',
+  'card',
+  'table',
+  'poster',
+]);
 
 type Resize = {
   resize: {
@@ -31,13 +37,33 @@ type Resize = {
     width: number;
     height?: number;
   };
+  format?: 'jpg';
+  quality?: number;
 };
+
+/**
+ * Link-preview image: the featured crop, always re-encoded as JPEG. Imgproxy
+ * otherwise keeps the source format, and an uploaded PNG thumbnail at 1280x720
+ * can run past 1 MiB, which is over Signal Desktop's link-preview image limit
+ * (`MAX_IMAGE_BYTES_TO_LOAD`), so the preview showed no image. Only previews
+ * use it: in the app, a transparent PNG or animated GIF thumbnail keeps its
+ * format.
+ */
+const ogImage = {
+  resize: thumbnailFeatured,
+  format: 'jpg',
+  quality: 80,
+} as const;
 
 export function getThumbnailResize(
   size: z.infer<typeof ThumbnailSize>,
 ): Resize {
   if (size === 'featured') {
     return { resize: thumbnailFeatured };
+  }
+
+  if (size === 'og') {
+    return ogImage;
   }
 
   if (size === 'poster') {
