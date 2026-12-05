@@ -35,6 +35,7 @@ import { MediaGrid } from '@/components/media-grid';
 import { getPillButtonClasses } from '@/components/pill-button';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
 import { idTranslator } from '@/schemas/common';
+import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { formatTime } from '@/util/format';
 import { OG_IMAGE_HEIGHT, OG_IMAGE_WIDTH } from '@/util/image-sizes';
@@ -385,7 +386,9 @@ function RouteComponent() {
         await trpcClient.home.followChannel.mutate({ channelId: channel.id });
       }
 
-      // Invalidate queries to refresh data
+      // Mark other pages stale (follower counts, the home feed), then refresh
+      // what this page shows.
+      void markCacheStale(queryClient);
       await queryClient.invalidateQueries({
         queryKey: trpc.channel.getChannelBySlug.queryKey({ slug }),
       });

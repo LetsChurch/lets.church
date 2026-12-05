@@ -67,9 +67,12 @@ import {
 } from '@/components/ui/notifications';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useDisclosure } from '@/hooks/use-disclosure';
+import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
+import { bulkDeleteMessage, summarizeBulkDelete } from '@/util/bulk-delete';
 import { cn } from '@/util/cn';
 import { formatDate, formatTime } from '@/util/format';
+import { importPollInterval, watchForImports } from '@/util/import-watch';
 import { doMultipartUpload } from '@/util/multipart-upload';
 import {
   extractVideoThumbnailCandidates,
@@ -287,8 +290,17 @@ function ChannelUploadsPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
-  const { data } = useSuspenseQuery(
-    trpc.dashboard.channels.getChannelUploads.queryOptions({
+  // Refresh this list (every page and search) after deleting uploads. Other
+  // pages are marked stale by the query client after every mutation.
+  const refreshUploadsList = () =>
+    queryClient.invalidateQueries({
+      queryKey: trpc.dashboard.channels.getChannelUploads.queryKey({
+        channelId: params.channelId,
+      }),
+    });
+
+  const { data } = useSuspenseQuery({
+    ...trpc.dashboard.channels.getChannelUploads.queryOptions({
       channelId: params.channelId,
       page: search.page,
       limit: search.limit,
@@ -296,7 +308,12 @@ function ChannelUploadsPage() {
       sort: search.sort,
       direction: search.direction,
     }),
-  );
+    // Poll for a while after an import starts, so imported uploads show up.
+    // Keyed by the channel's id from the server, as imports record it: the
+    // URL may name the channel differently (case, short id).
+    refetchInterval: (query) =>
+      importPollInterval(query.state.data?.channel.id),
+  });
 
   const { data: currentUser } = useSuspenseQuery(
     trpc.common.getCurrentUser.queryOptions(),
@@ -410,6 +427,10 @@ function ChannelUploadsPage() {
         }
 
         $uploadProgress.setKey(uploadId, 0);
+        // This mutation only settles once the file has uploaded, which can
+        // take a while; the record exists now, so stop pages showing a list
+        // or count without it in the meantime.
+        void markCacheStale(queryClient);
         const navPromise = navigate({
           to: '/dashboard/channels/$channelId/uploads/$uploadId',
           params: { channelId: channel.id, uploadId },
@@ -472,6 +493,9 @@ function ChannelUploadsPage() {
     trpc.dashboard.channels.deleteUploadRecord.mutationOptions({
       onSuccess: ({ uploadId }) => {
         $deletedUploads.setKey(uploadId, true);
+        // A deleted upload is hidden, so it mustn't stay in a bulk action.
+        setSelection((s) => s.filter((id) => id !== uploadId));
+        void refreshUploadsList();
         showSuccess({ message: 'Upload deletion started successfully' });
         setUploadToDelete(null);
       },
@@ -486,24 +510,35 @@ function ChannelUploadsPage() {
   );
 
   const bulkDeleteMutation = useMutation({
-    mutationFn: async (uploadIds: string[]) => {
-      const promises = uploadIds.map((uploadId) =>
-        trpcClient.dashboard.channels.deleteUploadRecord.mutate({
-          channelId: channel.id,
-          uploadId,
-        }),
-      );
-      return Promise.all(promises);
-    },
-    onSuccess: (results) => {
-      results.forEach(({ uploadId }) => {
+    // Each delete is its own request, so some can fail while others start:
+    // report both rather than failing the lot on the first error.
+    mutationFn: async (uploadIds: string[]) =>
+      summarizeBulkDelete(
+        uploadIds,
+        await Promise.allSettled(
+          uploadIds.map((uploadId) =>
+            trpcClient.dashboard.channels.deleteUploadRecord.mutate({
+              channelId: channel.id,
+              uploadId,
+            }),
+          ),
+        ),
+      ),
+    onSuccess: (outcome) => {
+      for (const uploadId of outcome.deletedIds) {
         $deletedUploads.setKey(uploadId, true);
-      });
-      showSuccess({
-        message: `${results.length} upload(s) deletion started successfully`,
-      });
+      }
+      void refreshUploadsList();
+      if (outcome.failedIds.length > 0) {
+        console.error('Failed to delete some uploads:', outcome);
+      }
+      const notice = bulkDeleteMessage(outcome);
+      if (notice) {
+        (notice.ok ? showSuccess : showFailure)({ message: notice.message });
+      }
       setShowBulkDeleteModal(false);
-      handlers.resetSelection();
+      // Keep the ones that failed selected, to retry.
+      handlers.setSelection(outcome.failedIds);
     },
     onError: (error) => {
       console.error('Failed to bulk delete uploads:', error);
@@ -718,9 +753,11 @@ function ChannelUploadsPage() {
   const importMediaMutation = useMutation(
     trpc.dashboard.channels.importMedia.mutationOptions({
       onSuccess: () => {
+        watchForImports(channel.id);
         notifications.show({
           title: 'Import Started',
-          message: 'Media import is in progress',
+          message:
+            'The upload will appear here once its media has downloaded, usually within a few minutes.',
           color: 'blue',
         });
         closeImportModal();
@@ -754,22 +791,16 @@ function ChannelUploadsPage() {
 
   const bulkImportMutation = useMutation(
     trpc.dashboard.channels.bulkImportMedia.mutationOptions({
-      onSuccess: ({ itemCount, seriesId }) => {
+      onSuccess: ({ itemCount }) => {
+        watchForImports(channel.id);
         notifications.show({
           title: 'Bulk import started',
-          message: `${itemCount.toLocaleString()} media items were queued for import.`,
+          message: `${itemCount.toLocaleString()} media items were queued for import. They will appear here as they download.`,
           color: 'green',
         });
         closeBulkImportModal();
         setBulkImportFile(null);
         setBulkImportSeries(emptyImportSeries);
-        if (seriesId) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.dashboard.channels.getChannelPlaylists.queryKey({
-              channelId: channel.id,
-            }),
-          });
-        }
       },
       onError: (error) => {
         notifications.show({
@@ -789,11 +820,12 @@ function ChannelUploadsPage() {
 
   const feedImportMutation = useMutation(
     trpc.dashboard.channels.importFeed.mutationOptions({
-      onSuccess: ({ seriesId }) => {
+      onSuccess: () => {
+        watchForImports(channel.id);
         notifications.show({
           title: 'Feed import started',
           message:
-            'Every item in the feed will be queued for import. This can take a few minutes to appear.',
+            'Every item in the feed will be queued for import. They will appear here as they download.',
           color: 'green',
         });
         closeFeedImportModal();
@@ -802,13 +834,6 @@ function ChannelUploadsPage() {
           license: 'FEED',
           series: emptyImportSeries,
         });
-        if (seriesId) {
-          void queryClient.invalidateQueries({
-            queryKey: trpc.dashboard.channels.getChannelPlaylists.queryKey({
-              channelId: channel.id,
-            }),
-          });
-        }
       },
       onError: (error) => {
         notifications.show({

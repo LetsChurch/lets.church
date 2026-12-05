@@ -481,6 +481,12 @@ export const deletePlaylistSchema = z.object({
   playlistId: playlistIdSchema,
 });
 
+export const playlistUploadCandidatesSchema = z.object({
+  channelId: channelIdSchema,
+  playlistId: playlistIdSchema,
+  search: z.string().max(200).optional(),
+});
+
 export const addToPlaylistSchema = z.object({
   channelId: channelIdSchema,
   playlistId: playlistIdSchema,

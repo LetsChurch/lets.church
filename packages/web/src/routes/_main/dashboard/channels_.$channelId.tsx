@@ -25,6 +25,7 @@ import { Avatar, Badge, Table, Text, Title, Tooltip } from '@/components/ui';
 import { notifications } from '@/components/ui/notifications';
 import { useTRPC } from '@/trpc/react';
 import { formatDate } from '@/util/format';
+import { importPollInterval } from '@/util/import-watch';
 
 import { StatCard } from './-components/stat-card';
 
@@ -82,11 +83,14 @@ function ChannelDetailsPage() {
   const queryClient = useQueryClient();
   const { isSiteAdmin } = Route.useRouteContext() as { isSiteAdmin: boolean };
 
-  const { data: channel } = useSuspenseQuery(
-    trpc.dashboard.channels.getChannelDetails.queryOptions({
+  const { data: channel } = useSuspenseQuery({
+    ...trpc.dashboard.channels.getChannelDetails.queryOptions({
       channelId: params.channelId,
     }),
-  );
+    // Poll for a while after an import starts, so the upload count catches up.
+    // Keyed by the channel's id from the server, as imports record it.
+    refetchInterval: (query) => importPollInterval(query.state.data?.id),
+  });
 
   const { data: importStats } = useSuspenseQuery(
     trpc.dashboard.importSources.getStats.queryOptions({

@@ -80,6 +80,7 @@ import {
   importSeriesSchema,
   inviteChannelMemberSchema,
   playlistQuerySchema,
+  playlistUploadCandidatesSchema,
   removeFromPlaylistSchema,
   removeMemberSchema,
   reorderPlaylistSchema,
@@ -155,6 +156,10 @@ import {
   createSpeakerAndAssign,
 } from '../../speaker-labeling/queue';
 import { authProcedure, participationProcedure, router } from '../../trpc';
+import {
+  findPlaylistUploadCandidates,
+  findUploadSeries,
+} from './playlist-upload-candidates';
 
 const moduleLogger = logger.child({
   module: 'trpc/procedures/dashboard/channel',
@@ -2363,6 +2368,9 @@ export const channelRouter = router({
 
       const uploadsWhere = and(
         eq(UploadRecord.channelId, input.channelId),
+        // Deleted uploads are tombstoned until their delete workflow removes
+        // them; the dashboard counts already leave them out.
+        isNull(UploadRecord.deletedAt),
         ...(input.search
           ? [ilike(UploadRecord.title, `%${escapedSearch}%`)]
           : []),
@@ -2429,6 +2437,7 @@ export const channelRouter = router({
           .where(
             and(
               eq(UploadRecord.channelId, input.channelId),
+              isNull(UploadRecord.deletedAt),
               ...(input.search
                 ? [ilike(UploadRecord.title, `%${escapedSearch}%`)]
                 : []),
@@ -2556,6 +2565,34 @@ export const channelRouter = router({
 
       // Start the delete workflow
       await deleteUpload(input.uploadId);
+
+      // Tombstone now rather than when the workflow gets to it, so lists and
+      // counts fetched right after this (the dashboard refreshes them) already
+      // leave the upload out. Same write as the workflow's markUploadDeleted,
+      // which keeps the first deletedAt; done after the start so a failed start
+      // doesn't hide an upload that is never deleted.
+      // The delete has started either way, so a failed write here is logged,
+      // not reported: the workflow writes the same tombstone.
+      try {
+        await db
+          .update(UploadRecord)
+          .set({
+            visibility: 'PRIVATE',
+            deletedAt: sql`coalesce(${UploadRecord.deletedAt}, now())`,
+            updatedAt: new Date(),
+          })
+          .where(eq(UploadRecord.id, input.uploadId));
+      } catch (error) {
+        moduleLogger.error(
+          {
+            uploadId: input.uploadId,
+            context: {
+              error: error instanceof Error ? error.message : String(error),
+            },
+          },
+          'Failed to tombstone upload after starting its delete',
+        );
+      }
 
       return { success: true, uploadId: input.uploadId };
     }),
@@ -3342,6 +3379,14 @@ export const channelRouter = router({
         cnt: count().as('playlist_upload_cnt'),
       })
       .from(UploadListEntry)
+      // Leave out uploads that are deleted but not yet removed.
+      .innerJoin(
+        UploadRecord,
+        and(
+          eq(UploadRecord.id, UploadListEntry.uploadRecordId),
+          isNull(UploadRecord.deletedAt),
+        ),
+      )
       .groupBy(UploadListEntry.uploadListId)
       .as('playlist_upload_counts');
 
@@ -3462,6 +3507,7 @@ export const channelRouter = router({
                   defaultThumbnailPath: true,
                   overrideThumbnailPath: true,
                   storageLocation: true,
+                  deletedAt: true,
                 },
               },
             },
@@ -3489,7 +3535,18 @@ export const channelRouter = router({
         });
       }
 
-      return playlist;
+      // Leave out uploads that are deleted but not yet removed.
+      return {
+        ...playlist,
+        uploads: playlist.uploads
+          .filter((entry) => !entry.upload.deletedAt)
+          .map(
+            ({ upload: { deletedAt: _deletedAt, ...upload }, ...entry }) => ({
+              ...entry,
+              upload,
+            }),
+          ),
+      };
     }),
 
   createPlaylist: channelEditProcedure
@@ -3707,6 +3764,20 @@ export const channelRouter = router({
       }
     }),
 
+  // Lightweight list for the playlist page's "add upload" picker.
+  getPlaylistUploadCandidates: channelEditProcedure
+    .input(playlistUploadCandidatesSchema)
+    .query(async ({ input }) => {
+      const candidates = await findPlaylistUploadCandidates(input);
+      if (!candidates) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Playlist not found',
+        });
+      }
+      return candidates;
+    }),
+
   addToPlaylist: channelEditProcedure
     .input(addToPlaylistSchema)
     .mutation(async ({ ctx, input }) => {
@@ -3757,11 +3828,15 @@ export const channelRouter = router({
           });
         }
 
-        // Verify the upload belongs to the same channel
+        // Verify the upload belongs to the same channel and isn't deleted
         const upload = await db.query.UploadRecord.findFirst({
           columns: { id: true },
-          where: (t, { and, eq }) =>
-            and(eq(t.id, input.uploadId), eq(t.channelId, playlistChannelId)),
+          where: (t, { and, eq, isNull }) =>
+            and(
+              eq(t.id, input.uploadId),
+              eq(t.channelId, playlistChannelId),
+              isNull(t.deletedAt),
+            ),
         });
 
         if (!upload) {
@@ -3782,24 +3857,18 @@ export const channelRouter = router({
           });
         }
 
-        // If adding to a series, enforce one-series-per-upload
+        // If adding to a series, enforce one-series-per-upload. Look among
+        // series only: an upload can also be in any number of playlists.
         if (playlist.type === 'SERIES') {
-          const existingSeries = await db.query.UploadListEntry.findFirst({
-            columns: { uploadListId: true },
-            with: {
-              uploadList: { columns: { type: true } },
-            },
-            where: (t, { and, eq, ne }) =>
-              and(
-                eq(t.uploadRecordId, input.uploadId),
-                ne(t.uploadListId, input.playlistId),
-              ),
-          });
+          const existingSeries = await findUploadSeries(
+            input.uploadId,
+            input.playlistId,
+          );
 
-          if (existingSeries?.uploadList.type === 'SERIES') {
+          if (existingSeries) {
             throw new TRPCError({
               code: 'BAD_REQUEST',
-              message: 'Upload already belongs to a series',
+              message: `Upload already belongs to the series "${existingSeries.title}"`,
             });
           }
         }

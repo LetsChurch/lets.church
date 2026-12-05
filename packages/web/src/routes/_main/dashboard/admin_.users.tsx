@@ -7,7 +7,7 @@ import {
   IconPlus,
   IconTrash,
 } from '@tabler/icons-react';
-import { useSuspenseQuery } from '@tanstack/react-query';
+import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, redirect } from '@tanstack/react-router';
 import type { ColumnDef } from '@tanstack/react-table';
 import { useState } from 'react';
@@ -20,6 +20,7 @@ import { Badge, Button, Text, Textarea } from '@/components/ui';
 import { modals } from '@/components/ui/confirm-modal';
 import { useAppForm } from '@/components/ui/form';
 import { useDisclosure } from '@/hooks/use-disclosure';
+import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 
 export const Route = createFileRoute('/_main/dashboard/admin_/users')({
@@ -240,6 +241,13 @@ function UsersPage() {
   const { data: users, refetch } = useSuspenseQuery(
     trpc.dashboard.admin.getUsers.queryOptions(),
   );
+  const queryClient = useQueryClient();
+  // After a change: refresh this list, and mark other pages stale (a user's
+  // name or role shows elsewhere, including the signed-in user's own).
+  const refreshUsers = () => {
+    void markCacheStale(queryClient);
+    return refetch();
+  };
   const { data: currentUser } = useSuspenseQuery(
     trpc.common.getCurrentUser.queryOptions(),
   );
@@ -278,7 +286,7 @@ function UsersPage() {
         }
         close();
         form.reset();
-        refetch();
+        void refreshUsers();
       } catch (error) {
         console.error('Failed to save user:', error);
       }
@@ -387,7 +395,7 @@ function UsersPage() {
       });
       closeBan();
       setBanningUser(null);
-      refetch();
+      void refreshUsers();
     } catch (error) {
       console.error('Failed to ban user:', error);
       modals.open({
@@ -416,7 +424,7 @@ function UsersPage() {
           await trpcClient.dashboard.admin.unbanUser.mutate({
             appUserId: user.id,
           });
-          refetch();
+          void refreshUsers();
         } catch (error) {
           console.error('Failed to unban user:', error);
           modals.open({
@@ -449,7 +457,7 @@ function UsersPage() {
           await trpcClient.dashboard.admin.deleteUser.mutate({
             appUserId: user.id,
           });
-          await refetch();
+          await refreshUsers();
         } catch (error) {
           console.error('Failed to delete user:', error);
           modals.open({

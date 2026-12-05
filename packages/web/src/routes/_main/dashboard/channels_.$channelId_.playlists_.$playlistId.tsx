@@ -10,6 +10,7 @@ import {
 } from '@tabler/icons-react';
 import {
   useMutation,
+  useMutationState,
   useQuery,
   useQueryClient,
   useSuspenseQuery,
@@ -39,6 +40,10 @@ import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatDate } from '@/util/format';
 import { isChannelRoutable } from '@/util/media-visibility-rules';
+import {
+  type PlaylistPickerItem,
+  playlistPickerState,
+} from '@/util/playlist-upload-picker';
 
 export const Route = createFileRoute(
   '/_main/dashboard/channels_/$channelId_/playlists_/$playlistId',
@@ -76,6 +81,7 @@ function PlaylistDetailsPage() {
   const queryClient = useQueryClient();
   const [editOpened, { open: openEdit, close: closeEdit }] =
     useDisclosure(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const [searchValue, setSearchValue] = useState('');
   const [debouncedSearchValue] = useDebounce(searchValue, 200);
 
@@ -86,15 +92,31 @@ function PlaylistDetailsPage() {
     }),
   );
 
-  const { data: searchData } = useQuery({
-    ...trpc.dashboard.channels.getChannelUploads.queryOptions({
+  // With no search term the picker lists the channel's newest uploads not yet
+  // in the playlist, so it can be browsed before typing; typing narrows it
+  // server-side by title. Fetched only while the picker is open.
+  const { data: candidates, isError: candidatesFailed } = useQuery({
+    ...trpc.dashboard.channels.getPlaylistUploadCandidates.queryOptions({
       channelId: params.channelId,
-      page: 1,
-      limit: 100,
-      search: debouncedSearchValue,
+      playlistId: params.playlistId,
+      search: debouncedSearchValue.trim() || undefined,
     }),
-    enabled: debouncedSearchValue.length >= 2,
+    enabled: pickerOpen,
+    // Show an error after one retry rather than "Loading…" for the default
+    // three with backoff.
+    retry: 1,
   });
+
+  // Refresh the picker after the playlist's uploads change. (Every other page,
+  // like the playlists list and its counts, is marked stale by the query
+  // client after any mutation.)
+  const refreshPicker = () =>
+    queryClient.invalidateQueries({
+      queryKey: trpc.dashboard.channels.getPlaylistUploadCandidates.queryKey({
+        channelId: params.channelId,
+        playlistId: params.playlistId,
+      }),
+    });
 
   const [items, setItems] = useState(playlist.uploads);
 
@@ -109,6 +131,7 @@ function PlaylistDetailsPage() {
 
         closeEdit();
 
+        void refreshPicker();
         await queryClient.invalidateQueries({
           queryKey: trpc.dashboard.channels.getPlaylistDetails.queryKey({
             channelId: params.channelId,
@@ -134,6 +157,8 @@ function PlaylistDetailsPage() {
           message: 'Upload added to playlist',
           color: 'green',
         });
+
+        void refreshPicker();
 
         // Invalidate and refetch the playlist details
         await queryClient.invalidateQueries({
@@ -172,6 +197,8 @@ function PlaylistDetailsPage() {
           message: 'Upload removed from playlist',
           color: 'green',
         });
+
+        void refreshPicker();
 
         // Invalidate and refetch the playlist details
         await queryClient.invalidateQueries({
@@ -293,20 +320,28 @@ function PlaylistDetailsPage() {
     });
   };
 
-  // Filter out uploads that are already in the playlist, only show if there's a search term
-  const availableUploads =
-    debouncedSearchValue.length >= 2 && searchData
-      ? searchData.uploads.filter(
-          (upload) =>
-            !playlist.uploads.some((item) => item.upload.id === upload.id),
-        )
-      : [];
+  // Every add still in flight for this playlist (`variables` on the mutation
+  // only holds the latest). A mutation stays pending until its onSuccess,
+  // which updates `items`, has finished.
+  const pendingAddIds = useMutationState({
+    filters: {
+      mutationKey: trpc.dashboard.channels.addToPlaylist.mutationKey(),
+      status: 'pending',
+    },
+    select: (mutation) =>
+      mutation.state.variables as { playlistId: string; uploadId: string },
+  })
+    .filter((vars) => vars.playlistId === params.playlistId)
+    .map((vars) => vars.uploadId);
 
-  const autocompleteData = availableUploads.map((upload) => ({
-    value: upload.id,
-    label: upload.title || 'Untitled',
-    upload,
-  }));
+  const picker = playlistPickerState({
+    searchValue,
+    debouncedSearchValue,
+    candidates,
+    // Include uploads whose add is still in flight, so none can be picked twice.
+    inPlaylist: [...items.map((item) => item.upload.id), ...pendingAddIds],
+    failed: candidatesFailed,
+  });
 
   const shortId = idTranslator.fromUUID(playlist.id);
   const isSeries = playlist.type === 'SERIES';
@@ -392,11 +427,12 @@ function PlaylistDetailsPage() {
             title — many uploads share a title (e.g. "Untitled"), so a
             label-based lookup would add the wrong one. */}
         <Combobox.Root
-          items={autocompleteData}
+          items={picker.items}
           value={null}
+          onOpenChange={setPickerOpen}
           inputValue={searchValue}
           onInputValueChange={(value: string) => setSearchValue(value)}
-          onValueChange={(item: { value: string; label: string } | null) => {
+          onValueChange={(item: PlaylistPickerItem | null) => {
             if (item) {
               handleAddToPlaylist(item.value);
               // Clear after the current event loop so the input resets for the
@@ -404,13 +440,10 @@ function PlaylistDetailsPage() {
               setTimeout(() => setSearchValue(''), 0);
             }
           }}
-          itemToStringLabel={(item: { value: string; label: string }) =>
-            item.label
-          }
-          // Items are already filtered server-side by `searchUploads`; disable
-          // Base UI's built-in client filter so it doesn't double-filter (the
-          // server matches more than titles, so a title-only client pass would
-          // wrongly hide valid results).
+          itemToStringLabel={(item: PlaylistPickerItem) => item.label}
+          // Items are already filtered server-side by
+          // `getPlaylistUploadCandidates`; disable Base UI's built-in client
+          // filter so it doesn't filter them a second time.
           filter={null}
         >
           <div className="relative">
@@ -418,7 +451,9 @@ function PlaylistDetailsPage() {
               <IconPlus size={16} />
             </span>
             <Combobox.Input
-              placeholder="Search uploads to add..."
+              placeholder="Pick or search uploads to add..."
+              // The server rejects longer searches.
+              maxLength={200}
               className={cn(controlClasses(false), 'pr-9 pl-9')}
             />
             <Combobox.Clear
@@ -432,19 +467,30 @@ function PlaylistDetailsPage() {
             <Combobox.Positioner sideOffset={4} className="z-50">
               <Combobox.Popup className="border-fancy-pants max-h-64 w-[var(--anchor-width)] overflow-y-auto rounded-lg bg-white p-1 shadow-lg dark:bg-zinc-900">
                 <Combobox.Empty className="text-secondary px-3 py-2 text-sm empty:hidden">
-                  No uploads found
+                  {picker.emptyMessage}
                 </Combobox.Empty>
                 <Combobox.List>
-                  {(item: { value: string; label: string }) => (
+                  {(item: PlaylistPickerItem) => (
                     <Combobox.Item
                       key={item.value}
                       value={item}
-                      className="text-primary data-[highlighted]:bg-brand/10 flex cursor-default items-center rounded px-3 py-1.5 text-sm"
+                      // Series are exclusive: an upload in another series is
+                      // listed, but says where it is and can't be picked.
+                      disabled={Boolean(item.disabledReason)}
+                      className="text-primary data-[highlighted]:bg-brand/10 flex cursor-default items-baseline justify-between gap-3 rounded px-3 py-1.5 text-sm data-[disabled]:opacity-60"
                     >
-                      {item.label}
+                      <span className="min-w-0 truncate">{item.label}</span>
+                      <span className="text-secondary shrink-0 text-xs">
+                        {item.disabledReason ?? formatDate(item.createdAt)}
+                      </span>
                     </Combobox.Item>
                   )}
                 </Combobox.List>
+                {picker.moreHint && (
+                  <div className="text-secondary border-t border-zinc-200 px-3 pt-2 pb-1 text-xs dark:border-zinc-800">
+                    {picker.moreHint}
+                  </div>
+                )}
               </Combobox.Popup>
             </Combobox.Positioner>
           </Combobox.Portal>

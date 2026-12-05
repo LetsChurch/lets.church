@@ -76,6 +76,7 @@ import {
 import { useCopied } from '@/hooks/use-copied';
 import { idTranslator } from '@/schemas/common';
 import { uploadFormSchema } from '@/schemas/dashboard';
+import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
@@ -807,6 +808,8 @@ function ChannelUploadPage() {
               });
             }
           } finally {
+            // Playlist pages and counts changed too.
+            void markCacheStale(queryClient);
             await queryClient.invalidateQueries({
               queryKey: trpc.dashboard.channels.getUploadRecord.queryKey({
                 channelId,

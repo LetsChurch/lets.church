@@ -15,6 +15,7 @@ import MainLayout from '@/components/main-layout';
 import { MediaCard } from '@/components/media-card';
 import { MediaGrid } from '@/components/media-grid';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
+import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 
@@ -180,6 +181,7 @@ function RouteComponent() {
 
     try {
       await trpcClient.home.followChannel.mutate({ channelId });
+      void markCacheStale(queryClient);
       await queryClient.invalidateQueries({
         queryKey: trpc.home.getFollowedChannels.queryKey(),
       });
@@ -218,6 +220,7 @@ function RouteComponent() {
 
     try {
       await trpcClient.home.unfollowChannel.mutate({ channelId });
+      void markCacheStale(queryClient);
       await queryClient.invalidateQueries({
         queryKey: trpc.home.getFollowedChannels.queryKey(),
       });
