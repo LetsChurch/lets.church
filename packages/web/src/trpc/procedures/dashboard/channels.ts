@@ -100,6 +100,7 @@ import {
   updateUploadSchema,
   uploadQuerySchema,
   uploadSpeakerQuerySchema,
+  uploadIdSchema,
 } from '@/schemas/dashboard';
 import {
   client,
@@ -122,8 +123,12 @@ import {
 import { creatorEmailLabel } from '@/util/creator-email';
 import { coverImageFull, thumbnailMedium } from '@/util/image-sizes';
 import logger from '@/util/logger';
-import { startMultipartUpload } from '@/util/media-multipart';
+import {
+  multipartKeyTargetId,
+  startMultipartUpload,
+} from '@/util/media-multipart';
 import { escapeLikePattern } from '@/util/misc';
+import { consumeTokenBucketWithFallback } from '@/util/rate-limit';
 import { reindexUploads, syncChannelSearch } from '@/util/search-sync';
 import {
   getPublicImageUrl,
@@ -298,6 +303,40 @@ const channelEditProcedure = channelProcedure.use(async ({ ctx, next }) => {
   return next();
 });
 
+/**
+ * For editing one upload (`uploadId` in the input): channel editors may edit
+ * any upload, and members who may upload may edit the uploads they created.
+ * Channel-wide changes (creating series, playlists, or speakers) stay with
+ * `channelEditProcedure`.
+ */
+const uploadEditProcedure = channelProcedure
+  .input(z.object({ uploadId: uploadIdSchema }))
+  .use(async ({ ctx, input, next }) => {
+    if (!ctx.canEdit) {
+      const upload = ctx.canUpload
+        ? await db.query.UploadRecord.findFirst({
+            columns: { appUserId: true },
+            where: (t, { and, eq, isNull }) =>
+              and(
+                eq(t.id, input.uploadId),
+                eq(t.channelId, input.channelId),
+                isNull(t.deletedAt),
+              ),
+          })
+        : undefined;
+
+      if (!upload || !canEditUpload(ctx, upload)) {
+        moduleLogger.warn(
+          { appUserId: ctx.session.appUserId, uploadId: input.uploadId },
+          'User cannot edit upload',
+        );
+        throw new TRPCError({ code: 'FORBIDDEN' });
+      }
+    }
+
+    return next();
+  });
+
 // --- Speaker library helpers ---
 
 // Derive a URL-safe slug from a speaker's name (ascii lowercase, hyphenated).
@@ -357,6 +396,93 @@ async function resolveSeriesForImport(
       throw new TRPCError({ code: 'BAD_REQUEST', message: error.message });
     }
     throw error;
+  }
+}
+
+/** An upload record in this channel that isn't deleted, for a multipart upload. */
+async function findMultipartUploadRecord(channelId: string, uploadId: string) {
+  // Ids from the client (or a key prefix) that aren't UUIDs would make
+  // Postgres throw on the uuid column; they can't name a record anyway.
+  const upload = !z.uuid().safeParse(uploadId).success
+    ? undefined
+    : await db.query.UploadRecord.findFirst({
+        where: (t, { and, eq, isNull }) =>
+          and(
+            eq(t.id, uploadId.toLowerCase()),
+            eq(t.channelId, channelId),
+            isNull(t.deletedAt),
+          ),
+        columns: { id: true, appUserId: true, uploadFinalized: true },
+      });
+
+  if (!upload) {
+    throw new TRPCError({
+      code: 'NOT_FOUND',
+      message: 'Upload record not found in this channel',
+    });
+  }
+
+  return upload;
+}
+
+/**
+ * Whether the caller may edit `upload`'s details: an editor may edit any
+ * upload, a member who may upload only the ones they created.
+ */
+function canEditUpload(
+  ctx: { canEdit: boolean; canUpload: boolean; session: { appUserId: string } },
+  upload: { appUserId: string },
+) {
+  return (
+    ctx.canEdit || (ctx.canUpload && upload.appUserId === ctx.session.appUserId)
+  );
+}
+
+/**
+ * Whether the caller may put a media file on `upload`: an editor may replace
+ * any upload's media, an uploader only their own record that has no file yet.
+ */
+function canUploadMediaTo(
+  ctx: { canEdit: boolean; canUpload: boolean; session: { appUserId: string } },
+  upload: { appUserId: string; uploadFinalized: boolean },
+) {
+  return (
+    ctx.canEdit ||
+    (ctx.canUpload &&
+      upload.appUserId === ctx.session.appUserId &&
+      !upload.uploadFinalized)
+  );
+}
+
+// Generous for a church uploading a week's sermons; it only stops a script.
+// Each upload spends two tokens: one for its record, one for its file.
+const MEDIA_UPLOAD_BUCKET = { capacity: 60, refillTokensPerSecond: 1 / 60 };
+
+async function enforceMediaUploadLimit(appUserId: string) {
+  const limit = await consumeTokenBucketWithFallback({
+    key: `channel-media-upload:${appUserId}`,
+    cost: 1,
+    ...MEDIA_UPLOAD_BUCKET,
+  });
+  if (!limit.allowed) {
+    throw new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: `Too many uploads. Try again in ${Math.ceil(limit.retryAfterSeconds)} seconds.`,
+    });
+  }
+}
+
+function assertMultipartPermission(
+  ctx: { session: { appUserId: string } },
+  allowed: boolean,
+  kind: string,
+) {
+  if (!allowed) {
+    moduleLogger.warn(
+      { appUserId: ctx.session.appUserId },
+      `User cannot upload a ${kind} to this channel`,
+    );
+    throw new TRPCError({ code: 'FORBIDDEN' });
   }
 }
 
@@ -2402,6 +2528,7 @@ export const channelRouter = router({
             createdAt: UploadRecord.createdAt,
             lengthSeconds: UploadRecord.lengthSeconds,
             finalizedUploadKey: UploadRecord.finalizedUploadKey,
+            appUserId: UploadRecord.appUserId,
             defaultThumbnailPath: UploadRecord.defaultThumbnailPath,
             overrideThumbnailPath: UploadRecord.overrideThumbnailPath,
             storageLocation: UploadRecord.storageLocation,
@@ -2471,6 +2598,8 @@ export const channelRouter = router({
           finalizedUploadKey: upload.finalizedUploadKey,
           thumbnailUrl,
           isFeatured: upload.isFeatured,
+          // Whether the caller may open this upload's edit page.
+          canEdit: canEditUpload(ctx, upload),
           _count: {
             uploadViews: upload.viewCount,
             userComments: upload.commentCount,
@@ -2496,6 +2625,12 @@ export const channelRouter = router({
   createUploadRecord: channelUploadProcedure
     .input(createUploadSchema)
     .mutation(async ({ ctx, input }) => {
+      // Limit here too, not only when the file starts, so a member who hits
+      // the limit isn't left with an empty record for every refused file.
+      if (!ctx.canEdit) {
+        await enforceMediaUploadLimit(ctx.session.appUserId);
+      }
+
       const channel = await db.query.Channel.findFirst({
         columns: {
           defaultUploadVisibility: true,
@@ -2652,7 +2787,7 @@ export const channelRouter = router({
       };
     }),
 
-  getUploadRecord: channelEditProcedure
+  getUploadRecord: uploadEditProcedure
     .input(uploadQuerySchema)
     .query(async ({ ctx, input }) => {
       const upload = await db.query.UploadRecord.findFirst({
@@ -2964,7 +3099,7 @@ export const channelRouter = router({
       };
     }),
 
-  setGeneratedThumbnail: channelEditProcedure
+  setGeneratedThumbnail: uploadEditProcedure
     .input(
       uploadQuerySchema.extend({
         thumbnailIndex: z.number().int().min(1).max(MAX_GENERATED_THUMBNAILS),
@@ -3041,7 +3176,7 @@ export const channelRouter = router({
   // override), so every choice stays reversible. Generated frames stay in
   // storage and remain selectable. Stamps `thumbnailChosenAt` so a custom
   // image still processing from earlier doesn't overwrite this choice.
-  setThumbnailSource: channelEditProcedure
+  setThumbnailSource: uploadEditProcedure
     .input(
       uploadQuerySchema.extend({
         source: z.enum(['video', 'channelDefault', 'uploaded']),
@@ -3116,7 +3251,7 @@ export const channelRouter = router({
       }
     }),
 
-  updateUploadRecord: channelEditProcedure
+  updateUploadRecord: uploadEditProcedure
     .input(updateUploadSchema)
     .mutation(async ({ input }) => {
       const upload = await db.query.UploadRecord.findFirst({
@@ -3225,7 +3360,7 @@ export const channelRouter = router({
       return { success: true, upload: updatedUpload };
     }),
 
-  createMultipartUpload: channelAdminProcedure
+  createMultipartUpload: channelProcedure
     .input(
       multipartUploadSchema.and(
         z.object({
@@ -3241,6 +3376,7 @@ export const channelRouter = router({
     )
     .mutation(
       async ({
+        ctx,
         input: { channelId, targetId, uploadMimeType, bytes, postProcess },
       }) => {
         // Bind the workflow target to the authorized channel. The client sends
@@ -3250,23 +3386,29 @@ export const channelRouter = router({
         let resolvedTargetId: string;
         if (postProcess === 'media' || postProcess === 'thumbnail') {
           // The target must be an upload record owned by this channel.
-          const upload = await db.query.UploadRecord.findFirst({
-            where: (t, { and, eq }) =>
-              and(eq(t.id, targetId.toLowerCase()), eq(t.channelId, channelId)),
-            columns: { id: true },
-          });
-
-          if (!upload) {
-            throw new TRPCError({
-              code: 'NOT_FOUND',
-              message: 'Upload record not found in this channel',
-            });
+          const upload = await findMultipartUploadRecord(channelId, targetId);
+          // Media replaces the record's file, which only an editor may do to
+          // an existing upload; an uploader may only fill in their own new
+          // record. A thumbnail edits the record (like updateUploadRecord).
+          assertMultipartPermission(
+            ctx,
+            postProcess === 'media'
+              ? canUploadMediaTo(ctx, upload)
+              : canEditUpload(ctx, upload),
+            postProcess,
+          );
+          // Each media upload reserves storage for the size the client
+          // declares, so bound how often a member who isn't an editor can
+          // start one (editors are trusted with the channel's content).
+          if (postProcess === 'media' && !ctx.canEdit) {
+            await enforceMediaUploadLimit(ctx.session.appUserId);
           }
 
           resolvedTargetId = upload.id;
         } else {
           // channelAvatar / channelDefaultThumbnail / channelCover always act on
           // the authorized channel itself; ignore any client-supplied targetId.
+          assertMultipartPermission(ctx, ctx.canAdmin, postProcess);
           resolvedTargetId = channelId;
         }
 
@@ -3287,10 +3429,25 @@ export const channelRouter = router({
       },
     ),
 
-  finalizeMultipartUpload: channelAdminProcedure
+  finalizeMultipartUpload: channelProcedure
     .input(finalizeMultipartUploadSchema)
     .mutation(
-      async ({ ctx, input: { s3UploadId, s3UploadKey, s3PartETags } }) => {
+      async ({
+        ctx,
+        input: { channelId, s3UploadId, s3UploadKey, s3PartETags },
+      }) => {
+        // Multipart keys are `<targetId>/<uuid>` (see startMultipartUpload),
+        // so the prefix ties the key to this channel and to the record it
+        // uploads into, and the caller needs the same permission they needed
+        // to start it. A thumbnail and media share a record's prefix, so the
+        // check is the more permissive of the two (a thumbnail's).
+        const targetId = multipartKeyTargetId(s3UploadKey);
+        if (targetId === channelId.toLowerCase()) {
+          assertMultipartPermission(ctx, ctx.canAdmin, 'channel image');
+        } else {
+          const upload = await findMultipartUploadRecord(channelId, targetId);
+          assertMultipartPermission(ctx, canEditUpload(ctx, upload), 'upload');
+        }
         const userId = ctx.session?.appUserId;
         invariant(userId, 'No user found');
         const { requestedAt } = await completeMultipartMediaUpload(
@@ -3778,7 +3935,7 @@ export const channelRouter = router({
       return candidates;
     }),
 
-  addToPlaylist: channelEditProcedure
+  addToPlaylist: uploadEditProcedure
     .input(addToPlaylistSchema)
     .mutation(async ({ ctx, input }) => {
       moduleLogger.info(
@@ -3934,7 +4091,7 @@ export const channelRouter = router({
       }
     }),
 
-  removeFromPlaylist: channelEditProcedure
+  removeFromPlaylist: uploadEditProcedure
     .input(removeFromPlaylistSchema)
     .mutation(async ({ ctx, input }) => {
       moduleLogger.info(

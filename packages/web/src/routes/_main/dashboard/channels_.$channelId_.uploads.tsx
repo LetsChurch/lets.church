@@ -1591,7 +1591,8 @@ function ChannelUploadsPage() {
               uploads.map((upload) => {
                 const isSelected = selection.includes(upload.id);
                 const isDeleted = deletedUploads[upload.id];
-                const canEditUpload = (isAdmin || canEdit) && !isDeleted;
+                // Editors may edit every upload; uploaders their own.
+                const canEditUpload = upload.canEdit && !isDeleted;
                 const canDownloadUpload =
                   !isDeleted &&
                   (isAdmin || (channel.userMembership?.canDownload ?? false));
@@ -1609,11 +1610,11 @@ function ChannelUploadsPage() {
                       isSelected ? 'bg-blue-50 dark:bg-blue-950/30' : undefined
                     }
                     style={{
-                      cursor: isDeleted ? 'default' : 'pointer',
+                      cursor: canEditUpload ? 'pointer' : 'default',
                       opacity: isDeleted ? 0.5 : 1,
                     }}
                     onClick={
-                      isDeleted
+                      !canEditUpload
                         ? undefined
                         : () => {
                             navigate({

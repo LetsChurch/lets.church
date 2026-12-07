@@ -25,6 +25,7 @@ import { normalizeAuthEmail } from '@/util/auth-token';
 import { mantineAvatarLg2x } from '@/util/avatar-sizes';
 import { sendEmailChangeNotice } from '@/util/email-change-notice';
 import logger from '@/util/logger';
+import { multipartKeyTargetId } from '@/util/media-multipart';
 import { hasAcceptedParticipationAgreements } from '@/util/participation';
 import { isPendingEmailExpired } from '@/util/pending-email';
 import {
@@ -485,6 +486,14 @@ export const accountProcedures = {
       async ({ ctx, input: { s3UploadId, s3UploadKey, s3PartETags } }) => {
         const userId = ctx.session?.appUserId;
         invariant(userId, 'No user found');
+        // Only the caller's own avatar upload (createMultipartUpload keys it
+        // under their id), not another route's upload they hold the ids for.
+        if (multipartKeyTargetId(s3UploadKey) !== userId.toLowerCase()) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Upload not found',
+          });
+        }
         await completeMultipartMediaUpload(
           s3UploadId,
           s3UploadKey,

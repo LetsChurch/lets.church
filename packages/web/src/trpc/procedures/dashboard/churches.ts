@@ -55,6 +55,7 @@ import {
 } from '@/util/avatar-sizes';
 import { creatorEmailLabel } from '@/util/creator-email';
 import logger from '@/util/logger';
+import { multipartKeyTargetId } from '@/util/media-multipart';
 import { reindexOrganizations } from '@/util/search-sync';
 import { imageUrl } from '@/util/server-env';
 import { slugify } from '@/util/slugify';
@@ -1672,9 +1673,20 @@ export const churchRouter = router({
   finalizeMultipartUpload: churchAdminProcedure
     .input(finalizeMultipartUploadSchema)
     .mutation(
-      async ({ ctx, input: { s3UploadId, s3UploadKey, s3PartETags } }) => {
+      async ({
+        ctx,
+        input: { churchId, s3UploadId, s3UploadKey, s3PartETags },
+      }) => {
         const userId = ctx.session?.appUserId;
         invariant(userId, 'No user found');
+        // Only this church's avatar upload (createMultipartUpload keys it
+        // under the church id), not another route's upload.
+        if (multipartKeyTargetId(s3UploadKey) !== churchId.toLowerCase()) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Upload not found',
+          });
+        }
         await completeMultipartMediaUpload(
           s3UploadId,
           s3UploadKey,

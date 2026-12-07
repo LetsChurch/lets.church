@@ -280,6 +280,9 @@ function ChannelUploadPage() {
   // Permission logic matching the uploads list page
   const isChannelAdmin = channel.userMembership?.isAdmin ?? false;
   const isAdmin = isChannelAdmin || isSiteAdmin;
+  // Members who may only upload can edit their own uploads here, but creating
+  // a series changes the channel, which needs edit permission.
+  const canEditChannel = isAdmin || (channel.userMembership?.canEdit ?? false);
   const canDelete = isAdmin; // Only channel admins and site admins can delete
   // Matches the uploads list page: admins or members with download permission.
   const canDownload = isAdmin || (channel.userMembership?.canDownload ?? false);
@@ -844,7 +847,7 @@ function ChannelUploadPage() {
       label: s.title,
     }));
 
-    if (debouncedSeriesSearch.trim().length >= 2) {
+    if (canEditChannel && debouncedSeriesSearch.trim().length >= 2) {
       const hasExactMatch = options.some(
         (opt) =>
           opt.label.toLowerCase() === debouncedSeriesSearch.toLowerCase(),
@@ -863,6 +866,7 @@ function ChannelUploadPage() {
     seriesSearchResults,
     upload.series,
     debouncedSeriesSearch,
+    canEditChannel,
   ]);
 
   const origin =

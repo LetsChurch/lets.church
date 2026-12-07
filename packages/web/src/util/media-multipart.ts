@@ -51,3 +51,13 @@ export async function startMultipartUpload({
     urls,
   };
 }
+
+/**
+ * The target id a multipart upload's S3 key was opened for. Keys are
+ * `<targetId>/<uuid>` (the ingest client appends the suffix), so finalize
+ * routes compare this against the target they authorized instead of trusting
+ * the client's upload id and key on their own.
+ */
+export function multipartKeyTargetId(s3UploadKey: string) {
+  return (s3UploadKey.split('/')[0] ?? '').toLowerCase();
+}

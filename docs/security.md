@@ -90,6 +90,26 @@ client-supplied id. Don't let a client choose which resource a write targets
 Don't infer "this user can see it" from a user-scoped join row they were able to
 create. Centralize the access predicate so call sites can't drift.
 
+Example: dashboard multipart uploads (`dashboard.channels.createMultipartUpload`
+/ `finalizeMultipartUpload`) check the permission for the kind of upload. Media
+needs `canEdit`, or `canUpload` on the caller's own record that has no file
+yet, so an uploader can't replace someone else's sermon. Editing one upload
+(`uploadEditProcedure`: its details, thumbnail, and series/playlist membership)
+needs `canEdit`, or `canUpload` on an upload the caller created; channel-wide
+changes such as creating a series stay with `canEdit`. A thumbnail upload uses
+that same rule. Channel images need channel admin. Finalize reads the target from
+the S3 key's `<targetId>/` prefix and checks it in the authorized channel:
+channel admin for the channel's own images, and the edit-one-upload rule for
+an upload record (the key doesn't say whether it is media or a thumbnail).
+`account.finalizeMultipartUpload` and `dashboard.churches.finalizeMultipartUpload`
+check the prefix the same way with `multipartKeyTargetId`
+(`util/media-multipart.ts`), accepting only the caller's own id or the
+authorized church's, so no route finishes an upload another route started
+(`dashboard.mirror` checks its own `<uploadId>/` prefix). Members without
+`canEdit` are also token-bucket limited when creating upload records and
+starting media uploads, since each upload reserves storage for its declared
+size (§6).
+
 ## 5. Keep secrets out of logs and other sinks
 
 Redact at the logging boundary and never place credentials, tokens, or raw
