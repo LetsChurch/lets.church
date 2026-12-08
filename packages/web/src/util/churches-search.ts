@@ -13,18 +13,21 @@ type ChurchesSearch = {
 
 export function parseChurchesLocation(search: ChurchesSearch) {
   const parsed = search.center?.split(',').map((v: string) => parseFloat(v));
-  const center: [number, number] =
+  const hasCenter = Boolean(
     parsed &&
     parsed.length >= 2 &&
     Number.isFinite(parsed[0]) &&
-    Number.isFinite(parsed[1])
-      ? [parsed[0], parsed[1]]
-      : MURICA;
+    Number.isFinite(parsed[1]),
+  );
+  const center: [number, number] =
+    hasCenter && parsed ? [parsed[0], parsed[1]] : MURICA;
 
   return {
-    range:
-      search.range ?? (search.center ? DEFAULT_NEARBY_RANGE : DEFAULT_RANGE),
+    range: search.range ?? (hasCenter ? DEFAULT_NEARBY_RANGE : DEFAULT_RANGE),
     center,
+    // False when the URL names no usable location: the map then opens on the
+    // visitor's country instead of fitting `center`.
+    hasCenter,
   };
 }
 

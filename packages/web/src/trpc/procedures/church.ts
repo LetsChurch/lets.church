@@ -9,6 +9,7 @@ import { and, desc, eq, inArray, isNotNull, isNull } from 'drizzle-orm';
 import { z } from 'zod';
 
 import { IncomingIdSchema, OutgoingIdSchema } from '@/schemas/common';
+import { countryCodeFromName } from '@/util/country-code';
 import {
   organizationAvatarLarge,
   organizationAvatarMedium,
@@ -18,6 +19,7 @@ import {
 import logger from '@/util/logger';
 import { isChannelRoutable } from '@/util/media-visibility';
 import { formatPhoneNumber } from '@/util/phone';
+import { getRequestCountry } from '@/util/request-country';
 import { imageUrl } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 
@@ -53,7 +55,7 @@ const organizationBySlugSchema = z.object({
 export const churchProcedures = {
   searchChurches: publicProcedure
     .input(churchSearchSchema)
-    .query(async ({ input }) => {
+    .query(async ({ ctx, input }) => {
       const { lon, lat, range, organizationId, organizationSlug, tags, limit } =
         input;
 
@@ -141,6 +143,28 @@ export const churchProcedures = {
                     longitude: true,
                     type: true,
                   },
+                  // ISO alpha-2 country of the geocoded point, which the map
+                  // uses to open on the visitor's country. The stored
+                  // country is free text, so read Mapbox's code instead:
+                  // Geocoding v6 nests it in properties.context.country,
+                  // older v5 responses list it in a context array.
+                  extras: (address, { sql }) => ({
+                    countryCode: sql<string | null>`upper(coalesce(
+                      ${address.geocodingJson} #>> '{features,0,properties,context,country,country_code}',
+                      (
+                        select part ->> 'short_code'
+                        from jsonb_array_elements(
+                          case
+                            when jsonb_typeof(${address.geocodingJson} #> '{features,0,context}') = 'array'
+                              then ${address.geocodingJson} #> '{features,0,context}'
+                            else '[]'::jsonb
+                          end
+                        ) as part
+                        where part ->> 'id' like 'country.%'
+                        limit 1
+                      )
+                    ))`.as('country_code'),
+                  }),
                 },
                 tags: {
                   columns: {},
@@ -179,8 +203,14 @@ export const churchProcedures = {
           avatarUrl: imageUrl(org.avatarLocation, org.avatarPath, {
             resize: organizationAvatarMedium,
           }),
-          // Filter to only MEETING addresses
-          addresses: org.addresses.filter((a) => a.type === 'MEETING'),
+          // Filter to only MEETING addresses. An address with coordinates
+          // but no stored geocoding result falls back to its typed country.
+          addresses: org.addresses
+            .filter((a) => a.type === 'MEETING')
+            .map((a) => ({
+              ...a,
+              countryCode: a.countryCode ?? countryCodeFromName(a.country),
+            })),
           tags: org.tags.map((t) => t.tag),
         }));
 
@@ -197,6 +227,10 @@ export const churchProcedures = {
       return {
         items,
         total: organizationsResponse?.hits.total.value ?? 0,
+        // Read from the browser's own request: the church map calls this
+        // client-side. An SSR prefetch would see null here, because
+        // getForwardedTrpcHeaders doesn't forward CF-IPCountry.
+        visitorCountry: getRequestCountry(ctx.req.headers),
       };
     }),
 

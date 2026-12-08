@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ParsedFilters } from '@/routes/_main/churches';
 import { getInitialTheme, THEME_CHANGE_EVENT } from '@/stores/theme';
 import { useTRPC } from '@/trpc/react';
+import { focusBounds, pickDefaultFocusPoints } from '@/util/church-map-focus';
 import { escapeHtml } from '@/util/html-escape';
 import { getInitials } from '@/util/misc';
 import { safeHttpHref } from '@/util/safe-url';
@@ -30,6 +31,7 @@ type ChurchDatum = {
       streetAddress: string | null;
       postalCode: string | null;
       country: string | null;
+      countryCode: string | null;
     }>;
     tags: Array<{
       category: string;
@@ -38,7 +40,18 @@ type ChurchDatum = {
       slug: string;
     }>;
   }>;
+  visitorCountry: string | null;
 };
+
+// The view the map opens on before church data arrives.
+const US_VIEW = {
+  center: [-98.5795, 39.8283] as [number, number], // Geographic center of contiguous USA
+  zoom: 3.5,
+};
+
+// Without a searched location, fit to a country's churches but stop at a
+// zoom where the country, not one city in it, fills the map.
+const COUNTRY_FIT_MAX_ZOOM = 5;
 
 const unclusteredColor = '#6366f1';
 const clusterSmallColor = '#818cf8';
@@ -267,8 +280,8 @@ export function ChurchMap({
     try {
       map = new mapboxgl.Map({
         container,
-        center: [-98.5795, 39.8283], // Geographic center of contiguous USA
-        zoom: 3.5,
+        center: US_VIEW.center,
+        zoom: US_VIEW.zoom,
         style:
           theme === 'dark'
             ? 'mapbox://styles/letschurch/cmiqubq4r001h01qk8xaaeh6q'
@@ -598,23 +611,50 @@ export function ChurchMap({
       // Update the source data
       source.setData(featureCollection);
 
-      // Fit bounds to show all churches if there are results
-      if (churchData.items.length > 0) {
+      // With no searched location and no organization or tag filter (a
+      // filtered view, such as a network's embed, wants every match in
+      // view), open on the visitor's country, or the United States when it
+      // has no churches.
+      const focusPoints =
+        !filters.hasCenter &&
+        !filters.organizationSlug &&
+        filters.tags.length === 0
+          ? pickDefaultFocusPoints(churchData.items, churchData.visitorCountry)
+          : [];
+
+      const focusBox = focusBounds(focusPoints);
+
+      if (focusBox) {
+        map.fitBounds(focusBox, {
+          padding: padding ?? { top: 150, bottom: 150, left: 150, right: 150 },
+          duration: 2000,
+          maxZoom: COUNTRY_FIT_MAX_ZOOM,
+        });
+      } else if (churchData.items.length > 0) {
+        // Fit to the churches, and the searched location when there is one
+        // (without one, `center` is only a placeholder).
         const bounds = new mapboxgl.LngLatBounds();
-        bounds.extend(filters.center);
+        if (filters.hasCenter) bounds.extend(filters.center);
 
         churchData.items.forEach((church) => {
           const address = church.addresses[0];
-          if (address?.longitude && address?.latitude) {
+          if (address?.longitude != null && address?.latitude != null) {
             bounds.extend([address.longitude, address.latitude]);
           }
         });
 
-        map.fitBounds(bounds, {
-          padding: padding ?? { top: 150, bottom: 150, left: 150, right: 150 },
-          duration: 2000,
-          maxZoom: 9,
-        });
+        if (!bounds.isEmpty()) {
+          map.fitBounds(bounds, {
+            padding: padding ?? {
+              top: 150,
+              bottom: 150,
+              left: 150,
+              right: 150,
+            },
+            duration: 2000,
+            maxZoom: 9,
+          });
+        }
       } else if (churchData.items.length === 0) {
         // If no results, center on the search location
         map.easeTo({
