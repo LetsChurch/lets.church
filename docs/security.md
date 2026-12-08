@@ -289,6 +289,24 @@ Requests without a session fall back to the ordinary per-IP buckets. Remaining
 gap: a single abusive client behind a shared gateway can still use up that
 gateway's ceiling; per-user limits need authenticated (OAuth) MCP clients.
 
+## oEmbed provider (`/oembed`)
+
+`packages/web/src/routes/oembed.ts` answers oEmbed requests for media URLs.
+Like `/mcp`, its context is **always anonymous** (`session: null`, never the
+`lc-session` cookie): consumers cache the response and show it to everyone who
+sees the link, so it must only describe publicly viewable media. It looks media
+up through `media.getMediaById`, which applies the visibility rules. The `url`
+parameter is never fetched (no SSRF surface): `parseOEmbedMediaUrl` in
+`util/oembed.ts` only accepts our own host (or `www.`) and the `/media/<id>` and
+`/embed/media/<id>` paths, and parses the id with `IncomingIdSchema`. The `url`
+is capped at 2048 characters, and `maxwidth`/`maxheight` must be integers;
+sizes are clamped to 4096 px. Every value placed in the returned iframe `html`
+goes through `escapeHtml`. Responses may be cached for an hour
+(`cache_age` and `Cache-Control`), so after media is made private its title,
+author and thumbnail URL can linger in consumers for up to that long. Playback
+stops at once: the iframe loads `/embed/media/<id>`, which checks visibility on
+every load.
+
 ---
 
 ## Authentication links and password recovery

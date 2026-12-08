@@ -13,6 +13,7 @@ import { Route as MainRouteImport } from './routes/_main'
 import { Route as AuthRouteImport } from './routes/auth_'
 import { Route as MaintenanceRouteImport } from './routes/maintenance'
 import { Route as McpRouteImport } from './routes/mcp'
+import { Route as OembedRouteImport } from './routes/oembed'
 import { Route as DotwellKnownJwksDotjsonRouteImport } from './routes/[.]well-known.jwks[.]json'
 import { Route as DotwellKnownOpenaiAppsChallengeRouteImport } from './routes/[.]well-known.openai-apps-challenge'
 import { Route as DotwellKnownOpenidConfigurationRouteImport } from './routes/[.]well-known.openid-configuration'
@@ -160,6 +161,11 @@ const MaintenanceRoute = MaintenanceRouteImport.update({
 const McpRoute = McpRouteImport.update({
   id: '/mcp',
   path: '/mcp',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const OembedRoute = OembedRouteImport.update({
+  id: '/oembed',
+  path: '/oembed',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DotwellKnownJwksDotjsonRoute = DotwellKnownJwksDotjsonRouteImport.update({
@@ -878,6 +884,7 @@ export interface FileRoutesByFullPath {
   '/auth': typeof AuthRouteWithChildren
   '/maintenance': typeof MaintenanceRoute
   '/mcp': typeof McpRoute
+  '/oembed': typeof OembedRoute
   '/.well-known/jwks.json': typeof DotwellKnownJwksDotjsonRoute
   '/.well-known/openai-apps-challenge': typeof DotwellKnownOpenaiAppsChallengeRoute
   '/.well-known/openid-configuration': typeof DotwellKnownOpenidConfigurationRoute
@@ -1011,6 +1018,7 @@ export interface FileRoutesByTo {
   '/auth': typeof AuthRouteWithChildren
   '/maintenance': typeof MaintenanceRoute
   '/mcp': typeof McpRoute
+  '/oembed': typeof OembedRoute
   '/.well-known/jwks.json': typeof DotwellKnownJwksDotjsonRoute
   '/.well-known/openai-apps-challenge': typeof DotwellKnownOpenaiAppsChallengeRoute
   '/.well-known/openid-configuration': typeof DotwellKnownOpenidConfigurationRoute
@@ -1145,6 +1153,7 @@ export interface FileRoutesById {
   '/auth_': typeof AuthRouteWithChildren
   '/maintenance': typeof MaintenanceRoute
   '/mcp': typeof McpRoute
+  '/oembed': typeof OembedRoute
   '/.well-known/jwks.json': typeof DotwellKnownJwksDotjsonRoute
   '/.well-known/openai-apps-challenge': typeof DotwellKnownOpenaiAppsChallengeRoute
   '/.well-known/openid-configuration': typeof DotwellKnownOpenidConfigurationRoute
@@ -1282,6 +1291,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/maintenance'
     | '/mcp'
+    | '/oembed'
     | '/.well-known/jwks.json'
     | '/.well-known/openai-apps-challenge'
     | '/.well-known/openid-configuration'
@@ -1415,6 +1425,7 @@ export interface FileRouteTypes {
     | '/auth'
     | '/maintenance'
     | '/mcp'
+    | '/oembed'
     | '/.well-known/jwks.json'
     | '/.well-known/openai-apps-challenge'
     | '/.well-known/openid-configuration'
@@ -1548,6 +1559,7 @@ export interface FileRouteTypes {
     | '/auth_'
     | '/maintenance'
     | '/mcp'
+    | '/oembed'
     | '/.well-known/jwks.json'
     | '/.well-known/openai-apps-challenge'
     | '/.well-known/openid-configuration'
@@ -1684,6 +1696,7 @@ export interface RootRouteChildren {
   AuthRoute: typeof AuthRouteWithChildren
   MaintenanceRoute: typeof MaintenanceRoute
   McpRoute: typeof McpRoute
+  OembedRoute: typeof OembedRoute
   DotwellKnownJwksDotjsonRoute: typeof DotwellKnownJwksDotjsonRoute
   DotwellKnownOpenaiAppsChallengeRoute: typeof DotwellKnownOpenaiAppsChallengeRoute
   DotwellKnownOpenidConfigurationRoute: typeof DotwellKnownOpenidConfigurationRoute
@@ -1745,6 +1758,13 @@ declare module '@tanstack/react-router' {
       path: '/mcp'
       fullPath: '/mcp'
       preLoaderRoute: typeof McpRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/oembed': {
+      id: '/oembed'
+      path: '/oembed'
+      fullPath: '/oembed'
+      preLoaderRoute: typeof OembedRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/.well-known/jwks.json': {
@@ -2917,6 +2937,7 @@ const rootRouteChildren: RootRouteChildren = {
   AuthRoute: AuthRouteWithChildren,
   MaintenanceRoute: MaintenanceRoute,
   McpRoute: McpRoute,
+  OembedRoute: OembedRoute,
   DotwellKnownJwksDotjsonRoute: DotwellKnownJwksDotjsonRoute,
   DotwellKnownOpenaiAppsChallengeRoute: DotwellKnownOpenaiAppsChallengeRoute,
   DotwellKnownOpenidConfigurationRoute: DotwellKnownOpenidConfigurationRoute,

@@ -72,6 +72,7 @@ import { trpcClient, useTRPC } from '@/trpc/react';
 import { formatTime } from '@/util/format';
 import { buildKeywordIndex } from '@/util/keyword-index';
 import { mediaPagePath } from '@/util/media-path';
+import { oEmbedDiscoveryHref } from '@/util/oembed';
 import { buildScriptureIndex } from '@/util/scripture-index';
 import { useVideoLayout } from '@/util/use-video-layout';
 
@@ -316,6 +317,24 @@ export const Route = createFileRoute('/_main/media/$mediaId')({
           rel: 'canonical',
           href: `https://lets.church/media/${media.id}`,
         },
+        // oEmbed discovery (see routes/oembed.ts). Only where /oembed would
+        // answer: public/unlisted and playable. Consumers cache a failed
+        // lookup, so advertising it for a still-processing upload would leave
+        // the link unembeddable after it finishes.
+        ...(media.visibility !== 'PRIVATE' &&
+        (media.mediaSource || media.audioSource)
+          ? [
+              {
+                rel: 'alternate',
+                type: 'application/json+oembed',
+                href: oEmbedDiscoveryHref(
+                  'https://lets.church',
+                  `https://lets.church/media/${media.id}`,
+                ),
+                title,
+              },
+            ]
+          : []),
       ],
     };
   },
