@@ -32,6 +32,7 @@ class ModelManager:
 
         logger.info(f"Loading faster-whisper model: {whisper_model} ({device}/{compute_type})")
         self.whisper = WhisperModel(whisper_model, device=device, compute_type=compute_type)
+        self.whisper_model = whisper_model
         logger.info("faster-whisper model loaded")
 
         # CTC forced alignment refines whisper's word timestamps to true frame

@@ -175,6 +175,17 @@ def _refine_words(
     return out
 
 
+# The bundled wav2vec2 model only knows English letters. Other languages are
+# left with whisper's own word timings rather than aligned against the wrong
+# alphabet (Greek or Hebrew has no in-vocab characters at all; Swedish loses
+# å/ä/ö and mis-snaps those words).
+ALIGN_LANGUAGE = "en"
+
+
+def can_align(language: str | None) -> bool:
+    return language == ALIGN_LANGUAGE
+
+
 def align_segments(audio: np.ndarray, segments: list[dict], am: AlignModel) -> list[dict]:
     """Refine word `start`/`end` for every whisper segment.
 

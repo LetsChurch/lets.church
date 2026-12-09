@@ -12,6 +12,7 @@ each call site to keep step-by-step logging / progress / heartbeats local.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterable, Iterator
 from typing import Any
 
@@ -41,6 +42,21 @@ def iter_whisper_segments(segments_iter: Iterable[Any]) -> Iterator[dict[str, An
             "text": seg.text.strip(),
             "words": words,
         }
+
+
+def build_whisper_record(model: str, info: Any, segments: Iterable[Any]) -> dict[str, Any]:
+    """faster-whisper's own output, before alignment, diarization or segmentation.
+
+    Kept for posterity: every field faster-whisper returns (detected language
+    and its probabilities, per-segment tokens, log-probs, no-speech
+    probability, words) plus the options it ran with, so transcripts can be
+    re-derived or audited later without running whisper again.
+    """
+    return {
+        "model": model,
+        "info": dataclasses.asdict(info),
+        "segments": [dataclasses.asdict(seg) for seg in segments],
+    }
 
 
 def build_transcript_json(

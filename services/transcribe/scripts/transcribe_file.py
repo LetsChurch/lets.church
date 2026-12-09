@@ -39,7 +39,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import torch  # noqa: E402
 
-from src.alignment import align_segments  # noqa: E402
+from src.alignment import align_segments, can_align  # noqa: E402
 from src.audio import convert_to_wav, load_audio  # noqa: E402
 from src.diarization import assign_word_speakers  # noqa: E402
 from src.models import get_model_manager, initialize_models  # noqa: E402
@@ -63,7 +63,6 @@ def transcribe_to_json(input_media: Path, output_json: Path) -> None:
     print("[transcribe_file] transcribing")
     segments_iter, info = models.whisper.transcribe(
         str(wav_path),
-        language="en",
         beam_size=5,
         vad_filter=True,
         word_timestamps=True,
@@ -76,7 +75,7 @@ def transcribe_to_json(input_media: Path, output_json: Path) -> None:
 
     audio = load_audio(str(wav_path))
 
-    if models.align is not None:
+    if models.align is not None and can_align(info.language):
         print("[transcribe_file] aligning")
         segments = align_segments(audio, segments, models.align)
 

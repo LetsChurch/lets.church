@@ -18,6 +18,7 @@ signal — no direct DB writes from this worker.
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import logging
 import os
@@ -32,12 +33,12 @@ from .activity_runtime import (
     cleanup_attempt_work_dir,
     run_blocking_with_heartbeat,
 )
-from .alignment import align_segments
+from .alignment import align_segments, can_align
 from .audio import convert_to_wav, load_audio
 from .diarization import assign_word_speakers
 from .locations import LEGACY_STORAGE_LOCATION, read_bucket_config
 from .models import get_model_manager
-from .pipeline import build_transcript_json, iter_whisper_segments
+from .pipeline import build_transcript_json, build_whisper_record, iter_whisper_segments
 from .segmentation import process_speaker_segments
 from .storage import get_s3_client, update_upload_record
 from .vtt import segments_to_plaintext, segments_to_vtt
@@ -146,20 +147,29 @@ async def transcribe(
         # 1. Transcribe with word-level timestamps and VAD filtering.
         activity.heartbeat("transcribing")
         await progress.update(0.15)
+        # No language: whisper detects it, as the old whisper-ctranslate2
+        # pipeline did. Forcing "en" made it translate non-English sermons
+        # (Swedish, Greek, Hebrew) into English instead of transcribing them.
         segments_iter, info = models.whisper.transcribe(
             str(wav_path),
-            language="en",
             beam_size=5,
             vad_filter=True,
             word_timestamps=True,
         )
 
         segments: list[dict[str, Any]] = []
+        raw_segments: list[Any] = []
+
+        def recording(it):
+            for seg in it:
+                raw_segments.append(seg)
+                yield seg
+
         duration = info.duration or 1.0
         # iter_whisper_segments yields each segment as a dict; we accumulate
         # while emitting progress so the worker doesn't block on a final
         # `await` after the entire (potentially long) transcription completes.
-        for seg in iter_whisper_segments(segments_iter):
+        for seg in iter_whisper_segments(recording(segments_iter)):
             segments.append(seg)
             frac = min(seg["end"] / duration, 1.0)
             # faster-whisper transcribes lazily as this iterator is drained, so
@@ -171,9 +181,35 @@ async def transcribe(
 
         await progress.update(0.55, force=True)
         activity.logger.info(
-            f"transcription done: language={info.language} segments={len(segments)} "
+            f"transcription done: language={info.language} "
+            f"({info.language_probability:.2f}) segments={len(segments)} "
             f"duration={info.duration:.2f}s"
         )
+
+        # Keep whisper's raw output next to the source in the (private) ingest
+        # bucket; deleting the upload deletes its whole ingest prefix.
+        whisper_key = f"{s3_upload_key}.whisper.json.gz"
+        whisper_path = work_dir / "whisper.json.gz"
+        whisper_path.write_bytes(
+            gzip.compress(
+                json.dumps(
+                    build_whisper_record(models.whisper_model, info, raw_segments),
+                    default=str,
+                ).encode()
+            )
+        )
+        await run_blocking_with_heartbeat(
+            lambda: ingest_s3.upload_file(
+                str(whisper_path),
+                s3_ingest_bucket,
+                whisper_key,
+                ExtraArgs={"ContentType": "application/gzip"},
+            ),
+            heartbeat=activity.heartbeat,
+            detail="uploading whisper output",
+        )
+        raw_segments.clear()
+        activity.logger.info(f"uploaded {whisper_key}")
 
         # Load the audio once for the GPU-side stages below (alignment + diarization).
         # ffmpeg decodes the entire (multi-hour) file here, so heartbeat through it.
@@ -189,13 +225,15 @@ async def transcribe(
         # Bind to a local: the `is not None` narrowing doesn't carry into the
         # lambda, which reads the attribute again when it runs.
         align_model = models.align
-        if align_model is not None:
+        if align_model is not None and can_align(info.language):
             segments = await run_blocking_with_heartbeat(
                 lambda: align_segments(audio, segments, align_model),
                 heartbeat=activity.heartbeat,
                 detail="aligning",
             )
             activity.logger.info("alignment done")
+        elif align_model is not None:
+            activity.logger.info(f"alignment skipped: language={info.language}")
         await progress.update(0.65, force=True)
 
         # 3. Diarize with titanet (speaker labels + speaker vectors).
