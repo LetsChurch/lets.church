@@ -5,6 +5,7 @@ variables:
   changes:
     - .gitlab-ci.yml
     - Dockerfile
+    - docker/**/*
     - docker-bake.hcl
     - package.json
     - patches/**/*
