@@ -21,27 +21,39 @@ import { uploadIsDeleted } from './upload-deleted';
 // activity retries also cover a rendition that's nearly-but-not-quite ready).
 const RENDITION_READY_FALLBACK = '1 day';
 
-const { importMuxRecording, deleteMuxAsset } = proxyActivities<{
+const MUX_RETRY = {
+  maximumAttempts: 8,
+  initialInterval: '10 seconds',
+  maximumInterval: '1 minute',
+  backoffCoefficient: 2,
+} as const;
+
+const { importMuxRecording } = proxyActivities<{
   importMuxRecording: (
     uploadRecordId: string,
     muxAssetId: string,
     title?: string | null,
     storageLocation?: string,
   ) => Promise<{ mediaUploadKey: string }>;
-  deleteMuxAsset: (muxAssetId: string) => Promise<void>;
 }>({
   startToCloseTimeout: '10 hours',
-  heartbeatTimeout: '5 hours',
+  // The activity heartbeats on a timer (whileHeartbeating), so a dead worker
+  // is noticed within minutes rather than hours.
+  heartbeatTimeout: '5 minutes',
   taskQueue: IMPORT_QUEUE,
   // We trigger this workflow on video.asset.static_renditions.ready, so the
   // MP4 is downloadable by the first attempt; the retries are just a safety
   // net for transient download/API errors.
-  retry: {
-    maximumAttempts: 8,
-    initialInterval: '10 seconds',
-    maximumInterval: '1 minute',
-    backoffCoefficient: 2,
-  },
+  retry: MUX_RETRY,
+});
+
+// One Mux API call: it doesn't heartbeat, so it gets no heartbeat timeout.
+const { deleteMuxAsset } = proxyActivities<{
+  deleteMuxAsset: (muxAssetId: string) => Promise<void>;
+}>({
+  startToCloseTimeout: '1 minute',
+  taskQueue: IMPORT_QUEUE,
+  retry: MUX_RETRY,
 });
 
 const { triggerPagerDutyAlert, isUploadFinalized, getUploadStorageLocation } =

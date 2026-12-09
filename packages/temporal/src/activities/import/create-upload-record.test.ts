@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   updateUploadRecord: vi.fn(),
   uuid: vi.fn(),
   workflowId: 'importMedia:source:item:run-1',
+  cancellation: new AbortController(),
 }));
 
 vi.mock('@letschurch/s3/locations', () => ({
@@ -24,6 +25,7 @@ vi.mock('@temporalio/activity', () => ({
   Context: {
     current: () => ({
       heartbeat: vi.fn(),
+      cancellationSignal: mocks.cancellation.signal,
       info: { workflowExecution: { workflowId: mocks.workflowId } },
     }),
   },
@@ -61,6 +63,7 @@ const data = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.workflowId = 'importMedia:source:item:run-1';
+  mocks.cancellation = new AbortController();
   let nextUuid = 0;
   mocks.uuid.mockImplementation(() => `uuid-${++nextUuid}`);
   mocks.downloadFromUrl.mockResolvedValue({
@@ -130,5 +133,23 @@ describe('importMedia upload creation retries', () => {
         finalizedUploadKey: expect.stringMatching(/^upload-2\//),
       }),
     );
+  });
+});
+
+describe('importMedia cancellation', () => {
+  test('a cancelled attempt does not finalize the upload record', async () => {
+    mocks.putFileMultipart.mockImplementationOnce(
+      async ({ signal }: { signal: AbortSignal }) => {
+        expect(signal).toBe(mocks.cancellation.signal);
+        // Temporal gives up on this attempt while the upload is finishing.
+        mocks.cancellation.abort(new Error('activity cancelled'));
+      },
+    );
+
+    await expect(
+      importMedia('https://example.test/media', data),
+    ).rejects.toThrow('activity cancelled');
+    expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
+    expect(mocks.rimraf).toHaveBeenCalled();
   });
 });

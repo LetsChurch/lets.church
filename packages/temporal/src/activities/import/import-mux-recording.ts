@@ -10,6 +10,7 @@ import { v4 as uuid } from 'uuid';
 
 import { updateUploadRecord } from '../../client';
 import { locationFromArg } from '../../storage/legacy';
+import { whileHeartbeating } from '../../util/heartbeat';
 import { downloadFromUrl } from '../../util/import';
 import logger from '../../util/logger';
 import { getMuxRecordingMp4Url } from '../../util/mux';
@@ -24,7 +25,14 @@ const WORK_DIR = process.env.IMPORT_WORKING_DIRECTORY ?? '/data/import';
 // (live) UploadRecord so the normal processMediaWorkflow can transcode it onto
 // our CDN. Unlike importMedia this does NOT create a record — it imports into
 // the record that was created when the broadcast went live.
-export default async function importMuxRecording(
+export default function importMuxRecording(
+  ...args: Parameters<typeof runImportMuxRecording>
+) {
+  // See importMedia: a timer heartbeat covers the steps that report nothing.
+  return whileHeartbeating(() => runImportMuxRecording(...args));
+}
+
+async function runImportMuxRecording(
   uploadRecordId: string,
   muxAssetId: string,
   title?: string | null,
@@ -37,6 +45,8 @@ export default async function importMuxRecording(
   });
 
   const heartbeat = (arg?: string) => Context.current().heartbeat(arg);
+  // See importMedia: stop a stale attempt before it finalizes the record.
+  const signal = Context.current().cancellationSignal;
 
   const dir = join(WORK_DIR, uuid());
   await mkdirp(dir);
@@ -68,6 +78,7 @@ export default async function importMuxRecording(
         path: mediaPath,
         onProgress: (progress: number) =>
           heartbeat(`uploading ${Math.round(progress * 1000) / 10}%`),
+        signal,
       },
     );
 
@@ -77,6 +88,7 @@ export default async function importMuxRecording(
       ? `${sanitizedTitle}.${extension}`
       : sanitizedTitle;
 
+    signal.throwIfAborted();
     await updateUploadRecord(uploadRecordId, {
       finalizedUploadKey: mediaUploadKey,
       uploadFinalized: true,

@@ -36,7 +36,9 @@ const { importMedia } = proxyActivities<{
   }>;
 }>({
   startToCloseTimeout: '10 hours',
-  heartbeatTimeout: '5 hours',
+  // The activity heartbeats on a timer (whileHeartbeating), so a dead worker
+  // is noticed within minutes rather than hours.
+  heartbeatTimeout: '5 minutes',
   taskQueue: IMPORT_QUEUE,
   retry: { maximumAttempts: 2 },
 });

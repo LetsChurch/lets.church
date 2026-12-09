@@ -14,6 +14,7 @@ import {
   type UploadRecordCreateData,
   updateUploadRecord,
 } from '../../client';
+import { whileHeartbeating } from '../../util/heartbeat';
 import { downloadFromUrl } from '../../util/import';
 import { downloadUrl, THUMBNAIL_DOWNLOAD } from '../../util/import/download';
 import logger from '../../util/logger';
@@ -24,7 +25,17 @@ const moduleLogger = logger.child({
 
 const WORK_DIR = process.env.IMPORT_WORKING_DIRECTORY ?? '/data/import';
 
-export default async function importMedia(
+// Heartbeat on a timer for the whole activity, not just on download/upload
+// progress: steps like yt-dlp's merge, DB calls and the thumbnail upload report
+// nothing, and the short heartbeat timeout this allows is what lets Temporal
+// retry an import promptly when a deploy replaces its worker.
+export default function importMedia(
+  ...args: Parameters<typeof runImportMedia>
+) {
+  return whileHeartbeating(() => runImportMedia(...args));
+}
+
+async function runImportMedia(
   url: string,
   {
     trimSilence = false,
@@ -49,6 +60,10 @@ export default async function importMedia(
   });
 
   const heartbeat = (arg?: string) => Context.current().heartbeat(arg);
+  // Aborted once this worker hears Temporal gave up on the attempt (e.g. a
+  // heartbeat timeout after a network blip), so a stale attempt stops
+  // uploading and, if it heard in time, doesn't finalize over the retry.
+  const signal = Context.current().cancellationSignal;
   const creationOperationId =
     Context.current().info.workflowExecution?.workflowId;
   if (!creationOperationId) {
@@ -110,6 +125,7 @@ export default async function importMedia(
       path: mediaPath,
       onProgress: (progress: number) =>
         heartbeat(`uploading ${Math.round(progress * 1000) / 10}%`),
+      signal,
     });
 
     if (thumbnailPath) {
@@ -130,6 +146,7 @@ export default async function importMedia(
       ? `${sanitizedTitle}.${extension}`
       : sanitizedTitle;
 
+    signal.throwIfAborted();
     await updateUploadRecord(uploadRecordId, {
       finalizedUploadKey: mediaUploadKey,
       uploadFinalizedAt: new Date(),
