@@ -42,7 +42,11 @@ import { summarizeUploadWorkflow } from './summarize-upload';
 import { isUploadDeletedFailure, uploadIsDeleted } from './upload-deleted';
 
 const { probe } = proxyActivities<typeof probeActivities>({
-  startToCloseTimeout: '20 minutes',
+  // Probe downloads the whole source first. A 4K service recording is 7-9 GB
+  // and ingest downloads can run at 2-3 MB/s under load, so 20 minutes failed
+  // every attempt for large files. The heartbeat (per 100 MB part) still
+  // catches a stuck download within 10 minutes.
+  startToCloseTimeout: '3 hours',
   heartbeatTimeout: '10 minutes',
   taskQueue: PROBE_QUEUE,
   retry: { maximumAttempts: 2 },

@@ -46,9 +46,10 @@ export default async function generatePeaks(
     await mkdirp(workingDir);
     const downloadPath = join(workingDir, 'download');
 
-    await ingestS3.streamObjectToFile(s3UploadKey, downloadPath, () =>
-      Context.current().heartbeat('download'),
-    );
+    await ingestS3.streamObjectToFile(s3UploadKey, downloadPath, {
+      signal,
+      heartbeat: () => Context.current().heartbeat('download'),
+    });
 
     // Generate and upload peaks
     activityLogger.info('Generating peaks');

@@ -53,7 +53,9 @@ export default async function processImage(
 
   try {
     await mkdirp(dir);
-    await location.ingest.streamObjectToFile(s3UploadKey, downloadPath);
+    await location.ingest.streamObjectToFile(s3UploadKey, downloadPath, {
+      signal: Context.current().cancellationSignal,
+    });
 
     Context.current().heartbeat();
 

@@ -153,9 +153,10 @@ export default async function transcode(
 
     await mkdirp(workingDir);
     const downloadPath = join(workingDir, 'download');
-    await ingestS3.streamObjectToFile(s3UploadKey, downloadPath, () =>
-      Context.current().heartbeat('download'),
-    );
+    await ingestS3.streamObjectToFile(s3UploadKey, downloadPath, {
+      signal,
+      heartbeat: () => Context.current().heartbeat('download'),
+    });
     const { width, height } = probe.streams.find(
       (s): s is Extract<typeof s, { codec_type: 'video' }> =>
         s.codec_type === 'video',

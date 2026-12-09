@@ -27,6 +27,47 @@ import type { MergeExclusive } from 'type-fest';
 import { v4 as uuid } from 'uuid';
 
 export const PART_SIZE = 10_000_000;
+// Per-part retries in streamObjectToFile (p-retry backs off 1s, 2s, 4s, ...).
+const PART_DOWNLOAD_RETRIES = 6;
+// Local file-system failures (full disk, missing or read-only path) won't
+// clear up by downloading the part again.
+const FS_ERROR_CODES: Record<string, true> = {
+  ENOSPC: true,
+  ENOENT: true,
+  EACCES: true,
+  EROFS: true,
+  EISDIR: true,
+};
+
+// A dropped or short body, a network error, throttling or an S3 5xx is worth
+// another try; any other S3 4xx (deleted object, denied, bad range) or a
+// local disk error is not.
+const RETRYABLE_S3_ERRORS: Record<string, true> = {
+  RequestTimeout: true,
+  SlowDown: true,
+  TooManyRequests: true,
+  Throttling: true,
+};
+
+function isRetryablePartError(error: unknown) {
+  const { $metadata, name, code } = error as {
+    $metadata?: { httpStatusCode?: number };
+    name?: unknown;
+    code?: unknown;
+  };
+  const status = $metadata?.httpStatusCode;
+  if (
+    status !== undefined &&
+    status < 500 &&
+    status !== 408 &&
+    status !== 429 &&
+    !(typeof name === 'string' && RETRYABLE_S3_ERRORS[name])
+  ) {
+    return false;
+  }
+  return !(typeof code === 'string' && FS_ERROR_CODES[code]);
+}
+
 const NOT_FOUND_ERROR_CODES: Record<string, true> = {
   '404': true,
   NotFound: true,
@@ -275,19 +316,56 @@ export class LcS3Client {
       signal?.throwIfAborted();
       const end: number = Math.min(downloaded + partSize, total) - 1;
 
-      const res = await this.client.send(
-        new GetObjectCommand({
-          Bucket: this.bucket,
-          Key: key,
-          Range: `bytes=${downloaded}-${end}`,
-        }),
-        { abortSignal: signal },
-      );
-      invariant(res.Body, `No body in GetObject range response for ${key}`);
+      const start = downloaded;
+      // Retry each part on its own: the SDK's retries cover the request but
+      // not the body, so a connection dropped mid-part ("aborted") used to
+      // fail the whole download and restart it from byte 0. A part is
+      // rewritten at its own offset, so a retry overwrites any partial write.
+      await pRetry(
+        async () => {
+          const res = await this.client.send(
+            new GetObjectCommand({
+              Bucket: this.bucket,
+              Key: key,
+              Range: `bytes=${start}-${end}`,
+            }),
+            { abortSignal: signal },
+          );
+          invariant(res.Body, `No body in GetObject range response for ${key}`);
 
-      await pipeline(
-        res.Body.transformToWebStream() as unknown as NodeJS.ReadableStream,
-        createWriteStream(path, { flags: 'r+', start: downloaded }),
+          const out = createWriteStream(path, { flags: 'r+', start });
+          await pipeline(
+            res.Body.transformToWebStream() as unknown as NodeJS.ReadableStream,
+            out,
+          );
+          // A body that ends early without an error would leave a hole of
+          // zeros; treat it like a dropped connection and fetch the part again.
+          if (out.bytesWritten !== end - start + 1) {
+            throw new Error(
+              `Part ${start}-${end} of ${key} wrote ${out.bytesWritten} bytes, expected ${end - start + 1}`,
+            );
+          }
+        },
+        {
+          signal,
+          retries: PART_DOWNLOAD_RETRIES,
+          shouldRetry: ({ error }) => isRetryablePartError(error),
+          onFailedAttempt: (ctx) => {
+            // p-retry calls this before deciding, so only report a retry
+            // that will actually happen.
+            if (
+              ctx.retriesLeft === 0 ||
+              signal?.aborted ||
+              !isRetryablePartError(ctx.error)
+            ) {
+              return;
+            }
+            this.logger?.warn(
+              `Download of ${key} bytes ${start}-${end} failed (${ctx.error.message}); ${ctx.retriesLeft} retries left`,
+            );
+            heartbeat?.(`retrying ${start}/${total}`);
+          },
+        },
       );
 
       downloaded = end + 1;
