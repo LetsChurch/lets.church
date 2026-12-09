@@ -33,7 +33,12 @@ import {
   DETERMINISTIC_LLM_FALLBACK_FAILURE,
   isDeterministicLlmFallbackFailure,
 } from '../../util/llm-completion-guards';
-import { type Probe, probeIsVideoFile } from '../../util/zod';
+import {
+  type Probe,
+  probeIs4k,
+  probeIsVideoFile,
+  probePrimaryFrameRate,
+} from '../../util/zod';
 import { annotateTranscriptWorkflow } from './annotate-transcript';
 import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
@@ -73,11 +78,33 @@ export function mediaTimeoutMinutes(probeRes: Probe) {
   return Math.max(180, Math.ceil((seconds / 60) * 1.5) + 60);
 }
 
+/**
+ * Time limit for transcode and createThumbnails, which run at the same time on
+ * the same worker. A 4K source encodes its whole ladder (4K, 1080p, 720p,
+ * 480p), and on the software (non-AMA) workers a 30fps 4K sermon took about
+ * 3.5x its length (53 minutes of media needed ~180). The queue can't say which
+ * kind of worker takes the job, so every 4K source gets the software budget:
+ * 5x the length plus an hour at 30fps, scaled up to 2x for 60fps (an unknown
+ * rate counts as 60fps). Other sources keep mediaTimeoutMinutes.
+ *
+ * transcode heartbeats while ffmpeg is running, not when it makes progress, so
+ * this limit is also what stops a stalled 4K encode.
+ */
+export function transcodeTimeoutMinutes(probeRes: Probe) {
+  const base = mediaTimeoutMinutes(probeRes);
+  if (!probeIs4k(probeRes)) return base;
+  const fps = probePrimaryFrameRate(probeRes) ?? 60;
+  const factor = 5 * Math.min(2, Math.max(1, fps / 30));
+  const seconds = Number(probeRes.format.duration);
+  if (!Number.isFinite(seconds) || seconds <= 0) return Math.max(base, 360);
+  return Math.max(base, Math.ceil((seconds / 60) * factor) + 60);
+}
+
 /** transcode and createThumbnails (which decodes the whole video too). */
 function transcodeActivitiesFor(probeRes: Probe) {
   return proxyActivities<typeof transcodeActivities>({
     ...TRANSCODE_ACTIVITY_OPTIONS,
-    startToCloseTimeout: `${mediaTimeoutMinutes(probeRes)} minutes`,
+    startToCloseTimeout: `${transcodeTimeoutMinutes(probeRes)} minutes`,
   });
 }
 

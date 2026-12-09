@@ -78,7 +78,7 @@ const { CancelledFailure } =
   (await import('@temporalio/workflow')) as never as {
     CancelledFailure: new (message: string) => Error;
   };
-const { processMediaWorkflow, mediaTimeoutMinutes } =
+const { processMediaWorkflow, mediaTimeoutMinutes, transcodeTimeoutMinutes } =
   await import('./process-media');
 
 const notFound = new Error('Upload record upload-1 not found');
@@ -196,6 +196,81 @@ describe('mediaTimeoutMinutes', () => {
   });
 });
 
+const probe4k = (
+  durationSeconds: string,
+  { width = 3840, height = 2160, fps = '30/1' } = {},
+) => ({
+  format: { duration: durationSeconds, format_name: 'mov,mp4' },
+  streams: [
+    {
+      codec_type: 'video',
+      codec_name: 'h264',
+      width,
+      height,
+      avg_frame_rate: fps,
+    },
+    { codec_type: 'audio', codec_name: 'aac' },
+  ],
+});
+
+describe('transcodeTimeoutMinutes', () => {
+  test('gives a 30fps 4K source 5x its length plus an hour', () => {
+    // 53 minutes: a g8b sermon that took ~180 minutes on a software worker.
+    expect(transcodeTimeoutMinutes(probe4k('3180') as never)).toBe(325);
+  });
+
+  test('doubles the budget for 60fps 4K', () => {
+    expect(
+      transcodeTimeoutMinutes(probe4k('3180', { fps: '60/1' }) as never),
+    ).toBe(590);
+  });
+
+  test('treats an unknown frame rate as 60fps', () => {
+    expect(
+      transcodeTimeoutMinutes(probe4k('3180', { fps: '0/0' }) as never),
+    ).toBe(590);
+  });
+
+  test('keeps the media limit for a 1080p source', () => {
+    expect(
+      transcodeTimeoutMinutes(
+        probe4k('3180', { width: 1920, height: 1080 }) as never,
+      ),
+    ).toBe(180);
+  });
+
+  test.each([
+    ['png', {}],
+    ['h264', { disposition: { attached_pic: 1 } }],
+  ])('ignores 4K %s cover art in front of a 1080p stream', (codec, extra) => {
+    const probe = {
+      format: { duration: '3180', format_name: 'mov,mp4' },
+      streams: [
+        {
+          codec_type: 'video',
+          codec_name: codec,
+          width: 3840,
+          height: 2160,
+          ...extra,
+        },
+        {
+          codec_type: 'video',
+          codec_name: 'h264',
+          width: 1920,
+          height: 1080,
+          avg_frame_rate: '30/1',
+        },
+        { codec_type: 'audio', codec_name: 'aac' },
+      ],
+    };
+    expect(transcodeTimeoutMinutes(probe as never)).toBe(180);
+  });
+
+  test('gives a 4K source of unknown length 6 hours', () => {
+    expect(transcodeTimeoutMinutes(probe4k('N/A') as never)).toBe(360);
+  });
+});
+
 describe('processMediaWorkflow when annotation fails', () => {
   const annotateFailure = new Error('Child Workflow execution failed');
 
@@ -251,6 +326,16 @@ describe('processMediaWorkflow when annotation fails', () => {
     );
     // transcode + createThumbnails, and transcribe.
     expect(scaled).toHaveLength(3);
+  });
+
+  test('gives transcode and createThumbnails the 4K budget, and transcribe the media limit', async () => {
+    mocks.probe.mockResolvedValue(probe4k('3180'));
+
+    await processMediaWorkflow('upload-1');
+
+    const timeouts = mocks.proxyOptions.map((o) => o.startToCloseTimeout);
+    expect(timeouts.filter((t) => t === '325 minutes')).toHaveLength(2);
+    expect(timeouts.filter((t) => t === '180 minutes')).toHaveLength(1);
   });
 
   test('runs started before the patch still fail the run', async () => {

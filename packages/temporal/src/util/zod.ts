@@ -69,6 +69,57 @@ export function probeIsVideoFile(probe: Probe) {
   return !probeIsAudioFile(probe);
 }
 
+type VideoStream = Extract<Probe['streams'][number], { codec_type: 'video' }>;
+
+// Still-image codecs ffprobe reports as `video` (cover art in m4a/mp3, etc.).
+const STILL_IMAGE_CODECS = new Set(['mjpeg', 'png', 'bmp', 'gif', 'webp']);
+
+// The source's real picture stream: skips embedded cover art (attached
+// pictures / still-image codecs), which must never become a video rendition.
+// Lives here rather than in util/ffmpeg so workflows can use it.
+export function primaryVideoStream(probe: Probe): VideoStream | undefined {
+  return probe.streams.find(
+    (s): s is VideoStream =>
+      s.codec_type === 'video' &&
+      !STILL_IMAGE_CODECS.has(s.codec_name) &&
+      (s.disposition as { attached_pic?: number } | undefined)?.attached_pic !==
+        1,
+  );
+}
+
+// Parses an ffprobe frame-rate rational ("30000/1001", "30/1"). Returns null for
+// missing/zero/degenerate values (e.g. "0/0" on VFR sources).
+export function parseFrameRate(value: string | undefined): number | null {
+  if (!value) {
+    return null;
+  }
+  const [num, den] = value.split('/').map(Number);
+  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0 || num <= 0) {
+    return null;
+  }
+  return num / den;
+}
+
+/** The real picture stream's frame rate, or null when ffprobe didn't give one. */
+export function probePrimaryFrameRate(probe: Probe): number | null {
+  const stream = primaryVideoStream(probe);
+  return (
+    parseFrameRate(stream?.avg_frame_rate) ??
+    parseFrameRate(stream?.r_frame_rate)
+  );
+}
+
+/** Whether a stream is big enough to get a 4K rendition. */
+export function streamIs4k(stream: { width: number; height: number }) {
+  return stream.width >= 3840 || stream.height >= 2160;
+}
+
+/** Whether the source's real picture stream gets a 4K rendition. */
+export function probeIs4k(probe: Probe) {
+  const stream = probeIsVideoFile(probe) ? primaryVideoStream(probe) : null;
+  return stream ? streamIs4k(stream) : false;
+}
+
 export const transcriptSegmentSchema = z.array(
   z.object({
     text: z.string(),

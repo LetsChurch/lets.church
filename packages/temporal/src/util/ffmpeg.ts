@@ -7,7 +7,15 @@ import {
   STORYBOARD_SHEET_PATTERN,
   storyboardFilters,
 } from './storyboard';
-import { type Probe, probeIsVideoFile } from './zod';
+import {
+  type Probe,
+  parseFrameRate,
+  primaryVideoStream,
+  probeIsVideoFile,
+  streamIs4k,
+} from './zod';
+
+export { parseFrameRate } from './zod';
 
 type UploadVariantValue = (typeof UploadVariant.enumValues)[number];
 
@@ -54,23 +62,6 @@ type VideoVariant = Exclude<
 
 export type HwAccel = 'none' | `ama:${number}`;
 
-type VideoStream = Extract<Probe['streams'][number], { codec_type: 'video' }>;
-
-// Still-image codecs ffprobe reports as `video` (cover art in m4a/mp3, etc.).
-const STILL_IMAGE_CODECS = new Set(['mjpeg', 'png', 'bmp', 'gif', 'webp']);
-
-// The source's real picture stream: skips embedded cover art (attached
-// pictures / still-image codecs), which must never become a video rendition.
-function primaryVideoStream(probe: Probe): VideoStream | undefined {
-  return probe.streams.find(
-    (s): s is VideoStream =>
-      s.codec_type === 'video' &&
-      !STILL_IMAGE_CODECS.has(s.codec_name) &&
-      (s.disposition as { attached_pic?: number } | undefined)?.attached_pic !==
-        1,
-  );
-}
-
 /** Whether the source has a real picture stream (not just cover art). */
 export function hasPrimaryVideoStream(probe: Probe): boolean {
   return primaryVideoStream(probe) !== undefined;
@@ -82,7 +73,7 @@ export function getVariants(probe: Probe): Array<UploadVariantValue> {
   const stream = probeIsVideoFile(probe) ? primaryVideoStream(probe) : null;
 
   if (stream) {
-    if (stream.width >= 3840 || stream.height >= 2160) {
+    if (streamIs4k(stream)) {
       res.push('VIDEO_4K');
     }
 
@@ -288,19 +279,6 @@ export function variantEncodeUnits(variant: UploadVariantValue): number {
     default:
       return 0;
   }
-}
-
-// Parses an ffprobe frame-rate rational ("30000/1001", "30/1"). Returns null for
-// missing/zero/degenerate values (e.g. "0/0" on VFR sources).
-export function parseFrameRate(value: string | undefined): number | null {
-  if (!value) {
-    return null;
-  }
-  const [num, den] = value.split('/').map(Number);
-  if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0 || num <= 0) {
-    return null;
-  }
-  return num / den;
 }
 
 // Upper bound on a believable source frame rate. Malformed probes can report
