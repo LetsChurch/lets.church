@@ -565,6 +565,24 @@ export function PersistentPlayerHost() {
                 </span>
               </Link>
             ) : null}
+            {/* Pointer shortcut to close, in the corner where people look for
+                it; the bar's close button is the accessible one. Desktop only
+                (the mobile thumbnail is too small), and only while open: on
+                touch screens (any touch input, so touchscreen laptops too) and
+                without hover (pens) it is always shown, so it mustn't outlive the card. */}
+            {mediaLink && isOpen ? (
+              <button
+                type="button"
+                aria-hidden
+                tabIndex={-1}
+                // Hidden from assistive tech, so a click mustn't focus it.
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={dismiss}
+                className="absolute top-1.5 right-1.5 rounded-md bg-black/60 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100 hover:bg-black/80 max-sm:hidden any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100"
+              >
+                <IconX size={16} />
+              </button>
+            ) : null}
           </div>
 
           <div
@@ -635,7 +653,14 @@ export function PersistentPlayerHost() {
                       },
                     )
                   : null}
-                {controlButton('Close player', <IconX size={18} />, dismiss)}
+                {/* On desktop the thumbnail's corner button closes for
+                    pointers; this one stays for keyboards, shown on focus. */}
+                {controlButton(
+                  'Close player',
+                  <IconX size={18} />,
+                  dismiss,
+                  'sm:not-focus-visible:sr-only',
+                )}
               </>
             ) : null}
           </div>

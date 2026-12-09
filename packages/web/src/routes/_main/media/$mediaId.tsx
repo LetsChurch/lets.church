@@ -5,6 +5,7 @@ import { useStore } from '@nanostores/react';
 import {
   IconListNumbers,
   IconMessageCircle2,
+  IconPlayerPlayFilled,
   IconSearch,
   IconX,
 } from '@tabler/icons-react';
@@ -56,6 +57,7 @@ import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
 import { IncomingIdSchema, idTranslator } from '@/schemas/common';
 import { useBrowserSize } from '@/stores/browser-size';
 import { $nowPlaying, type NowPlayingMedia } from '@/stores/now-playing';
+import { $currentTime, $setPlayAt } from '@/stores/player';
 import { requestShareSeries } from '@/stores/share';
 import {
   $isSearchActive,
@@ -553,6 +555,97 @@ function RouteComponent() {
   >('rate');
   const [unfollowConfirmOpen, setUnfollowConfirmOpen] = useState(false);
 
+  const [initialTimestamp, setInitialTimestamp] = useState<number | undefined>(
+    undefined,
+  );
+  const [transcriptWidth, setTranscriptWidth] = useState(
+    getInitialTranscriptWidth(),
+  );
+
+  // While awaiting media, poll for about half an hour, then stop: a transcode
+  // that failed or never ran would otherwise be polled for as long as the tab
+  // stays open. The notice then says to check back later.
+  const [pollGaveUpFor, setPollGaveUpFor] = useState<string | null>(null);
+  const mediaPollGaveUp = pollGaveUpFor === params.mediaId;
+  const { data: mediaData } = useSuspenseQuery({
+    ...trpc.media.getMediaById.queryOptions({
+      mediaId: params.mediaId,
+    }),
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!data) return false;
+      // Still transcoding: check so the player can be offered soon after;
+      // often for an editor previewing it, less often for everyone else.
+      if (!data.mediaSource && !data.audioSource) {
+        if (data.transcodingFinishedAt || mediaPollGaveUp) return false;
+        return data.canEdit ? 15000 : 60000;
+      }
+      return !data.transcribingFinishedAt ? 60000 : false;
+    },
+  });
+
+  // getMediaById returns null for missing/inaccessible media, but the loader
+  // throws notFound() in that case, so by the time this component renders the
+  // media is guaranteed to be present.
+  const media = mediaData as NonNullable<typeof mediaData>;
+
+  const hasNoMedia = !media.mediaSource && !media.audioSource;
+  // Transcoded, yet nothing to play: it never will be.
+  const isUnplayable = hasNoMedia && Boolean(media.transcodingFinishedAt);
+  const isAwaitingMedia = hasNoMedia && !isUnplayable;
+  // Uploaded but not transcoded yet: the page can be previewed without a
+  // player. Once the media is ready, the page offers a Play button rather
+  // than mounting the player on its own, so it never starts playing by itself.
+  // Only media the page was opened without is held: one that loses its
+  // sources on a later refetch (a live broadcast handing over to its
+  // recording) keeps its player.
+  const [openedMediaId, setOpenedMediaId] = useState(params.mediaId);
+  const [heldMediaId, setHeldMediaId] = useState<string | null>(
+    hasNoMedia ? params.mediaId : null,
+  );
+  if (openedMediaId !== params.mediaId) {
+    setOpenedMediaId(params.mediaId);
+    setHeldMediaId(hasNoMedia ? params.mediaId : null);
+    // Coming back to a media starts its checks afresh, and a start time
+    // picked on the last one doesn't carry over.
+    setPollGaveUpFor(null);
+    setInitialTimestamp(undefined);
+  }
+  const isMediaHeld = heldMediaId === params.mediaId;
+  useEffect(() => {
+    if (!hasNoMedia || !isMediaHeld) return;
+    // Opening a media page takes over playback, as it does when the media can
+    // play. Stop the mini player too, even if it holds this media from before
+    // it lost its sources: timestamps on this page (transcript, description,
+    // comments, answers) seek whatever the player holds.
+    $nowPlaying.set(null);
+    // Nor its position (the share dialog's start time, transcript highlight).
+    $currentTime.set(0);
+  }, [hasNoMedia, isMediaHeld, params.mediaId]);
+  useEffect(() => {
+    if (hasNoMedia || !isMediaHeld) return;
+    // Ready but held: a timestamp clicked on the page (transcript,
+    // description, comments, answers) plays from there. There's no player to
+    // seek yet, so start one at that time.
+    return $setPlayAt.listen((time) => {
+      if (time === null) return;
+      setInitialTimestamp(time);
+      setHeldMediaId(null);
+    });
+  }, [hasNoMedia, isMediaHeld]);
+  useEffect(() => {
+    // Only a held page gives up, and says so. A page with a player waiting for
+    // its source (a live broadcast handing over to its recording) keeps
+    // checking.
+    if (!isAwaitingMedia || !isMediaHeld) return;
+    const mediaId = params.mediaId;
+    const timer = window.setTimeout(
+      () => setPollGaveUpFor(mediaId),
+      MEDIA_POLL_GIVE_UP_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [isAwaitingMedia, isMediaHeld, params.mediaId]);
+
   // Record a view once the page actually mounts on the client — not in the
   // loader, which also runs on preload/revalidation and would count views the
   // user never saw. createUploadView returns the daily viewHash the player
@@ -560,6 +653,9 @@ function RouteComponent() {
   // the player treats as "not ready to record yet".
   const [viewHash, setViewHash] = useState('');
   useEffect(() => {
+    // Not while the player is held back: a preview of an upload that can't
+    // play yet isn't a view. Recorded once Play is pressed (or on arrival).
+    if (isMediaHeld) return;
     let cancelled = false;
     trpcClient.media.createUploadView
       .mutate({
@@ -574,28 +670,7 @@ function RouteComponent() {
     return () => {
       cancelled = true;
     };
-  }, [params.mediaId]);
-  const [initialTimestamp, setInitialTimestamp] = useState<number | undefined>(
-    undefined,
-  );
-  const [transcriptWidth, setTranscriptWidth] = useState(
-    getInitialTranscriptWidth(),
-  );
-
-  const { data: mediaData } = useSuspenseQuery({
-    ...trpc.media.getMediaById.queryOptions({
-      mediaId: params.mediaId,
-    }),
-    refetchInterval: (query) => {
-      const data = query.state.data;
-      return data && !data.transcribingFinishedAt ? 60000 : false;
-    },
-  });
-
-  // getMediaById returns null for missing/inaccessible media, but the loader
-  // throws notFound() in that case, so by the time this component renders the
-  // media is guaranteed to be present.
-  const media = mediaData as NonNullable<typeof mediaData>;
+  }, [params.mediaId, isMediaHeld]);
 
   // Use explicit ?list= param if provided, otherwise fall back to the upload's series
   const activeListId = searchParams.list ?? media.series?.id ?? undefined;
@@ -700,7 +775,9 @@ function RouteComponent() {
         }
       }
     }
-  }, [location.hash]);
+    // Also on a media change: the reset above clears the start time, and the
+    // next media's URL may carry the same hash.
+  }, [location.hash, params.mediaId]);
 
   // Drop the FlexSearch index when navigating between media — the index
   // is module-global and otherwise persists across routes, leaving the
@@ -712,6 +789,9 @@ function RouteComponent() {
     };
   }, [params.mediaId]);
 
+  // Word-level paragraph transcript. Null until rows exist; polls while
+  // transcription is in progress (never before there's media: transcription
+  // follows the transcode).
   // Which language the transcript shows: the one it was preached in, or a
   // machine translation. Kept per media id so navigating to another sermon
   // starts on its original. Switched in a transition so the current
@@ -766,14 +846,13 @@ function RouteComponent() {
     resetSearch();
   }, [translationLanguage]);
 
-  // Word-level paragraph transcript. Null until rows exist; polls while
-  // transcription is in progress.
   const { data: paragraphsData } = useSuspenseQuery({
     ...trpc.media.getTranscriptParagraphs.queryOptions({
       mediaId: params.mediaId,
       ...(translationLanguage ? { language: translationLanguage } : {}),
     }),
-    refetchInterval: media && !media.transcribingFinishedAt ? 60000 : false,
+    refetchInterval:
+      media && !hasNoMedia && !media.transcribingFinishedAt ? 60000 : false,
   });
   const paragraphs = paragraphsData ?? null;
 
@@ -1185,26 +1264,67 @@ function RouteComponent() {
                   : undefined
               }
             >
-              <div ref={dockedPlayer.floatingRef} className="relative">
-                <PlayerSlot
-                  media={nowPlayingMedia}
-                  viewHash={viewHash}
-                  videoWidth={
-                    dockedPlayer.isDocked ? dockedVideoWidth : layout.videoWidth
-                  }
-                  videoHeight={
-                    dockedPlayer.isDocked
-                      ? dockedVideoHeight
-                      : layout.videoHeight
-                  }
-                  videoClassName={
-                    // Centered in the slot when capped narrower than it.
-                    dockedPlayer.isDocked ? 'mx-auto w-fit' : null
-                  }
-                  docked={dockedPlayer.isDocked}
-                  initialTimestamp={initialTimestamp}
-                  onVideoEnded={autoplay.handleVideoEnded}
-                />
+              <div
+                ref={dockedPlayer.floatingRef}
+                className="relative rounded-2xl"
+              >
+                {isMediaHeld ? (
+                  <MediaProcessingNotice
+                    posterUrl={media.posterThumbnailUrl ?? null}
+                    isEditor={media.canEdit}
+                    state={
+                      isUnplayable
+                        ? 'unplayable'
+                        : mediaPollGaveUp
+                          ? 'slow'
+                          : 'processing'
+                    }
+                    onPlay={
+                      hasNoMedia
+                        ? null
+                        : () => {
+                            setHeldMediaId(null);
+                            // The focused Play button goes away; keep focus
+                            // here rather than dropping it to the page top.
+                            // Focusable only for this: a click on the player
+                            // mustn't move focus off its controls.
+                            requestAnimationFrame(() => {
+                              const el = dockedPlayer.floatingRef.current;
+                              if (!el) return;
+                              el.tabIndex = -1;
+                              el.addEventListener(
+                                'blur',
+                                () => el.removeAttribute('tabindex'),
+                                { once: true },
+                              );
+                              el.focus();
+                            });
+                          }
+                    }
+                  />
+                ) : (
+                  <PlayerSlot
+                    media={nowPlayingMedia}
+                    viewHash={viewHash}
+                    videoWidth={
+                      dockedPlayer.isDocked
+                        ? dockedVideoWidth
+                        : layout.videoWidth
+                    }
+                    videoHeight={
+                      dockedPlayer.isDocked
+                        ? dockedVideoHeight
+                        : layout.videoHeight
+                    }
+                    videoClassName={
+                      // Centered in the slot when capped narrower than it.
+                      dockedPlayer.isDocked ? 'mx-auto w-fit' : null
+                    }
+                    docked={dockedPlayer.isDocked}
+                    initialTimestamp={initialTimestamp}
+                    onVideoEnded={autoplay.handleVideoEnded}
+                  />
+                )}
                 {hasPlaylistContext && nextItem ? (
                   <AutoplayCountdown
                     isVisible={autoplay.showCountdown}
@@ -1544,5 +1664,81 @@ function RouteComponent() {
         </LcModal.Portal>
       </LcModal.Root>
     </MainLayout>
+  );
+}
+
+const MEDIA_POLL_GIVE_UP_MS = 30 * 60_000;
+
+/**
+ * Stands in for the player while an upload is still transcoding, so the rest
+ * of the page (title, description, thumbnail, comments) can be checked first.
+ */
+function MediaProcessingNotice({
+  posterUrl,
+  isEditor,
+  state,
+  onPlay,
+}: {
+  posterUrl: string | null;
+  isEditor: boolean;
+  /**
+   * processing: transcoding; slow: stopped checking, so say to check back
+   * later; unplayable: transcoded with nothing to play.
+   */
+  state: 'processing' | 'slow' | 'unplayable';
+  /** Set once the media is ready: shows a play button instead. */
+  onPlay: (() => void) | null;
+}) {
+  return (
+    <div
+      role="status"
+      className="relative flex aspect-video w-full items-center justify-center overflow-hidden rounded-2xl bg-zinc-900"
+    >
+      {posterUrl ? (
+        <img
+          src={posterUrl}
+          alt=""
+          className="absolute inset-0 size-full object-contain"
+        />
+      ) : null}
+      <div aria-hidden className="absolute inset-0 bg-black/50" />
+      {/* On its own panel, so it reads over any thumbnail. */}
+      <div className="relative mx-6 flex max-w-sm flex-col items-center gap-3 rounded-xl bg-zinc-950/85 px-6 py-5 text-center text-white shadow-lg backdrop-blur-sm">
+        {onPlay ? (
+          <>
+            <p className="text-lg font-semibold">Ready to play</p>
+            <button
+              type="button"
+              onClick={onPlay}
+              className="flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-zinc-950 transition-colors hover:bg-zinc-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white"
+            >
+              <IconPlayerPlayFilled size={16} aria-hidden />
+              Play
+            </button>
+          </>
+        ) : (
+          <>
+            {state === 'processing' ? (
+              <div className="size-8 animate-spin rounded-full border-4 border-white/25 border-t-white" />
+            ) : null}
+            <p className="text-lg font-semibold">
+              {state === 'unplayable' ? 'Not available' : 'Still processing'}
+            </p>
+            <p className="text-sm text-white/80">
+              {
+                {
+                  processing: 'This upload will play here once it’s ready.',
+                  slow: 'This is taking a while. Reload the page later to check again.',
+                  unplayable: 'This upload can’t be played.',
+                }[state]
+              }
+              {isEditor && state !== 'unplayable'
+                ? ' Everything else on this page is shown as it will appear.'
+                : null}
+            </p>
+          </>
+        )}
+      </div>
+    </div>
   );
 }

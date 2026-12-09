@@ -293,6 +293,14 @@ function ChannelUploadPage() {
     (!upload.transcodingFinishedAt || !upload.transcribingFinishedAt) &&
     !upload.hasActiveWorkflow;
 
+  // The media page can be previewed while transcoding (it says the video is
+  // still processing), but not mid-upload (leaving would cancel it), before
+  // the upload finished, or after a transcode failed.
+  const canViewMediaPage =
+    !isUploading &&
+    upload.uploadFinalized &&
+    !(isFailedUpload && !upload.transcodingFinishedAt);
+
   const [newThumbnailFile, setNewThumbnailFile] = useState<File | null>(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [showSpeakerModal, setShowSpeakerModal] = useState(false);
@@ -1612,7 +1620,12 @@ function ChannelUploadPage() {
                 variant="light"
                 leftSection={<IconEye size={16} />}
                 className="min-w-0 flex-1 rounded-none after:hidden focus-visible:ring-offset-0 focus-visible:ring-inset"
-                disabled={isProcessing}
+                // A disabled link stays focusable, so also block keyboard use.
+                disabled={!canViewMediaPage}
+                tabIndex={canViewMediaPage ? undefined : -1}
+                onClick={(e) => {
+                  if (!canViewMediaPage) e.preventDefault();
+                }}
               >
                 View Media Page
               </Button>
