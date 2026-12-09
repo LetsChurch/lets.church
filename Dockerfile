@@ -211,7 +211,7 @@ COPY --chown=nodeapp:nodeapp pnpm-workspace.yaml package.json ./
 COPY --chown=nodeapp:nodeapp --from=prod-deps /usr/src/app/node_modules ./node_modules
 COPY --chown=nodeapp:nodeapp --from=prod-deps /usr/src/app/packages/ ./packages/
 COPY --chown=nodeapp:nodeapp --from=build /usr/src/app/packages/ ./packages/
-# Starts a pod-local XRM daemon when AMA_LOCAL_XRMD=1 (see the script).
+# Picks the pod's transcoder when TRANSCODE_HW_ACCEL=ama:auto (see the script).
 COPY docker/transcode-worker-ama/entrypoint.sh /usr/local/bin/ama-entrypoint.sh
 RUN chmod 755 /usr/local/bin/ama-entrypoint.sh
 USER nodeapp
