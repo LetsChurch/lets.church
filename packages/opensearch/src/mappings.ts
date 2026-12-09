@@ -174,6 +174,9 @@ const targetMappings: Record<
             // is the OpenSearch-native replacement for the Postgres pg_trgm index.
             fields: { wildcard: { type: 'wildcard' } },
           },
+          // English machine translation of a non-English paragraph (see
+          // transcript_paragraph_translation); absent for English sermons.
+          textEn: { type: 'text' },
           embedding: {
             type: 'knn_vector',
             dimension: 1536,

@@ -17,6 +17,12 @@ export type NowPlayingMedia = {
   peaksJsonUrl: string | null;
   // Timeline preview frames (WebVTT storyboard), when generated.
   storyboardUrl: string | null;
+  // Subtitle tracks (the transcript as spoken, and its translations).
+  captionTracks: ReadonlyArray<{
+    src: string;
+    srclang: string;
+    label: string;
+  }>;
   lengthSeconds: number | null;
   width: number | null;
   height: number | null;

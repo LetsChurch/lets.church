@@ -1,6 +1,9 @@
 import {
   ApplicationFailure,
   executeChild,
+  isCancellation,
+  log,
+  patched,
   setCurrentDetails,
 } from '@temporalio/workflow';
 
@@ -11,7 +14,7 @@ import {
   isDeterministicLlmFallbackFailure,
 } from '../../util/llm-completion-guards';
 import { indexDocumentWorkflow } from './index-document';
-import { annotateTranscriptFlex } from './llm-flex';
+import { annotateTranscriptFlex, translateTranscriptFlex } from './llm-flex';
 
 export type AnnotateTranscriptOptions = {
   /**
@@ -25,7 +28,12 @@ export type AnnotateTranscriptOptions = {
 /**
  * Annotation pipeline.
  *
- *   OpenAI Flex annotation → media indexer (lc_media_v1)
+ *   OpenAI Flex annotation → English translation (non-English transcripts
+ *   only) → media indexer (lc_media_v1)
+ *
+ * Translation runs here, after annotation, because it carries the fresh
+ * annotation rows into the English text; an annotation rewrite replaces
+ * every row, so it has to be followed by a new translation.
  *
  * Called before `summarizeUploadWorkflow` on processMedia's transcribe path so
  * its OUTLINE rows are available to the summary prompt, and as a top-level
@@ -42,8 +50,9 @@ export async function annotateTranscriptWorkflow(
   { force = false }: AnnotateTranscriptOptions = {},
 ) {
   setCurrentDetails('Annotating transcript via OpenAI Flex');
+  let annotation: Awaited<ReturnType<typeof annotateTranscriptFlex>>;
   try {
-    await annotateTranscriptFlex(uploadRecordId, { force });
+    annotation = await annotateTranscriptFlex(uploadRecordId, { force });
   } catch (error) {
     if (isDeterministicLlmFallbackFailure(error)) {
       throw ApplicationFailure.nonRetryable(
@@ -52,6 +61,26 @@ export async function annotateTranscriptWorkflow(
       );
     }
     throw error;
+  }
+
+  if (patched('annotate-transcript-translate-v1')) {
+    setCurrentDetails('Translating transcript');
+    // No-op for English transcripts. Rewritten annotations have new ids, so
+    // the translation must follow them even when one exists (force); when
+    // annotation was skipped, an existing translation still matches.
+    try {
+      await translateTranscriptFlex(uploadRecordId, {
+        force: force || !('reused' in annotation && annotation.reused),
+      });
+    } catch (error) {
+      if (isCancellation(error)) throw error;
+      // The annotations are saved; index the upload without a translation
+      // rather than failing (and re-billing) the annotation run.
+      log.warn('Transcript translation failed; indexing without it', {
+        uploadRecordId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   }
 
   setCurrentDetails('Indexing media');

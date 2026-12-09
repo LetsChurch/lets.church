@@ -22,7 +22,7 @@ import {
   useLocation,
 } from '@tanstack/react-router';
 import { formatDistanceToNow } from 'date-fns';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, useTransition } from 'react';
 import { z } from 'zod';
 
 import { AutoplayCountdown } from '@/components/autoplay-countdown';
@@ -43,6 +43,7 @@ import {
   PlaylistSidebar,
 } from '@/components/playlist-sidebar';
 import { pageUrl } from '@/components/share-dialog';
+import { TranscriptLanguageToggle } from '@/components/transcript-language-toggle';
 import {
   type TranscriptParagraph,
   TranscriptNoMatches,
@@ -74,6 +75,7 @@ import { buildKeywordIndex } from '@/util/keyword-index';
 import { mediaPagePath } from '@/util/media-path';
 import { oEmbedDiscoveryHref } from '@/util/oembed';
 import { buildScriptureIndex } from '@/util/scripture-index';
+import { languageName } from '@/util/transcript-translation';
 import { useVideoLayout } from '@/util/use-video-layout';
 
 function toCarouselItem(item: {
@@ -344,10 +346,12 @@ function MobileTranscriptDrawerContent({
   paragraphs,
   isTranscriptProcessing,
   linkPath,
+  languageToggle,
 }: {
   paragraphs: Array<TranscriptParagraph>;
   isTranscriptProcessing: boolean;
   linkPath: string;
+  languageToggle?: React.ReactNode;
 }) {
   const isSearchActive = useStore($isSearchActive);
   const searchQuery = useStore($searchQuery);
@@ -413,6 +417,7 @@ function MobileTranscriptDrawerContent({
                 Transcript
               </MobileDrawer.Title>
             </div>
+            {languageToggle}
             <button
               type="button"
               className="flex size-7 items-center justify-center rounded-lg hover:bg-white/10"
@@ -707,11 +712,66 @@ function RouteComponent() {
     };
   }, [params.mediaId]);
 
+  // Which language the transcript shows: the one it was preached in, or a
+  // machine translation. Kept per media id so navigating to another sermon
+  // starts on its original. Switched in a transition so the current
+  // transcript stays up while the other language loads.
+  const [languageChoice, setLanguageChoice] = useState<{
+    mediaId: string;
+    language: string;
+  } | null>(null);
+  const [, startLanguageTransition] = useTransition();
+  const spokenLanguage = media?.transcriptLanguage ?? 'en';
+  const translationLanguage =
+    languageChoice?.mediaId === params.mediaId &&
+    languageChoice.language !== spokenLanguage &&
+    media?.transcriptTranslations.includes(languageChoice.language)
+      ? languageChoice.language
+      : null;
+  const languageOptions = useMemo(
+    () =>
+      media && media.transcriptTranslations.length > 0
+        ? [spokenLanguage, ...media.transcriptTranslations]
+            .filter((lang, i, all) => all.indexOf(lang) === i)
+            .map((lang) => ({
+              value: lang,
+              label: lang,
+              name:
+                lang === spokenLanguage
+                  ? `${languageName(lang)} (original)`
+                  : `${languageName(lang)} (machine translation)`,
+            }))
+        : [],
+    [media, spokenLanguage],
+  );
+  const languageToggle =
+    languageOptions.length > 1 ? (
+      <TranscriptLanguageToggle
+        options={languageOptions}
+        value={translationLanguage ?? spokenLanguage}
+        onValueChange={(language) =>
+          startLanguageTransition(() =>
+            setLanguageChoice({ mediaId: params.mediaId, language }),
+          )
+        }
+      />
+    ) : null;
+
+  // Transcript search indexes the shown paragraphs' text; switching language
+  // swaps that text, so start the search over.
+  const searchedLanguageRef = useRef(translationLanguage);
+  useEffect(() => {
+    if (searchedLanguageRef.current === translationLanguage) return;
+    searchedLanguageRef.current = translationLanguage;
+    resetSearch();
+  }, [translationLanguage]);
+
   // Word-level paragraph transcript. Null until rows exist; polls while
   // transcription is in progress.
   const { data: paragraphsData } = useSuspenseQuery({
     ...trpc.media.getTranscriptParagraphs.queryOptions({
       mediaId: params.mediaId,
+      ...(translationLanguage ? { language: translationLanguage } : {}),
     }),
     refetchInterval: media && !media.transcribingFinishedAt ? 60000 : false,
   });
@@ -1050,6 +1110,7 @@ function RouteComponent() {
       posterThumbnailUrl: media.posterThumbnailUrl ?? null,
       peaksJsonUrl: media.peaksJsonUrl ?? null,
       storyboardUrl: media.storyboardUrl ?? null,
+      captionTracks: media.captionTracks,
       lengthSeconds: media.lengthSeconds ?? null,
       width: media.width ?? null,
       height: media.height ?? null,
@@ -1068,6 +1129,7 @@ function RouteComponent() {
       media.posterThumbnailUrl,
       media.peaksJsonUrl,
       media.storyboardUrl,
+      media.captionTracks,
       media.lengthSeconds,
       media.width,
       media.height,
@@ -1207,7 +1269,16 @@ function RouteComponent() {
             <MediaInfoTabs
               descriptionHtml={media.descriptionHtml}
               summary={media.summary}
-              outline={media.outline}
+              outline={
+                translationLanguage
+                  ? media.outline.map((section) => ({
+                      ...section,
+                      title:
+                        section.translatedTitles[translationLanguage] ??
+                        section.title,
+                    }))
+                  : media.outline
+              }
               scriptureIndex={scriptureIndex}
               keywordIndex={keywordIndex}
               viewCount={media.viewCount}
@@ -1289,6 +1360,7 @@ function RouteComponent() {
                 paragraphs={paragraphs ?? []}
                 isTranscriptProcessing={!media.transcribingFinishedAt}
                 linkPath={transcriptLinkPath}
+                languageToggle={languageToggle}
                 playlistContext={
                   hasPlaylistContext && activeListId && playlistData
                     ? {
@@ -1325,6 +1397,7 @@ function RouteComponent() {
               paragraphs={paragraphs ?? []}
               isTranscriptProcessing={!media.transcribingFinishedAt}
               linkPath={transcriptLinkPath}
+              languageToggle={languageToggle}
             />
           </MobileDrawer.Content>
         </MobileDrawer.Portal>

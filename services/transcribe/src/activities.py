@@ -150,11 +150,19 @@ async def transcribe(
         # No language: whisper detects it, as the old whisper-ctranslate2
         # pipeline did. Forcing "en" made it translate non-English sermons
         # (Swedish, Greek, Hebrew) into English instead of transcribing them.
+        # Detect by majority over the first five 30-second windows, not just
+        # the first: a sermon often opens with a song, a reading or a
+        # greeting in another language. faster-whisper stops at the first
+        # window above the threshold, so a threshold of 1 makes it vote; an
+        # odd count keeps a two-language split from tying (a tie goes to the
+        # opening language).
         segments_iter, info = models.whisper.transcribe(
             str(wav_path),
             beam_size=5,
             vad_filter=True,
             word_timestamps=True,
+            language_detection_segments=5,
+            language_detection_threshold=1.0,
         )
 
         segments: list[dict[str, Any]] = []
@@ -198,18 +206,23 @@ async def transcribe(
                 ).encode()
             )
         )
-        await run_blocking_with_heartbeat(
-            lambda: ingest_s3.upload_file(
-                str(whisper_path),
-                s3_ingest_bucket,
-                whisper_key,
-                ExtraArgs={"ContentType": "application/gzip"},
-            ),
-            heartbeat=activity.heartbeat,
-            detail="uploading whisper output",
-        )
+        # An archive copy: failing to store it shouldn't fail (and redo the
+        # GPU pass of) a transcription that worked.
+        try:
+            await run_blocking_with_heartbeat(
+                lambda: ingest_s3.upload_file(
+                    str(whisper_path),
+                    s3_ingest_bucket,
+                    whisper_key,
+                    ExtraArgs={"ContentType": "application/gzip"},
+                ),
+                heartbeat=activity.heartbeat,
+                detail="uploading whisper output",
+            )
+            activity.logger.info(f"uploaded {whisper_key}")
+        except Exception as err:
+            activity.logger.warning(f"failed to upload {whisper_key}: {err}")
         raw_segments.clear()
-        activity.logger.info(f"uploaded {whisper_key}")
 
         # Load the audio once for the GPU-side stages below (alignment + diarization).
         # ffmpeg decodes the entire (multi-hour) file here, so heartbeat through it.

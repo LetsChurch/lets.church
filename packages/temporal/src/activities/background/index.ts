@@ -155,6 +155,7 @@ export {
 export { default as storeTranscriptParagraphs } from './store-transcript-paragraphs';
 export { default as subscribeNewsletter } from './subscribe-newsletter';
 export { default as summarizeUpload } from './summarize-upload';
+export { default as translateTranscript } from './translate-transcript';
 export {
   deleteSearchDocument,
   syncChannelDocuments,

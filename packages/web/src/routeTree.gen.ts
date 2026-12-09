@@ -81,6 +81,7 @@ import { Route as ChannelSlugPodcastDotxmlRouteImport } from './routes/channel.$
 import { Route as ChannelSlugRssDotxmlRouteImport } from './routes/channel.$slug.rss[.]xml'
 import { Route as EmbedChannelSlugRouteImport } from './routes/embed.channel.$slug'
 import { Route as EmbedMediaMediaIdRouteImport } from './routes/embed.media.$mediaId'
+import { Route as MediaMediaIdCaptionsDotvttRouteImport } from './routes/media.$mediaId.captions[.]vtt'
 import { Route as MediaMediaIdPodcastDotm4aRouteImport } from './routes/media.$mediaId.podcast[.]m4a'
 import { Route as MediaMediaIdStoryboardDotvttRouteImport } from './routes/media.$mediaId.storyboard[.]vtt'
 import { Route as MediaMediaIdStudyGuideDotpdfRouteImport } from './routes/media.$mediaId.study-guide[.]pdf'
@@ -509,6 +510,12 @@ const EmbedMediaMediaIdRoute = EmbedMediaMediaIdRouteImport.update({
   path: '/embed/media/$mediaId',
   getParentRoute: () => rootRouteImport,
 } as any)
+const MediaMediaIdCaptionsDotvttRoute =
+  MediaMediaIdCaptionsDotvttRouteImport.update({
+    id: '/media/$mediaId/captions.vtt',
+    path: '/media/$mediaId/captions.vtt',
+    getParentRoute: () => rootRouteImport,
+  } as any)
 const MediaMediaIdPodcastDotm4aRoute =
   MediaMediaIdPodcastDotm4aRouteImport.update({
     id: '/media/$mediaId/podcast.m4a',
@@ -949,6 +956,7 @@ export interface FileRoutesByFullPath {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/captions.vtt': typeof MediaMediaIdCaptionsDotvttRoute
   '/media/$mediaId/podcast.m4a': typeof MediaMediaIdPodcastDotm4aRoute
   '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
@@ -1082,6 +1090,7 @@ export interface FileRoutesByTo {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/captions.vtt': typeof MediaMediaIdCaptionsDotvttRoute
   '/media/$mediaId/podcast.m4a': typeof MediaMediaIdPodcastDotm4aRoute
   '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
@@ -1219,6 +1228,7 @@ export interface FileRoutesById {
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
   '/embed/media/$mediaId': typeof EmbedMediaMediaIdRoute
+  '/media/$mediaId/captions.vtt': typeof MediaMediaIdCaptionsDotvttRoute
   '/media/$mediaId/podcast.m4a': typeof MediaMediaIdPodcastDotm4aRoute
   '/media/$mediaId/storyboard.vtt': typeof MediaMediaIdStoryboardDotvttRoute
   '/media/$mediaId/study-guide.pdf': typeof MediaMediaIdStudyGuideDotpdfRoute
@@ -1356,6 +1366,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/captions.vtt'
     | '/media/$mediaId/podcast.m4a'
     | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
@@ -1489,6 +1500,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/captions.vtt'
     | '/media/$mediaId/podcast.m4a'
     | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
@@ -1625,6 +1637,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
     | '/embed/media/$mediaId'
+    | '/media/$mediaId/captions.vtt'
     | '/media/$mediaId/podcast.m4a'
     | '/media/$mediaId/storyboard.vtt'
     | '/media/$mediaId/study-guide.pdf'
@@ -1721,6 +1734,7 @@ export interface RootRouteChildren {
   ChannelSlugRssDotxmlRoute: typeof ChannelSlugRssDotxmlRoute
   EmbedChannelSlugRoute: typeof EmbedChannelSlugRoute
   EmbedMediaMediaIdRoute: typeof EmbedMediaMediaIdRoute
+  MediaMediaIdCaptionsDotvttRoute: typeof MediaMediaIdCaptionsDotvttRoute
   MediaMediaIdPodcastDotm4aRoute: typeof MediaMediaIdPodcastDotm4aRoute
   MediaMediaIdStoryboardDotvttRoute: typeof MediaMediaIdStoryboardDotvttRoute
   MediaMediaIdStudyGuideDotpdfRoute: typeof MediaMediaIdStudyGuideDotpdfRoute
@@ -2234,6 +2248,13 @@ declare module '@tanstack/react-router' {
       path: '/embed/media/$mediaId'
       fullPath: '/embed/media/$mediaId'
       preLoaderRoute: typeof EmbedMediaMediaIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/media/$mediaId/captions.vtt': {
+      id: '/media/$mediaId/captions.vtt'
+      path: '/media/$mediaId/captions.vtt'
+      fullPath: '/media/$mediaId/captions.vtt'
+      preLoaderRoute: typeof MediaMediaIdCaptionsDotvttRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/media/$mediaId/podcast.m4a': {
@@ -2962,6 +2983,7 @@ const rootRouteChildren: RootRouteChildren = {
   ChannelSlugRssDotxmlRoute: ChannelSlugRssDotxmlRoute,
   EmbedChannelSlugRoute: EmbedChannelSlugRoute,
   EmbedMediaMediaIdRoute: EmbedMediaMediaIdRoute,
+  MediaMediaIdCaptionsDotvttRoute: MediaMediaIdCaptionsDotvttRoute,
   MediaMediaIdPodcastDotm4aRoute: MediaMediaIdPodcastDotm4aRoute,
   MediaMediaIdStoryboardDotvttRoute: MediaMediaIdStoryboardDotvttRoute,
   MediaMediaIdStudyGuideDotpdfRoute: MediaMediaIdStudyGuideDotpdfRoute,

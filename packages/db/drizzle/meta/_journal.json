@@ -323,6 +323,13 @@
       "when": 1795547158232,
       "tag": "0045_upload-storyboard",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1796830273935,
+      "tag": "0046_transcript_translation",
+      "breakpoints": true
     }
   ]
 }

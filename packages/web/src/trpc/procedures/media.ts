@@ -3,6 +3,7 @@ import {
   ChannelSubscription,
   db,
   TranscriptParagraph,
+  TranscriptParagraphTranslation,
   UploadList,
   UploadListEntry,
   UploadRecord,
@@ -42,6 +43,10 @@ import {
   transcodedFileUrl,
 } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
+import {
+  captionTracksFor,
+  translateParagraph,
+} from '@/util/transcript-translation';
 import { ffprobeSchema } from '@/util/zod';
 
 import { generateSuggestedQuestions } from '../media/suggested-questions';
@@ -192,6 +197,13 @@ const getMediaByIdSchema = z.object({
 
 const getTranscriptSchema = z.object({
   mediaId: IncomingIdSchema,
+  // ISO 639-1 language to show the transcript in. Omitted, or the language
+  // the media was preached in, gives the original; another language gives
+  // its machine translation where one exists, else the original.
+  language: z
+    .string()
+    .regex(/^[a-z]{2,3}$/)
+    .optional(),
 });
 
 const getRelatedMediaSchema = z.object({
@@ -258,6 +270,7 @@ export const mediaProcedures = {
           downloadsEnabled: true,
           license: true,
           transcribingFinishedAt: true,
+          transcriptLanguage: true,
           storyboardGeneratedAt: true,
           visibility: true,
           // Live broadcast fields. While `isLiveBroadcast` is set and the CDN
@@ -515,6 +528,7 @@ export const mediaProcedures = {
         db
           .select({
             id: Annotation.id,
+            paragraphId: Annotation.paragraphId,
             metadata: Annotation.metadata,
             start: TranscriptParagraph.start,
             order: TranscriptParagraph.order,
@@ -551,6 +565,35 @@ export const mediaProcedures = {
       const sectionDescriptionById = new Map(
         (mediaRest.sections ?? []).map((s) => [s.id, s.description]),
       );
+      // Machine translations of the transcript (non-English media only): the
+      // languages offered, and each outline heading's translated title.
+      const translationRows = await db
+        .select({
+          paragraphId: TranscriptParagraphTranslation.paragraphId,
+          language: TranscriptParagraphTranslation.language,
+          annotations: TranscriptParagraphTranslation.annotations,
+        })
+        .from(TranscriptParagraphTranslation)
+        .innerJoin(
+          TranscriptParagraph,
+          eq(
+            TranscriptParagraphTranslation.paragraphId,
+            TranscriptParagraph.id,
+          ),
+        )
+        .where(eq(TranscriptParagraph.uploadRecordId, media.id));
+      const transcriptTranslations = [
+        ...new Set(translationRows.map((t) => t.language)),
+      ].toSorted();
+      const translatedTitlesById = new Map<string, Record<string, string>>();
+      for (const t of translationRows) {
+        for (const a of t.annotations) {
+          if (!a.title) continue;
+          const titles = translatedTitlesById.get(a.annotationId) ?? {};
+          titles[t.language] = a.title;
+          translatedTitlesById.set(a.annotationId, titles);
+        }
+      }
       const outline = outlineRows.map((row, i) => {
         const next = outlineRows[i + 1];
         const endSeconds = next
@@ -565,6 +608,8 @@ export const mediaProcedures = {
           startSeconds: row.start,
           endSeconds,
           description: sectionDescriptionById.get(row.id) ?? null,
+          // Title by language code, for the transcript's translations.
+          translatedTitles: translatedTitlesById.get(row.id) ?? {},
         };
       });
 
@@ -777,6 +822,17 @@ export const mediaProcedures = {
           media.storyboardGeneratedAt && hasVideo && !servingMux
             ? `/media/${OutgoingIdSchema.parse(media.id)}/storyboard.vtt`
             : null,
+        // Subtitles from the stored transcript (see the
+        // /media/$mediaId/captions.vtt route): as spoken, then each machine
+        // translation. Video only; Mux live playback has no transcript yet.
+        captionTracks:
+          transcribingFinishedAt && hasVideo && !servingMux
+            ? captionTracksFor(
+                OutgoingIdSchema.parse(media.id),
+                media.transcriptLanguage,
+                transcriptTranslations,
+              )
+            : [],
         width,
         height,
         downloadsEnabled,
@@ -785,6 +841,10 @@ export const mediaProcedures = {
         canEdit,
         viewCount,
         transcribingFinishedAt,
+        // Language the transcript was transcribed in (ISO 639-1), and the
+        // languages it has machine translations into.
+        transcriptLanguage: media.transcriptLanguage,
+        transcriptTranslations,
         series,
         outline,
         channel: {
@@ -1178,17 +1238,55 @@ export const mediaProcedures = {
         // oxlint-disable-next-line typescript/no-empty-object-type -- see comment above — TanStack/tRPC inference uses `{}` for the JSON-safe metadata shape; matching here keeps the loader contract aligned.
         metadata: { [key: string]: {} };
       };
-      const annotationsByParagraphId = new Map<string, Array<AnnotationOut>>();
+      const translations = input.language
+        ? await db.query.TranscriptParagraphTranslation.findMany({
+            columns: {
+              paragraphId: true,
+              text: true,
+              words: true,
+              annotations: true,
+            },
+            where: (t, { and, eq, inArray: inA }) =>
+              and(
+                inA(
+                  t.paragraphId,
+                  paragraphRows.map((p) => p.id),
+                ),
+                eq(t.language, input.language as string),
+              ),
+          })
+        : [];
+      const translationByParagraphId = new Map(
+        translations.map((t) => [t.paragraphId, t]),
+      );
+      const rawAnnotationsByParagraphId = new Map<
+        string,
+        Array<(typeof annotationRows)[number]>
+      >();
       for (const a of annotationRows) {
-        const list = annotationsByParagraphId.get(a.paragraphId) ?? [];
-        list.push({
-          kind: a.kind,
-          startWord: a.startWord,
-          endWord: a.endWord,
-          // oxlint-disable-next-line typescript/no-empty-object-type -- see AnnotationOut type comment.
-          metadata: a.metadata as { [key: string]: {} },
-        });
-        annotationsByParagraphId.set(a.paragraphId, list);
+        const list = rawAnnotationsByParagraphId.get(a.paragraphId) ?? [];
+        list.push(a);
+        rawAnnotationsByParagraphId.set(a.paragraphId, list);
+      }
+      const annotationsByParagraphId = new Map<string, Array<AnnotationOut>>();
+      for (const p of paragraphRows) {
+        const shown = translateParagraph(
+          p,
+          rawAnnotationsByParagraphId.get(p.id) ?? [],
+          translationByParagraphId.get(p.id),
+        );
+        p.text = shown.text;
+        p.words = shown.words;
+        annotationsByParagraphId.set(
+          p.id,
+          shown.annotations.map((a) => ({
+            kind: a.kind,
+            startWord: a.startWord,
+            endWord: a.endWord,
+            // oxlint-disable-next-line typescript/no-empty-object-type -- see AnnotationOut type comment.
+            metadata: a.metadata as { [key: string]: {} },
+          })),
+        );
       }
       // Stable order: nulls first (OUTLINE), then ascending by startWord.
       // Gives the renderer a deterministic span iteration that mirrors

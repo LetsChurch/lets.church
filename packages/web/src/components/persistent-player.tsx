@@ -715,6 +715,7 @@ export function PersistentPlayerHost() {
               posterThumbnailUrl={media.posterThumbnailUrl}
               peaksJsonUrl={media.peaksJsonUrl}
               storyboardUrl={media.storyboardUrl}
+              captionTracks={media.captionTracks}
               lengthSeconds={media.lengthSeconds}
               isLive={media.isLive}
               videoWidth={

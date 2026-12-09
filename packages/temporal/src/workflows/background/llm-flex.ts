@@ -24,3 +24,23 @@ export const {
     maximumInterval: '30 minutes',
   },
 });
+
+// Translation runs between annotation and indexing, and a failure is only
+// logged, so it gets six hours rather than three days: indexing and the
+// summary shouldn't wait days on an optional English version. That's still
+// about a dozen attempts, enough to outlast a Flex 429 spell. It heartbeats
+// while it waits on the model, so a worker that dies mid-call is noticed in
+// minutes.
+export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
+  typeof backgroundActivities
+>({
+  startToCloseTimeout: '75 minutes',
+  scheduleToCloseTimeout: '6 hours',
+  heartbeatTimeout: '5 minutes',
+  taskQueue: BACKGROUND_QUEUE,
+  retry: {
+    initialInterval: '1 minute',
+    backoffCoefficient: 2,
+    maximumInterval: '30 minutes',
+  },
+});

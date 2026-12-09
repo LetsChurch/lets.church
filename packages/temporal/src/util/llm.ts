@@ -62,6 +62,7 @@ const FLEX_REQUEST_TIMEOUT_MS = 60 * 60 * 1000;
 const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   annotateTranscript: true,
   summarizeUpload: true,
+  translateTranscript: true,
 };
 
 // OpenRouter client — used by the admin LLM-eval page and the live

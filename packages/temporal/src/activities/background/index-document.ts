@@ -10,6 +10,7 @@ import {
   SpeakerAttribution,
   SpeakerParagraphLabel,
   TranscriptParagraph,
+  TranscriptParagraphTranslation,
   UploadRecord,
 } from '@letschurch/db';
 import {
@@ -21,7 +22,7 @@ import {
   SPEAKER_VECTOR_INDEX,
 } from '@letschurch/opensearch';
 import { encodeKnnFloatVector } from '@letschurch/util/server/knn-vector';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
 import {
@@ -206,6 +207,30 @@ async function getDocument(
         .from(TranscriptParagraph)
         .where(eq(TranscriptParagraph.uploadRecordId, documentId))
         .orderBy(asc(TranscriptParagraph.order));
+
+      // English translations of a non-English transcript, searched alongside
+      // the original text.
+      const englishByParagraph = new Map(
+        paragraphs.length === 0
+          ? []
+          : (
+              await db
+                .select({
+                  paragraphId: TranscriptParagraphTranslation.paragraphId,
+                  text: TranscriptParagraphTranslation.text,
+                })
+                .from(TranscriptParagraphTranslation)
+                .where(
+                  and(
+                    inArray(
+                      TranscriptParagraphTranslation.paragraphId,
+                      paragraphs.map((p) => p.id),
+                    ),
+                    eq(TranscriptParagraphTranslation.language, 'en'),
+                  ),
+                )
+            ).map((t) => [t.paragraphId, t.text]),
+      );
 
       // Per-paragraph effective-label overrides (a user moved a paragraph to a
       // different/new label before attributing). Effective label for a
@@ -421,6 +446,7 @@ async function getDocument(
               // `lc_speaker_vectors` index instead, so storing 192-dim vectors
               // per paragraph would be pure bloat.
               text: p.text,
+              textEn: englishByParagraph.get(p.id) ?? null,
               embedding: p.embedding
                 ? encodeKnnFloatVector(p.embedding, EMBED_DIMS)
                 : null,

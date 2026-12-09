@@ -171,6 +171,13 @@ export default async function storeTranscriptParagraphs(
     { isolationLevel: 'serializable' },
   );
 
+  // Recorded even when the paragraphs are unchanged, so uploads transcribed
+  // before the column existed pick it up on their next pass.
+  await db
+    .update(UploadRecord)
+    .set({ transcriptLanguage: parsed.language })
+    .where(eq(UploadRecord.id, uploadRecordId));
+
   if (changed) {
     // A study guide quotes and timestamps the old paragraphs; drop it so the
     // next request generates one from the new transcript. In its own

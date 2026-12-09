@@ -46,6 +46,8 @@ type MediaSidebarTabsProps = {
   // out of view (see useDockedPlayer). Height is 0 while undocked.
   dockSlotRef?: React.Ref<HTMLDivElement>;
   dockSlotHeight?: number;
+  // The transcript's language switch (original / translations), when any.
+  languageToggle?: React.ReactNode;
 };
 
 export function MediaSidebarTabs({
@@ -55,6 +57,7 @@ export function MediaSidebarTabs({
   playlistContext,
   dockSlotRef,
   dockSlotHeight = 0,
+  languageToggle,
 }: MediaSidebarTabsProps) {
   const hasPlaylist = Boolean(playlistContext);
 
@@ -175,10 +178,12 @@ export function MediaSidebarTabs({
                   <h3 className="text-primary flex-1 text-sm font-medium">
                     Transcript
                   </h3>
+                  {languageToggle}
                   <button
                     type="button"
                     className="rounded-lg p-2 hover:bg-white/10"
                     onClick={handleSearchClick}
+                    aria-label="Search transcript"
                   >
                     <IconSearch size={16} className="text-primary/80" />
                   </button>

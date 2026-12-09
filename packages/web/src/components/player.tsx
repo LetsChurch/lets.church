@@ -1,5 +1,10 @@
 import { useStore } from '@nanostores/react';
-import { IconRewindBackward10, IconRewindForward10 } from '@tabler/icons-react';
+import {
+  IconBadgeCc,
+  IconBadgeCcFilled,
+  IconRewindBackward10,
+  IconRewindForward10,
+} from '@tabler/icons-react';
 import { useMutation } from '@tanstack/react-query';
 import { Hls, type HlsJsAdapter } from '@videojs/hlsjs-video';
 import {
@@ -20,6 +25,7 @@ import {
   Slider,
   Time,
   TimeSlider,
+  useCaptionsOptions,
 } from '@videojs/react';
 import { HlsJsVideo } from '@videojs/react/media/hlsjs-video';
 import { videoFeatures } from '@videojs/react/video';
@@ -70,6 +76,9 @@ type Props = {
   peaksJsonUrl?: string | null;
   // WebVTT storyboard for timeline hover previews (video only).
   storyboardUrl?: string | null;
+  // Subtitle tracks (video only): the transcript as spoken, and its machine
+  // translations. Served same-origin by /media/$mediaId/captions.vtt.
+  captionTracks?: ReadonlyArray<CaptionTrack> | null;
   lengthSeconds?: number | null;
   videoClassName?: string | null;
   embed?: boolean;
@@ -95,6 +104,39 @@ type Props = {
   // (the mini player's) can drive it.
   onMediaElement?: (el: HTMLVideoElement | null) => void;
 };
+
+export type CaptionTrack = { src: string; srclang: string; label: string };
+
+// Steps through Off and each subtitle track. A single button rather than a
+// menu: a portalled menu would render outside the fullscreen element.
+function CaptionsCycleButton({ className }: { className: string }) {
+  const captions = useCaptionsOptions();
+  if (!captions || captions.hidden || captions.options.length < 2) {
+    return null;
+  }
+  const index = captions.options.findIndex((o) => o.value === captions.value);
+  const next = captions.options[(index + 1) % captions.options.length];
+  const showing = captions.value !== 'off';
+  return (
+    <LcTooltip
+      content={`Captions: ${captions.selectedLabel}`}
+      side="bottom"
+      render={
+        <button
+          type="button"
+          className={className}
+          aria-label={`Captions: ${captions.selectedLabel}${next ? `. Switch to ${next.label}` : ''}`}
+          aria-pressed={showing}
+          onClick={() => {
+            if (next) captions.setValue(next.value);
+          }}
+        >
+          {showing ? <IconBadgeCcFilled /> : <IconBadgeCc />}
+        </button>
+      }
+    />
+  );
+}
 
 const AUDIO_PLAYER_HEIGHT = 240;
 export const DOCKED_AUDIO_PLAYER_HEIGHT = 176;
@@ -200,6 +242,7 @@ export function Player({
   videoHeight,
   peaksJsonUrl,
   storyboardUrl,
+  captionTracks,
   lengthSeconds,
   videoClassName,
   embed = false,
@@ -680,6 +723,17 @@ export function Player({
                       default
                     />
                   ) : null}
+                  {isVideo
+                    ? captionTracks?.map((track) => (
+                        <track
+                          key={track.src}
+                          kind="subtitles"
+                          src={track.src}
+                          srcLang={track.srclang}
+                          label={track.label}
+                        />
+                      ))
+                    : null}
                 </HlsJsVideo>
 
                 <Controls.Root visibility={isVideo ? 'auto' : 'always'}>
@@ -729,6 +783,9 @@ export function Player({
                         </a>
                       ) : null}
                       <div className="flex items-start gap-2.5 group-data-fullscreen:gap-4">
+                        {isVideo ? (
+                          <CaptionsCycleButton className={topButton} />
+                        ) : null}
                         <MuteButton
                           className={topButton}
                           render={(props, state) => (

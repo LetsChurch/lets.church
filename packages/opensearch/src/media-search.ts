@@ -514,7 +514,7 @@ function paragraphInnerHits(
             pre_tags: ['<mark>'],
             post_tags: ['</mark>'],
             encoder: 'html',
-            fields: { 'paragraphs.text': {} },
+            fields: { 'paragraphs.text': {}, 'paragraphs.textEn': {} },
           },
         }
       : {}),
@@ -645,12 +645,13 @@ export function buildMediaHybridBody({
         // from the query first, so they no longer count toward the total (or
         // scan their huge posting lists — see LEXICAL_QUERY_ANALYZER).
         query: scopeToSpeaker({
-          match: {
-            'paragraphs.text': {
-              query: trimmed,
-              minimum_should_match: '2<70%',
-              analyzer: LEXICAL_QUERY_ANALYZER,
-            },
+          // `textEn`: the English translation of a non-English paragraph
+          // (absent otherwise), so English queries find those sermons too.
+          multi_match: {
+            query: trimmed,
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+            minimum_should_match: '2<70%',
+            analyzer: LEXICAL_QUERY_ANALYZER,
           },
         }),
         // Score the doc by its single best-matching paragraph, not the average:
@@ -693,8 +694,12 @@ export function buildMediaHybridBody({
       nested: {
         path: 'paragraphs',
         query: scopeToSpeaker({
-          match_phrase: {
-            'paragraphs.text': { query: p, boost: paraBoost, slop },
+          multi_match: {
+            query: p,
+            type: 'phrase',
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+            boost: paraBoost,
+            slop,
           },
         }),
         score_mode: 'max',
@@ -791,12 +796,13 @@ export function buildMediaSnippetBody(
       nested: {
         path: 'paragraphs',
         query: scopeToSpeaker({
-          match: {
-            'paragraphs.text': {
-              query: trimmed,
-              minimum_should_match: '2<70%',
-              analyzer: LEXICAL_QUERY_ANALYZER,
-            },
+          // `textEn`: the English translation of a non-English paragraph
+          // (absent otherwise), so English queries find those sermons too.
+          multi_match: {
+            query: trimmed,
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+            minimum_should_match: '2<70%',
+            analyzer: LEXICAL_QUERY_ANALYZER,
           },
         }),
         score_mode: 'max',
@@ -1292,12 +1298,13 @@ export function buildMediaFacetBody(
       nested: {
         path: 'paragraphs',
         query: scopeToSpeaker({
-          match: {
-            'paragraphs.text': {
-              query: trimmed,
-              minimum_should_match: '2<70%',
-              analyzer: LEXICAL_QUERY_ANALYZER,
-            },
+          // `textEn`: the English translation of a non-English paragraph
+          // (absent otherwise), so English queries find those sermons too.
+          multi_match: {
+            query: trimmed,
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+            minimum_should_match: '2<70%',
+            analyzer: LEXICAL_QUERY_ANALYZER,
           },
         }),
         score_mode: 'max',
@@ -1569,7 +1576,13 @@ export async function hasStrongLexicalMatch({
           {
             nested: {
               path: 'paragraphs',
-              query: { match_phrase: { 'paragraphs.text': q } },
+              query: {
+                multi_match: {
+                  query: q,
+                  type: 'phrase',
+                  fields: ['paragraphs.text', 'paragraphs.textEn'],
+                },
+              },
             },
           },
         ],
@@ -1865,7 +1878,12 @@ export function buildMediaLexicalRequest({
     {
       nested: {
         path: 'paragraphs',
-        query: { match: { 'paragraphs.text': trimmed } },
+        query: {
+          multi_match: {
+            query: trimmed,
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+          },
+        },
         score_mode: 'avg',
       },
     },
@@ -1877,7 +1895,14 @@ export function buildMediaLexicalRequest({
     should.push({
       nested: {
         path: 'paragraphs',
-        query: { match_phrase: { 'paragraphs.text': { query: q, boost: 2 } } },
+        query: {
+          multi_match: {
+            query: q,
+            type: 'phrase',
+            fields: ['paragraphs.text', 'paragraphs.textEn'],
+            boost: 2,
+          },
+        },
         score_mode: 'max',
       },
     });
@@ -1907,7 +1932,10 @@ const ParagraphInnerHitSchema = z.object({
     })
     .nullable(),
   highlight: z
-    .object({ 'paragraphs.text': z.array(z.string()) })
+    .object({
+      'paragraphs.text': z.array(z.string()),
+      'paragraphs.textEn': z.array(z.string()),
+    })
     .partial()
     .optional(),
 });
@@ -2113,7 +2141,10 @@ export function mergeParagraphSnippets(
       if (!src) continue;
       const key = `${src.start}:${src.end}`;
       const existing = byKey.get(key);
-      const highlightedText = inner.highlight?.['paragraphs.text']?.[0];
+      // A match on the English translation shows the highlighted English.
+      const highlightedText =
+        inner.highlight?.['paragraphs.text']?.[0] ??
+        inner.highlight?.['paragraphs.textEn']?.[0];
       const text = highlighted && highlightedText ? highlightedText : src.text;
       // Keep a highlighted variant over a non-highlighted duplicate.
       if (existing && !(highlighted && highlightedText)) continue;

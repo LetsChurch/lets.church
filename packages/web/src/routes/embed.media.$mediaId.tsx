@@ -191,6 +191,7 @@ function RouteComponent() {
         videoHeight={aspectHeight}
         peaksJsonUrl={media.peaksJsonUrl}
         storyboardUrl={showVideo ? media.storyboardUrl : null}
+        captionTracks={showVideo ? media.captionTracks : null}
         lengthSeconds={media.lengthSeconds}
         videoClassName="size-full"
         embed={true}

@@ -1805,6 +1805,10 @@ export const UploadRecord = pgTable(
     transcribingProgress: doublePrecision('transcribing_progress')
       .notNull()
       .default(0),
+    // ISO 639-1 code Whisper detected for the audio (e.g. 'en', 'sv', 'el').
+    // Null until transcribed. Transcripts from before detection was restored
+    // (Dec 2026) say 'en' even when the speech wasn't.
+    transcriptLanguage: text('transcript_language'),
     deletedAt: timestamp('deleted_at', { precision: 3 }),
     variants: UploadVariant('variants').array().notNull(),
     score: doublePrecision('score').notNull().default(0),
@@ -1942,6 +1946,64 @@ export const TranscriptParagraph = pgTable(
     TranscriptParagraph_uploadRecordId_order_idx: uniqueIndex(
       'transcript_paragraph_upload_record_id_order_idx',
     ).on(TranscriptParagraph.uploadRecordId, TranscriptParagraph.order),
+  }),
+);
+
+// A machine translation of one transcript paragraph (today only into English,
+// for non-English transcripts). Paragraph order and timing are shared with the
+// original, so captions and the transcript view can switch languages without
+// re-segmenting. Translated words have no audio timings of their own: `words`
+// spreads the paragraph's duration over them by character length.
+//
+// Annotations stay single rows on the original paragraph (their scripture
+// reference is language-neutral). `annotations` places them in this
+// translation: the word range an inline annotation (BIBLE/KEYWORD) covers
+// here, and the translated title of an OUTLINE heading. An annotation missing
+// from the list just isn't shown in this language.
+export const TranscriptParagraphTranslation = pgTable(
+  'transcript_paragraph_translation',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    paragraphId: uuid('paragraph_id').notNull(),
+    // ISO 639-1 target language, e.g. 'en'.
+    language: text('language').notNull(),
+    text: text('text').notNull(),
+    words: jsonb('words')
+      .$type<Array<{ word: string; start: number; end: number }>>()
+      .notNull(),
+    annotations: jsonb('annotations')
+      .$type<
+        Array<{
+          annotationId: string;
+          startWord: number | null;
+          endWord: number | null;
+          title?: string;
+          // Kind and original word range, to re-match an annotation that a
+          // rewrite gave a new id (the Scripture backfill re-inserts BIBLE).
+          kind?: 'OUTLINE' | 'BIBLE' | 'KEYWORD';
+          sourceStartWord?: number | null;
+          sourceEndWord?: number | null;
+        }>
+      >()
+      .notNull(),
+    model: text('model').notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (TranscriptParagraphTranslation) => ({
+    transcript_paragraph_translation_paragraph_fkey: foreignKey({
+      name: 'transcript_paragraph_translation_paragraph_fkey',
+      columns: [TranscriptParagraphTranslation.paragraphId],
+      foreignColumns: [TranscriptParagraph.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    transcript_paragraph_translation_paragraph_language_idx: uniqueIndex(
+      'transcript_paragraph_translation_paragraph_language_idx',
+    ).on(
+      TranscriptParagraphTranslation.paragraphId,
+      TranscriptParagraphTranslation.language,
+    ),
   }),
 );
 

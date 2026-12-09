@@ -1047,6 +1047,8 @@ export default async function annotateTranscript(
         bible: 0,
         keyword: 0,
         skipped: 0,
+        // Nothing was rewritten, so a translation of these rows still holds.
+        reused: true,
       };
     }
   }
