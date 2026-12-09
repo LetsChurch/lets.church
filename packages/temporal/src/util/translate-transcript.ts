@@ -98,7 +98,9 @@ function markUpParagraph(
         a.endWord <= words.length &&
         a.startWord < a.endWord,
     )
-    .toSorted(
+    // filter() made a new array, so sorting in place is safe; toSorted is
+    // ES2023 and the transcode worker still compiles this against ES2022.
+    .sort(
       (l, r) =>
         l.startWord - r.startWord ||
         (l.kind === 'BIBLE' ? 0 : 1) - (r.kind === 'BIBLE' ? 0 : 1),
