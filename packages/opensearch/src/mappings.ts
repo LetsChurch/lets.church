@@ -96,6 +96,12 @@ const targetMappings: Record<
       // compete with searches while OpenSearch merges them. A short visibility
       // delay substantially reduces that merge churn.
       refresh_interval: '30s',
+      // Every reindex leaves the old multi-MB doc behind until a merge
+      // expunges it, and at the default (20%) deleted copies of this
+      // single-shard index sit on tens of GB. A bulk reindex once filled the
+      // volume with them (2026-10-29). Lower is costlier merging; 5 is the
+      // floor.
+      'index.merge.policy.deletes_pct_allowed': 10,
     },
     properties: {
       // identity + access-control denormalization
