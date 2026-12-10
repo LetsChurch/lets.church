@@ -11,6 +11,7 @@ import { invariant } from 'es-toolkit';
 import type OpenAI from 'openai';
 import { z } from 'zod';
 
+import { whileHeartbeating } from '../../util/heartbeat';
 import {
   ANNOTATE_FALLBACK_MODEL,
   ANNOTATE_MODEL,
@@ -989,6 +990,15 @@ export function withScriptureLayers(
 export default async function annotateTranscript(
   uploadRecordId: string,
   options: { force?: boolean } = {},
+) {
+  return whileHeartbeating(() =>
+    annotateTranscriptActivity(uploadRecordId, options),
+  );
+}
+
+async function annotateTranscriptActivity(
+  uploadRecordId: string,
+  options: { force?: boolean },
 ) {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'annotateTranscript',

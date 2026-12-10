@@ -11,6 +11,7 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 import { z } from 'zod';
 
+import { whileHeartbeating } from '../../util/heartbeat';
 import {
   createChatCompletionTracked,
   SUMMARY_FALLBACK_MODEL,
@@ -488,6 +489,10 @@ export function parseResponse(raw: string): StudyGuideResponse {
  * duplicate request doesn't pay for a second LLM call.
  */
 export default async function generateStudyGuide(uploadRecordId: string) {
+  return whileHeartbeating(() => generateStudyGuideActivity(uploadRecordId));
+}
+
+async function generateStudyGuideActivity(uploadRecordId: string) {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'generateStudyGuide',
     context: { args: { uploadRecordId } },

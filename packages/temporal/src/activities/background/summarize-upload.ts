@@ -9,6 +9,7 @@ import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 import { z } from 'zod';
 
+import { whileHeartbeating } from '../../util/heartbeat';
 import {
   createChatCompletionTracked,
   SUMMARY_FALLBACK_MODEL,
@@ -357,6 +358,15 @@ export async function runSummary(
 export default async function summarizeUpload(
   uploadRecordId: string,
   options: { force?: boolean } = {},
+) {
+  return whileHeartbeating(() =>
+    summarizeUploadActivity(uploadRecordId, options),
+  );
+}
+
+async function summarizeUploadActivity(
+  uploadRecordId: string,
+  options: { force?: boolean },
 ) {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'summarizeUpload',

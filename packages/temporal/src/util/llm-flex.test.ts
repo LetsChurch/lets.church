@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => {
   const updateWhere = vi.fn();
   return {
     chatCreate: vi.fn(),
+    clientOptions: [] as Array<{ fetch?: unknown; baseURL?: string }>,
+    usedClients: [] as Array<{ fetch?: unknown; baseURL?: string }>,
     insertReturning,
     insertValues: vi.fn((_values: unknown) => ({
       returning: insertReturning,
@@ -42,12 +44,25 @@ vi.mock('drizzle-orm', () => ({
 
 vi.mock('openai', () => ({
   default: class OpenAI {
-    chat = { completions: { create: mocks.chatCreate } };
+    constructor(options: { fetch?: unknown; baseURL?: string }) {
+      mocks.clientOptions.push(options);
+      this.options = options;
+    }
+    options: { fetch?: unknown; baseURL?: string };
+    chat = {
+      completions: {
+        create: (...args: unknown[]) => {
+          mocks.usedClients.push(this.options);
+          return mocks.chatCreate(...args);
+        },
+      },
+    };
     embeddings = { create: vi.fn() };
   },
 }));
 
 beforeEach(() => {
+  mocks.usedClients.length = 0;
   mocks.chatCreate.mockReset();
   mocks.insertReturning.mockReset();
   mocks.insertReturning.mockResolvedValue([{ id: 'call-id' }]);
@@ -99,6 +114,93 @@ describe('createChatCompletionTracked Flex processing', () => {
       }),
     );
     expect(settled).not.toHaveProperty('viaBatch');
+  });
+
+  it('sends long-request calls through clients with the long-request fetch', async () => {
+    mocks.chatCreate.mockResolvedValue({
+      choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1 },
+    });
+    const call = (activity: string) =>
+      createChatCompletionTracked({
+        model: 'openai/gpt-6-luna',
+        messages: [{ role: 'user', content: 'work' }],
+        tracking: { activity },
+      });
+
+    const long = [
+      'annotateTranscript',
+      'summarizeUpload',
+      'generateStudyGuide',
+      'evalAnnotate',
+      'evalSummarize',
+    ];
+    for (const activity of long) await call(activity);
+    await call('searchParseQuery');
+
+    expect(mocks.usedClients[0]?.fetch).toBeInstanceOf(Function);
+    for (let i = 1; i < long.length; i += 1) {
+      expect(mocks.usedClients[i]?.fetch).toBe(mocks.usedClients[0]?.fetch);
+    }
+    // Interactive calls keep Node's fetch.
+    expect(mocks.usedClients[long.length]?.fetch).toBeUndefined();
+  });
+
+  it('gives a background content-filter fallback the long timeout', async () => {
+    mocks.chatCreate
+      .mockResolvedValueOnce({
+        choices: [
+          { finish_reason: 'content_filter', message: { content: null } },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 0 },
+      })
+      .mockResolvedValueOnce({
+        choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 10 },
+      });
+
+    await createChatCompletionTracked({
+      model: 'openai/gpt-6-luna',
+      messages: [{ role: 'user', content: 'work' }],
+      fallbackModel: 'anthropic/claude-haiku-4-5',
+      tracking: { activity: 'annotateTranscript' },
+    });
+
+    expect(mocks.usedClients[1]).toMatchObject({
+      baseURL: 'https://openrouter.ai/api/v1',
+      fetch: expect.any(Function),
+    });
+    expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({
+      maxRetries: 0,
+      timeout: 60 * 60 * 1000,
+    });
+  });
+
+  it("gives other long-request fallbacks the SDK's default timeout", async () => {
+    mocks.chatCreate
+      .mockResolvedValueOnce({
+        choices: [
+          { finish_reason: 'content_filter', message: { content: null } },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 0 },
+      })
+      .mockResolvedValueOnce({
+        choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+        usage: { prompt_tokens: 10, completion_tokens: 10 },
+      });
+
+    await createChatCompletionTracked({
+      model: 'openai/gpt-6-luna',
+      messages: [{ role: 'user', content: 'work' }],
+      fallbackModel: 'anthropic/claude-haiku-4-5',
+      tracking: { activity: 'generateStudyGuide' },
+    });
+
+    expect(mocks.usedClients[1]?.fetch).toEqual(expect.any(Function));
+    expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({
+      maxRetries: 0,
+      timeout: 10 * 60 * 1000,
+    });
   });
 
   it('does not send the OpenAI service tier or reasoning effort to an OpenRouter fallback', async () => {
@@ -160,7 +262,10 @@ describe('createChatCompletionTracked Flex processing', () => {
       type: DETERMINISTIC_LLM_FALLBACK_FAILURE,
     });
 
-    expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({ maxRetries: 0 });
+    expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({
+      maxRetries: 0,
+      timeout: 60 * 60 * 1000,
+    });
     expect(mocks.insertValues).toHaveBeenCalledTimes(2);
     expect(mocks.updateSet.mock.calls[1]?.[0]).toEqual(
       expect.objectContaining({ outcome: 'guard_length_truncation' }),
@@ -226,6 +331,114 @@ describe('createChatCompletionTracked Flex processing', () => {
         nonRetryable: true,
         type: DETERMINISTIC_LLM_FALLBACK_FAILURE,
       });
+    });
+
+    it('reports an aborted request as the activity cancellation', async () => {
+      const controller = new AbortController();
+      const cancelled = new Error('Activity cancelled');
+      current.mockReturnValue({
+        info: { attempt: 1, scheduledTimestampMs: 0 },
+        cancellationSignal: controller.signal,
+      } as never);
+      mocks.chatCreate.mockReset().mockImplementation(async () => {
+        controller.abort(cancelled);
+        throw new Error('Request was aborted.');
+      });
+
+      await expect(call()).rejects.toBe(cancelled);
+      expect(mocks.chatCreate).toHaveBeenCalledOnce();
+      expect(mocks.chatCreate.mock.calls[0]?.[1]).toMatchObject({
+        signal: controller.signal,
+      });
+      expect(mocks.updateSet.mock.calls[0]?.[0]).toEqual(
+        expect.objectContaining({ outcome: 'cancelled' }),
+      );
+    });
+
+    it('limits a fallback to what is left of the attempt', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const now = Date.now();
+      current.mockReturnValue({
+        info: {
+          attempt: 1,
+          scheduledTimestampMs: 0,
+          // Queued for an hour: queue time doesn't count against the
+          // 75-minute attempt.
+          currentAttemptScheduledTimestampMs: now - 60 * 60_000,
+          startToCloseTimeoutMs: 75 * 60_000,
+        },
+      } as never);
+      mocks.chatCreate
+        .mockReset()
+        .mockImplementationOnce(async () => {
+          // The primary call takes 50 minutes.
+          vi.setSystemTime(now + 50 * 60_000);
+          return {
+            choices: [
+              { finish_reason: 'content_filter', message: { content: null } },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 0 },
+          };
+        })
+        .mockResolvedValueOnce({
+          choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 10 },
+        });
+
+      await createChatCompletionTracked({
+        model: 'openai/gpt-6-luna',
+        messages: [{ role: 'user', content: 'work' }],
+        fallbackModel: 'anthropic/claude-haiku-4-5',
+        tracking: { activity: 'annotateTranscript', uploadRecordId: 'up-1' },
+      });
+
+      vi.useRealTimers();
+      // 25 minutes left, less a minute's margin.
+      const timeout = mocks.chatCreate.mock.calls[1]?.[1]?.timeout as number;
+      expect(timeout).toBeLessThanOrEqual(24 * 60_000);
+      expect(timeout).toBeGreaterThan(23 * 60_000);
+    });
+
+    it("limits a study guide's fallback to its 10-minute attempt", async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const now = Date.now();
+      current.mockReturnValue({
+        info: {
+          attempt: 1,
+          scheduledTimestampMs: 0,
+          currentAttemptScheduledTimestampMs: now,
+          startToCloseTimeoutMs: 10 * 60_000,
+        },
+      } as never);
+      mocks.chatCreate
+        .mockReset()
+        .mockImplementationOnce(async () => {
+          // The primary call takes 4 minutes.
+          vi.setSystemTime(now + 4 * 60_000);
+          return {
+            choices: [
+              { finish_reason: 'content_filter', message: { content: null } },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 0 },
+          };
+        })
+        .mockResolvedValueOnce({
+          choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+          usage: { prompt_tokens: 10, completion_tokens: 10 },
+        });
+
+      await createChatCompletionTracked({
+        model: 'openai/gpt-6-luna',
+        messages: [{ role: 'user', content: 'work' }],
+        fallbackModel: 'anthropic/claude-haiku-4-5',
+        tracking: { activity: 'generateStudyGuide', uploadRecordId: 'up-1' },
+      });
+
+      vi.useRealTimers();
+      // 6 minutes left, less a minute's margin.
+      const timeout = mocks.chatCreate.mock.calls[1]?.[1]?.timeout as number;
+      expect(timeout).toBeLessThanOrEqual(5 * 60_000);
+      expect(timeout).toBeGreaterThan(4 * 60_000);
     });
 
     it('keeps retrying if the failure count cannot be read', async () => {

@@ -86,6 +86,7 @@
     "short-uuid": "^5.2.0",
     "subtitle": "^4.2.2-alpha.0",
     "top-user-agents": "^2.1.115",
+    "undici": "7.29.0",
     "uuid": "catalog:",
     "wait-on": "catalog:",
     "xss": "catalog:",

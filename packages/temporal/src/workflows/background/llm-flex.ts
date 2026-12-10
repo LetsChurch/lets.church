@@ -18,35 +18,32 @@ const FLEX_ACTIVITY_OPTIONS = {
   },
 } as const;
 
+// The LLM activities heartbeat while they wait on the model, so a worker that
+// dies mid-call (a deploy replacing its pod) is noticed within minutes rather
+// than after the 75-minute ceiling.
 export const {
   annotateTranscript: annotateTranscriptFlex,
   summarizeUpload: summarizeUploadFlex,
-} = proxyActivities<typeof backgroundActivities>(FLEX_ACTIVITY_OPTIONS);
+} = proxyActivities<typeof backgroundActivities>({
+  ...FLEX_ACTIVITY_OPTIONS,
+  heartbeatTimeout: '5 minutes',
+});
 
 // Translation runs between annotation and indexing, and a failure is only
 // logged, so it gets six hours rather than three days: indexing and the
 // summary shouldn't wait days on an optional English version. That's still
-// about a dozen attempts, enough to outlast a Flex 429 spell. It heartbeats
-// while it waits on the model, so a worker that dies mid-call is noticed in
-// minutes.
+// about a dozen attempts, enough to outlast a Flex 429 spell.
 export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
   typeof backgroundActivities
 >({
-  startToCloseTimeout: '75 minutes',
+  ...FLEX_ACTIVITY_OPTIONS,
   scheduleToCloseTimeout: '6 hours',
   heartbeatTimeout: '5 minutes',
-  taskQueue: BACKGROUND_QUEUE,
-  retry: {
-    initialInterval: '1 minute',
-    backoffCoefficient: 2,
-    maximumInterval: '30 minutes',
-  },
 });
 
 // Embeddings share the retry policy during the direct-API cutover, but remain
 // on the standard tier because OpenAI Flex only supports Responses and Chat
-// Completions. They heartbeat while they run, so a worker that dies mid-call
-// (a deploy replacing its pod) is noticed within minutes.
+// Completions. They heartbeat while they run, like the LLM activities above.
 export const {
   embedUpload: embedUploadDirect,
   embedTranscriptParagraphs: embedTranscriptParagraphsDirect,

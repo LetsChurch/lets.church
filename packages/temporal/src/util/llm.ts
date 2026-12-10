@@ -51,6 +51,10 @@ const env = z
   })
   .parse(process.env);
 
+const FLEX_REQUEST_TIMEOUT_MS = 60 * 60 * 1000;
+// The OpenAI SDK's own default per-request timeout.
+const DEFAULT_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
+
 // Production client — OpenAI direct (default baseURL https://api.openai.com/v1).
 // Non-Flex calls keep SDK retries. Flex calls override retries per request so
 // Temporal owns the durable retry horizon instead of nesting long SDK retries.
@@ -58,11 +62,19 @@ export const openaiClient = new OpenAI({
   apiKey: env.OPENAI_API_KEY,
   maxRetries: 5,
 });
-const FLEX_REQUEST_TIMEOUT_MS = 60 * 60 * 1000;
 const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   annotateTranscript: true,
   summarizeUpload: true,
   translateTranscript: true,
+};
+// Activities whose calls send a whole transcript and can take more than the
+// 5 minutes Node's fetch allows (see llm-fetch): the Flex activities, the
+// study guide, and the admin eval runs of annotation and summary.
+const LONG_REQUEST_ACTIVITIES: Record<string, true> = {
+  ...FLEX_BACKGROUND_ACTIVITIES,
+  generateStudyGuide: true,
+  evalAnnotate: true,
+  evalSummarize: true,
 };
 
 // OpenRouter client — used by the admin LLM-eval page and the live
@@ -72,6 +84,38 @@ export const openrouterClient = new OpenAI({
   baseURL: 'https://openrouter.ai/api/v1',
   maxRetries: 5,
 });
+
+// Clients for the long-request activities, whose calls can run past the 5
+// minutes Node's fetch allows (see llm-fetch); Flex calls can take up to an
+// hour. The SDK's per-request timeout still applies. Built on first use, so a
+// web server that only makes interactive calls doesn't load undici.
+let longRequestClients: Promise<{ openai: OpenAI; openrouter: OpenAI }> | null =
+  null;
+function getLongRequestClients() {
+  longRequestClients ??= import('./llm-fetch')
+    .then(({ createLlmFetch }) => {
+      const fetch = createLlmFetch(FLEX_REQUEST_TIMEOUT_MS);
+      return {
+        openai: new OpenAI({
+          apiKey: env.OPENAI_API_KEY,
+          maxRetries: 5,
+          fetch,
+        }),
+        openrouter: new OpenAI({
+          apiKey: env.OPENROUTER_API_KEY,
+          baseURL: 'https://openrouter.ai/api/v1',
+          maxRetries: 5,
+          fetch,
+        }),
+      };
+    })
+    .catch((err: unknown) => {
+      // Let the next call try again rather than caching the failure.
+      longRequestClients = null;
+      throw err;
+    });
+  return longRequestClients;
+}
 
 // Model ids are kept canonical (`openai/…`, the OpenRouter form) everywhere we
 // store/aggregate them — env defaults, the pricing table, `llm_call.model` — so
@@ -372,7 +416,11 @@ export type CreateTrackedChatCompletionArgs =
      * (`openai/…`) in `llm_call` either way, so cost lookups don't care.
      */
     via?: 'openai' | 'openrouter';
-    /** Aborts the request, e.g. when the admin LLM-eval page cancels a run. */
+    /**
+     * Aborts the request, e.g. when the admin LLM-eval page cancels a run.
+     * Inside an activity, the activity's cancellation signal is used when
+     * this is omitted.
+     */
     signal?: AbortSignal;
   };
 
@@ -422,9 +470,39 @@ async function repeatedGuardFailures(tracking?: {
   }
 }
 
+function activityCancellationSignal(): AbortSignal | undefined {
+  try {
+    return Context.current().cancellationSignal;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Timeout for a long-request fallback call: up to `ceilingMs`, but inside an
+ * activity ending a minute before the attempt's start-to-close deadline, so a
+ * fallback that can't finish in time fails (and is recorded) instead of being
+ * killed mid-call. The attempt's start isn't exposed, so this counts from when
+ * the primary call started (only the activity's prompt loading comes before
+ * it).
+ */
+function longFallbackTimeoutMs(primaryStartedAtMs: number, ceilingMs: number) {
+  let startToCloseMs: number | undefined;
+  try {
+    startToCloseMs = Context.current().info.startToCloseTimeoutMs;
+  } catch {
+    return ceilingMs;
+  }
+  if (!startToCloseMs) return ceilingMs;
+  const remainingMs = primaryStartedAtMs + startToCloseMs - Date.now() - 60_000;
+  return Math.min(ceilingMs, Math.max(1000, remainingMs));
+}
+
 async function createChatCompletionTrackedAttempt(
   args: CreateTrackedChatCompletionArgs,
   isFallbackAttempt: boolean,
+  // When the primary call of a fallback started.
+  primaryStartedAtMs?: number,
 ): Promise<OpenAI.ChatCompletion> {
   const {
     tracking,
@@ -432,7 +510,7 @@ async function createChatCompletionTrackedAttempt(
     fallbackModel,
     via = 'openai',
     service_tier: serviceTier,
-    signal,
+    signal: requestSignal,
     ...createArgs
   } = args;
   if (
@@ -445,6 +523,15 @@ async function createChatCompletionTrackedAttempt(
       'OpenAI Flex is restricted to tracked background annotation and summary activities',
     );
   }
+
+  // Resolved before the audit row is written, so a failure here can't leave
+  // a row that's never settled.
+  const background = tracking && FLEX_BACKGROUND_ACTIVITIES[tracking.activity];
+  const longRequest = tracking && LONG_REQUEST_ACTIVITIES[tracking.activity];
+  const clients = longRequest
+    ? await getLongRequestClients()
+    : { openai: openaiClient, openrouter: openrouterClient };
+  const client = via === 'openrouter' ? clients.openrouter : clients.openai;
 
   const startedCall = tracking
     ? await startLlmCall({
@@ -468,8 +555,11 @@ async function createChatCompletionTrackedAttempt(
           service_tier: serviceTier,
         }
   ) as OpenAI.ChatCompletionCreateParamsNonStreaming;
-  const client = via === 'openrouter' ? openrouterClient : openaiClient;
 
+  // A caller's signal (the eval page's cancel) or, inside an activity, a
+  // cancellation (e.g. the upload was deleted) aborts the request instead of
+  // waiting up to an hour for it.
+  const signal = requestSignal ?? activityCancellationSignal();
   let completion: OpenAI.ChatCompletion;
   try {
     completion = await client.chat.completions.create(requestBody, {
@@ -478,6 +568,20 @@ async function createChatCompletionTrackedAttempt(
             // One fallback invocation must mean one OpenRouter HTTP request.
             // Temporal owns durable retries and records each attempt separately.
             maxRetries: 0,
+            // A long-request fallback echoes the same long transcript, so it
+            // gets the primary's limit (an hour behind Flex, else the SDK's
+            // default), but only what's left of the attempt after the primary
+            // call.
+            ...(longRequest
+              ? {
+                  timeout: longFallbackTimeoutMs(
+                    primaryStartedAtMs ?? Date.now(),
+                    background
+                      ? FLEX_REQUEST_TIMEOUT_MS
+                      : DEFAULT_REQUEST_TIMEOUT_MS,
+                  ),
+                }
+              : {}),
           }
         : via === 'openai' && serviceTier === 'flex'
           ? {
@@ -496,10 +600,13 @@ async function createChatCompletionTrackedAttempt(
       providerCostUsd: null,
       durationMs: Date.now() - t0,
       finishReason: null,
-      // A caller's cancellation isn't a provider failure.
+      // A caller's or activity's cancellation isn't a provider failure.
       outcome: signal?.aborted ? 'cancelled' : 'create_failed',
       errorMessage: err instanceof Error ? err.message : String(err),
     });
+    // The SDK reports an abort as a plain error; rethrow the activity's
+    // cancellation so Temporal records the activity as cancelled, not failed.
+    if (signal?.aborted) throw signal.reason ?? err;
     throw err;
   }
 
@@ -556,9 +663,10 @@ async function createChatCompletionTrackedAttempt(
           tracking,
           guards,
           fallbackModel: null,
-          signal,
+          signal: requestSignal,
         },
         true,
+        t0,
       );
     }
     // Output-cap/completeness failures mostly repeat for the same prompt, but
