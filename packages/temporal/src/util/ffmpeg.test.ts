@@ -6,11 +6,16 @@ import {
   ffmpegEncodeArgs,
   ffmpegEncodingArgs,
   ffmpegThumbnailArgs,
+  ffprobeKeyframesArgs,
   getVariants,
+  maxKeyframeGap,
   parseFrameRate,
   parseM3u8,
   probeFrameRate,
   probeToDecodeCost,
+  keyframeScanWorthwhile,
+  keyframeThumbnailsUnusable,
+  thumbnailsFitKeyframes,
   thumbnailsUseAma,
   variantEncodeUnits,
   variantsToEncodeCost,
@@ -284,6 +289,159 @@ describe('thumbnailsUseAma / ffmpegThumbnailArgs', () => {
     expect(joined).toContain('-c:v h264_ama');
     expect(joined).toContain('-c:v jpeg_ama');
     expect(args).toContain('screenshot_v1_%03d.jpg');
+  });
+});
+
+describe('keyframe-only thumbnails', () => {
+  // ffprobe -show_entries packet=pts_time,flags -of csv=p=0: keyframes at 0,
+  // 4 and 9s, the rest delta frames; one packet with no timestamp.
+  const csv = [
+    '0.000000,K__',
+    '0.040000,___',
+    '4.000000,K__',
+    'N/A,K__',
+    '9.000000,K_',
+    '9.040000,__',
+    '',
+  ].join('\n');
+
+  test('maxKeyframeGap takes the longest stretch, including the tail', () => {
+    expect(maxKeyframeGap(csv, 10)).toBe(5); // 4 -> 9
+    expect(maxKeyframeGap(csv, 20)).toBe(11); // 9 -> end
+  });
+
+  test('maxKeyframeGap counts the stretch before the first keyframe', () => {
+    expect(maxKeyframeGap('0.000000,___\n7.000000,K__\n8.000000,K__', 9)).toBe(
+      7,
+    );
+  });
+
+  test('maxKeyframeGap measures from the first packet, not 0', () => {
+    // MPEG-TS starting at 5s, 20s long: keyframes at 5 and 11, nothing after.
+    const ts = '5.000000,K__\n5.040000,___\n11.000000,K__\n24.000000,___';
+    expect(maxKeyframeGap(ts, 20)).toBe(14); // 11 -> 25
+  });
+
+  test('maxKeyframeGap is null without keyframes or a duration', () => {
+    expect(maxKeyframeGap('0.000000,___\n1.000000,___', 10)).toBeNull();
+    expect(maxKeyframeGap('', 10)).toBeNull();
+    expect(maxKeyframeGap(csv, NaN)).toBeNull();
+    expect(maxKeyframeGap(csv, 0)).toBeNull();
+  });
+
+  test('thumbnailsFitKeyframes compares the gap with the thumbnail spacing', () => {
+    // 100 thumbnails over 600s: one every 6s.
+    const probe = mockProbe(3840, 2160, 'vp9', true, '30/1', '600');
+    expect(thumbnailsFitKeyframes(probe, 5.1)).toBe(true);
+    expect(thumbnailsFitKeyframes(probe, 6)).toBe(true);
+    expect(thumbnailsFitKeyframes(probe, 6.5)).toBe(false);
+    expect(thumbnailsFitKeyframes(probe, null)).toBe(false);
+    // Unknown duration: thumbnailRate falls back to 1/s. (maxKeyframeGap
+    // returns null then anyway.)
+    expect(
+      thumbnailsFitKeyframes(
+        mockProbe(3840, 2160, 'vp9', true, '30/1', 'N/A'),
+        0.5,
+      ),
+    ).toBe(true);
+    expect(
+      thumbnailsFitKeyframes(
+        mockProbe(3840, 2160, 'vp9', true, '30/1', 'N/A'),
+        2,
+      ),
+    ).toBe(false);
+  });
+
+  test('ffprobeKeyframesArgs lists packets of the picture stream only', () => {
+    const args = ffprobeKeyframesArgs('in.mp4', mockProbe(1920, 1080));
+    expect(args.join(' ')).toBe(
+      '-v error -select_streams 0 -show_entries packet=pts_time,flags -of csv=p=0 in.mp4',
+    );
+  });
+
+  test('keyframe-only thumbnails drop non-key packets before decoding', () => {
+    const args = ffmpegThumbnailArgs(
+      'in.mp4',
+      mockProbe(3840, 2160, 'vp9', true, '30/1', '600'),
+      'none',
+      undefined,
+      true,
+    );
+    expect(args.slice(0, 6)).toEqual([
+      '-hide_banner',
+      '-y',
+      '-bsf:v',
+      'noise=drop=not(key)',
+      '-i',
+      'in.mp4',
+    ]);
+    expect(args.join(' ')).toContain('-r 0.16666666666666666');
+    // The stream whose keyframes were measured.
+    expect(args.join(' ')).toContain('-map 0:0 -r');
+  });
+
+  test('the keyframe scan is skipped where thumbnails are too close together', () => {
+    // 100 thumbnails over 120s: one every 1.2s, closer than keyframes get.
+    expect(
+      keyframeScanWorthwhile(mockProbe(1920, 1080, 'vp9', true, '30/1', '120')),
+    ).toBe(false);
+    expect(
+      keyframeScanWorthwhile(mockProbe(1920, 1080, 'vp9', true, '30/1', '600')),
+    ).toBe(true);
+  });
+
+  test('the keyframe scan only trusts codecs whose keyframes stand alone', () => {
+    const probe = (format: string, codec: string) => {
+      const p = mockProbe(1920, 1080, codec, true, '30/1', '600');
+      return { ...p, format: { ...p.format, format_name: format } };
+    };
+    expect(
+      keyframeScanWorthwhile(probe('mov,mp4,m4a,3gp,3g2,mj2', 'vp9')),
+    ).toBe(true);
+    expect(keyframeScanWorthwhile(probe('matroska,webm', 'vp9'))).toBe(true);
+    expect(keyframeScanWorthwhile(probe('matroska,webm', 'av1'))).toBe(true);
+    // H.264 can flag intra-refresh recovery points, in any container.
+    expect(
+      keyframeScanWorthwhile(probe('mov,mp4,m4a,3gp,3g2,mj2', 'h264')),
+    ).toBe(false);
+    expect(keyframeScanWorthwhile(probe('matroska,webm', 'h264'))).toBe(false);
+    expect(keyframeScanWorthwhile(probe('mpegts', 'vp9'))).toBe(false);
+  });
+
+  test('a keyframe-only run that repeated or lost frames is redone', () => {
+    const progress = (frames: number, dups: number) =>
+      `frame=50\ndup_frames=0\nprogress=continue\nframe=${frames}\ndup_frames=${dups}\nprogress=end\n`;
+    expect(keyframeThumbnailsUnusable(progress(101, 0))).toBe(false);
+    expect(keyframeThumbnailsUnusable(progress(99, 1))).toBe(false);
+    expect(keyframeThumbnailsUnusable(progress(99, 2))).toBe(true);
+    // The decoder dropped undecodable "keyframes": few frames, no repeats.
+    expect(keyframeThumbnailsUnusable(progress(1, 0))).toBe(true);
+    expect(keyframeThumbnailsUnusable('')).toBe(true);
+  });
+
+  test('maxKeyframeGap ignores packets an edit list discards', () => {
+    // Stream-copied trim: packets from -5s are discarded, 275s shown, the
+    // last keyframe at 255.
+    const trimmed =
+      '-5.000000,KD_\n-4.960000,_D_\n0.000000,K__\n255.000000,K__\n274.960000,___';
+    expect(maxKeyframeGap(trimmed, 275)).toBe(255);
+  });
+
+  test('a full decode keeps every frame', () => {
+    const args = ffmpegThumbnailArgs(
+      'in.mp4',
+      mockProbe(3840, 2160, 'vp9', true, '30/1', '600'),
+      'none',
+      { interval: 5, dir: 'storyboard' },
+    );
+    expect(args).not.toContain('-bsf:v');
+    expect(
+      ffmpegThumbnailArgs(
+        'in.mp4',
+        mockProbe(3840, 2160, 'vp9', true, '30/1', '600'),
+        'none',
+      ),
+    ).not.toContain('-map');
   });
 });
 

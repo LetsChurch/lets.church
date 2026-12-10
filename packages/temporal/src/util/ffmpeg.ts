@@ -759,6 +759,204 @@ export function thumbnailRate(probe: Probe): number {
   return THUMBNAIL_COUNT / duration;
 }
 
+/**
+ * The longest stretch of the source with no keyframe, in seconds: before the
+ * first one, between two, or after the last one. `packetsCsv` is the output of
+ * ffprobeKeyframesArgs. The source runs `durationSeconds` from its first packet
+ * (MPEG-TS and others don't start at 0). Null when the source has no keyframes
+ * or no duration.
+ */
+export function maxKeyframeGap(
+  packetsCsv: string,
+  durationSeconds: number,
+): number | null {
+  if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;
+  const times: Array<number> = [];
+  let start = Infinity;
+  for (const line of packetsCsv.split('\n')) {
+    const [pts, flags] = line.trim().split(',');
+    const time = Number(pts);
+    if (pts === '' || pts === undefined || !Number.isFinite(time)) continue;
+    // Discarded packets (`D`: before an MP4 edit list's start) aren't shown.
+    if (flags?.includes('D')) continue;
+    start = Math.min(start, time);
+    if (flags?.includes('K')) times.push(time);
+  }
+  if (times.length === 0) return null;
+  times.sort((a, b) => a - b);
+  let gap = Math.max(
+    times[0]! - start,
+    start + durationSeconds - times.at(-1)!,
+  );
+  for (let i = 1; i < times.length; i++) {
+    gap = Math.max(gap, times[i]! - times[i - 1]!);
+  }
+  return gap;
+}
+
+/**
+ * Whether the thumbnails can come from keyframes alone: true when no stretch of
+ * the source without a keyframe is longer than the spacing between thumbnails,
+ * so each thumbnail still lands on its own frame. Decoding only keyframes skips
+ * most of the decode, which is most of the work for 4K sources (above all VP9,
+ * which the AMA card can't decode).
+ */
+export function thumbnailsFitKeyframes(
+  probe: Probe,
+  keyframeGap: number | null,
+): boolean {
+  return keyframeGap !== null && keyframeGap <= 1 / thumbnailRate(probe);
+}
+
+/**
+ * Sources rarely have keyframes closer than this, so with thumbnails spaced
+ * more tightly (sources under 200s: 100 thumbnails 2s apart) listing the
+ * keyframes is wasted I/O.
+ */
+const MIN_USEFUL_THUMBNAIL_SPACING = 2;
+
+/**
+ * Whether every frame the container flags as a keyframe decodes on its own:
+ * VP8, VP9 and AV1 keyframes do, in MP4/MOV and Matroska/WebM. H.264 and HEVC
+ * don't always: with intra-refresh, MP4 sync samples and MPEG-TS/Matroska
+ * keyframe flags mark recovery points that need the frames before them, so
+ * decoding keyframes alone loses frames or smears them. (VP9 4K is where
+ * decoding costs most anyway.)
+ */
+function keyframeFlagsReliable(probe: Probe): boolean {
+  const formats = probe.format.format_name.split(',');
+  const container = ['mov', 'mp4', 'matroska', 'webm'].some((f) =>
+    formats.includes(f),
+  );
+  const codec = primaryVideoStream(probe)?.codec_name ?? '';
+  return container && ['vp8', 'vp9', 'av1'].includes(codec);
+}
+
+/**
+ * Whether listing the keyframes could let thumbnailsFitKeyframes pass, and
+ * its answer be trusted.
+ */
+export function keyframeScanWorthwhile(probe: Probe): boolean {
+  return (
+    keyframeFlagsReliable(probe) &&
+    1 / thumbnailRate(probe) >= MIN_USEFUL_THUMBNAIL_SPACING
+  );
+}
+
+/**
+ * Whether a keyframe-only run went wrong, from its `-progress` output, so it
+ * must be redone decoding every frame: it repeated frames to fill thumbnail
+ * slots (`-r` duplicates a frame when nothing new arrived in time: keyframes
+ * sparser than the packet list promised), or it wrote too few (the decoder
+ * dropped keyframes it couldn't decode on their own). A run that fits writes
+ * about THUMBNAIL_COUNT and repeats none.
+ */
+export function keyframeThumbnailsUnusable(progress: string): boolean {
+  const last = (key: string) =>
+    Number(
+      [...progress.matchAll(new RegExp(`^${key}=(\\d+)$`, 'gm'))].at(-1)?.[1] ??
+        0,
+    );
+  // One repeat, or a couple of slots, can go to rounding at either end.
+  return last('dup_frames') > 1 || last('frame') < THUMBNAIL_COUNT - 3;
+}
+
+/**
+ * ffprobe args that list the source picture stream's packet times and flags
+ * (`K` marks a keyframe), one `pts_time,flags` line per packet. Reads the
+ * container without decoding.
+ */
+export function ffprobeKeyframesArgs(
+  inputFilename: string,
+  probe: Probe,
+): Array<string> {
+  return [
+    '-v',
+    'error',
+    '-select_streams',
+    `${primaryVideoStream(probe)?.index ?? 'v:0'}`,
+    '-show_entries',
+    'packet=pts_time,flags',
+    '-of',
+    'csv=p=0',
+    inputFilename,
+  ];
+}
+
+/**
+ * Input args that hand the decoder only keyframes: the packets are dropped
+ * before decoding. (`-skip_frame nokey` would be the obvious way, but ffmpeg's
+ * VP9 decoder ignores it, and VP9 4K sources are where decoding costs most: on
+ * tnw-worker-01 these args took 12s against 222s for 2 minutes of 4K VP9.)
+ */
+const KEYFRAMES_ONLY_INPUT_ARGS = ['-bsf:v', 'noise=drop=not(key)'];
+
+let canDropToKeyframes: Promise<boolean> | undefined;
+
+/**
+ * Whether this worker's ffmpeg takes KEYFRAMES_ONLY_INPUT_ARGS. Input bitstream
+ * filters need ffmpeg 7 or later: the AMA image's ffmpeg has them, Debian
+ * bookworm's 5.1 (the software worker) doesn't. A yes, or ffmpeg refusing
+ * the option, is kept for the life of the process; anything else (a timeout,
+ * a kill, a failed spawn) is asked again next time.
+ */
+export function ffmpegCanDropToKeyframes(): Promise<boolean> {
+  canDropToKeyframes ??= execa(
+    'ffmpeg',
+    [
+      '-hide_banner',
+      '-v',
+      'error',
+      ...KEYFRAMES_ONLY_INPUT_ARGS,
+      '-f',
+      'lavfi',
+      '-i',
+      'testsrc=duration=0.1',
+      '-f',
+      'null',
+      '-',
+    ],
+    { timeout: 30_000 },
+  ).then(
+    () => {
+      moduleLogger.info(
+        'ffmpeg can drop to keyframes: thumbnails may skip decoding',
+      );
+      return true;
+    },
+    (err: unknown) => {
+      const e = err as {
+        exitCode?: number;
+        signal?: string;
+        timedOut?: boolean;
+      } | null;
+      const refused =
+        typeof e?.exitCode === 'number' && !e.signal && !e.timedOut;
+      if (refused) {
+        moduleLogger.info(
+          'ffmpeg cannot drop to keyframes: thumbnails decode every frame',
+        );
+      } else {
+        canDropToKeyframes = undefined;
+      }
+      return false;
+    },
+  );
+  return canDropToKeyframes;
+}
+
+export function runFfprobeKeyframes(
+  cwd: string,
+  inputFilename: string,
+  probe: Probe,
+  signal: AbortSignal,
+) {
+  return execa('ffprobe', ffprobeKeyframesArgs(inputFilename, probe), {
+    cwd,
+    cancelSignal: signal,
+  });
+}
+
 // Whether thumbnail extraction should run on AMA hardware. Requires the opt-in
 // `AMA_HW_THUMBNAILS` flag (the exact decode->jpeg_ama graph needs validating on
 // real hardware before it's the default), an AMA target, a hardware decoder for
@@ -793,8 +991,12 @@ export function ffmpegThumbnailArgs(
   probe: Probe,
   hwAccel: HwAccel,
   storyboard?: ThumbnailStoryboard,
+  // Decode only keyframes (software path; see thumbnailsFitKeyframes and
+  // ffmpegCanDropToKeyframes).
+  keyframesOnly = false,
 ): Array<string> {
   const rate = thumbnailRate(probe);
+  const skipFrames = keyframesOnly ? KEYFRAMES_ONLY_INPUT_ARGS : [];
 
   if (thumbnailsUseAma(probe, hwAccel)) {
     return [
@@ -822,6 +1024,7 @@ export function ffmpegThumbnailArgs(
     return [
       '-hide_banner',
       '-y',
+      ...skipFrames,
       '-i',
       inputFilename,
       '-progress',
@@ -840,15 +1043,20 @@ export function ffmpegThumbnailArgs(
     ];
   }
 
+  const stream = primaryVideoStream(probe);
   return [
     // Baseline args
     '-hide_banner',
     '-y',
+    ...skipFrames,
     '-i',
     inputFilename,
     // KV output for progress
     '-progress',
     '-',
+    // Keyframe-only: decode the stream whose keyframes were measured, not
+    // whichever ffmpeg would pick.
+    ...(keyframesOnly && stream ? ['-map', `0:${stream.index}`] : []),
     // Output
     '-r',
     `${rate}`,
@@ -863,10 +1071,17 @@ export function runFfmpegThumbnails(
   signal: AbortSignal,
   hwAccel: HwAccel = 'none',
   storyboard?: ThumbnailStoryboard,
+  keyframesOnly = false,
 ) {
   const proc = execa(
     'ffmpeg',
-    ffmpegThumbnailArgs(inputFilename, probe, hwAccel, storyboard),
+    ffmpegThumbnailArgs(
+      inputFilename,
+      probe,
+      hwAccel,
+      storyboard,
+      keyframesOnly,
+    ),
     { cwd, cancelSignal: signal },
   );
 

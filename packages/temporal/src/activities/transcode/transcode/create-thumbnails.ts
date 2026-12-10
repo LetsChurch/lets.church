@@ -17,8 +17,14 @@ import {
   probeToDecodeCost,
   resolveHwAccel,
   hasPrimaryVideoStream,
+  maxKeyframeGap,
   runFfmpegThumbnails,
+  ffmpegCanDropToKeyframes,
+  keyframeScanWorthwhile,
+  keyframeThumbnailsUnusable,
+  runFfprobeKeyframes,
   type ThumbnailStoryboard,
+  thumbnailsFitKeyframes,
   thumbnailsUseAma,
 } from '../../../util/ffmpeg';
 import { concatThumbs, imageToBlurhash } from '../../../util/images';
@@ -47,9 +53,9 @@ export type CreateThumbnailsResult = {
   /**
    * The timeline storyboard made from the same decode. When created, its
    * sheets and VTT are uploaded but the record isn't marked yet: the caller
-   * marks it. Null when none was made (not asked for, the AMA path, an
-   * unknown duration, or it failed), so the caller falls back to
-   * generateStoryboardWorkflow.
+   * marks it. Null when none was made (not asked for, the AMA path, a
+   * keyframe-only decode, an unknown duration, or it failed), so the caller
+   * falls back to generateStoryboardWorkflow.
    */
   storyboard: CreateStoryboardResult | null;
 };
@@ -134,12 +140,57 @@ export default async function createThumbnails(
       }
     }
 
-    // When asked, the same decode also samples the timeline storyboard
-    // (software path only; otherwise generateStoryboardWorkflow makes it).
     const durationSeconds = Number(probe.format.duration);
+
+    // In software, decode only the keyframes when they're dense enough for
+    // the thumbnails (thumbnailsFitKeyframes) and this ffmpeg can drop the
+    // rest (ffmpegCanDropToKeyframes). The storyboard needs a frame every few
+    // seconds, so it then comes from generateStoryboardWorkflow.
+    let keyframesOnly = false;
+    if (
+      !thumbnailsUseAma(probe, hwAccel) &&
+      hasPrimaryVideoStream(probe) &&
+      keyframeScanWorthwhile(probe) &&
+      (await ffmpegCanDropToKeyframes())
+    ) {
+      try {
+        // Reads the whole file: heartbeat while it streams its packet list.
+        const scan = runFfprobeKeyframes(
+          workingDir,
+          downloadPath,
+          probe,
+          cancellationSignal,
+        );
+        scan.stdout?.on('data', () => Context.current().heartbeat('ffprobe'));
+        const { stdout } = await scan;
+        const gap = maxKeyframeGap(String(stdout), durationSeconds);
+        keyframesOnly = thumbnailsFitKeyframes(probe, gap);
+        activityLogger.info(
+          `Longest keyframe gap ${gap?.toFixed(1) ?? 'unknown'}s: ${
+            keyframesOnly ? 'decoding keyframes only' : 'decoding every frame'
+          }`,
+        );
+      } catch (e) {
+        if (cancellationSignal.aborted) throw e;
+        const err = compactProcessError(e);
+        activityLogger.warn(
+          { err: err instanceof Error ? err : new Error(String(err)) },
+          'Could not list keyframes; decoding every frame',
+        );
+      }
+      Context.current().heartbeat();
+    }
+
+    // When asked, the same decode also samples the timeline storyboard
+    // (full software decode only; otherwise generateStoryboardWorkflow makes
+    // it).
     const interval = storyboardInterval(durationSeconds);
     let storyboard: ThumbnailStoryboard | undefined;
-    if (!options.storyboard || thumbnailsUseAma(probe, hwAccel)) {
+    if (
+      !options.storyboard ||
+      thumbnailsUseAma(probe, hwAccel) ||
+      keyframesOnly
+    ) {
       storyboardResult = null;
     } else if (!hasPrimaryVideoStream(probe)) {
       // e.g. audio with cover art: no renditions, so no storyboard either.
@@ -155,7 +206,10 @@ export default async function createThumbnails(
       await mkdirp(join(workingDir, STORYBOARD_DIR));
     }
 
-    const runFfmpeg = async (sb: ThumbnailStoryboard | undefined) => {
+    const runFfmpeg = async (
+      sb: ThumbnailStoryboard | undefined,
+      kfOnly: boolean,
+    ) => {
       const proc = runFfmpegThumbnails(
         workingDir,
         downloadPath,
@@ -163,13 +217,14 @@ export default async function createThumbnails(
         cancellationSignal,
         hwAccel,
         sb,
+        kfOnly,
       );
       proc.stdout?.on('data', () => Context.current().heartbeat('stdout'));
       proc.stderr?.on('data', () => Context.current().heartbeat('stderr'));
-      const { stderr } = await proc.catch((err: unknown) => {
+      const { stderr, stdout } = await proc.catch((err: unknown) => {
         throw compactProcessError(err);
       });
-      return String(stderr);
+      return { stderr: String(stderr), progress: String(stdout) };
     };
 
     activityLogger.info(
@@ -179,19 +234,28 @@ export default async function createThumbnails(
     );
     let ffmpegStderr = '';
     try {
-      ffmpegStderr = await runFfmpeg(storyboard);
+      const run = await runFfmpeg(storyboard, keyframesOnly);
+      ffmpegStderr = run.stderr;
+      if (keyframesOnly && keyframeThumbnailsUnusable(run.progress)) {
+        throw new Error('Keyframe-only decode repeated or lost frames');
+      }
     } catch (e) {
-      if (!storyboard || cancellationSignal.aborted) throw e;
-      // The storyboard is nice to have: never let it cost the thumbnails.
-      // Retry without it (generateStoryboardWorkflow makes it instead).
+      if ((!storyboard && !keyframesOnly) || cancellationSignal.aborted) {
+        throw e;
+      }
+      // The storyboard and the keyframe-only shortcut are nice to have: never
+      // let them cost the thumbnails. Retry with a plain full decode
+      // (generateStoryboardWorkflow makes the storyboard instead).
       activityLogger.warn(
         { err: e instanceof Error ? e : new Error(String(e)) },
-        'ffmpeg failed with the storyboard output; retrying thumbnails alone',
+        storyboard
+          ? 'ffmpeg failed with the storyboard output; retrying thumbnails alone'
+          : 'ffmpeg failed decoding keyframes only; retrying with every frame',
       );
       storyboard = undefined;
       storyboardResult = null;
       await rimraf(join(workingDir, '*.jpg'), { glob: true });
-      await runFfmpeg(undefined);
+      await runFfmpeg(undefined, false);
     }
     // The device is done decoding; release before the CPU/IO tail (uploads,
     // blurhash, hovernail). Idempotent with the finally below.
