@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import sys
 
 import torch
@@ -13,6 +14,7 @@ from temporalio.client import Client
 from temporalio.worker import Worker
 
 from . import activities
+from .durations import parse_duration
 from .models import initialize_models
 from .storage import set_temporal_client
 
@@ -33,6 +35,10 @@ async def main() -> None:
     identity = os.getenv("IDENTITY", "transcribe")
     task_queue = os.getenv("TRANSCRIBE_TASK_QUEUE", "transcribe")
     max_concurrent = int(os.getenv("MAX_CONCURRENT_ACTIVITY_TASK_EXECUTIONS", "1"))
+    # How long a running transcription gets to finish once the pod is told to
+    # stop; after that it is cancelled and handed back to Temporal to retry.
+    # Keep it below the pod's terminationGracePeriodSeconds.
+    shutdown_grace = parse_duration(os.getenv("TEMPORAL_SHUTDOWN_GRACE_TIME", "0s"))
 
     whisper_model = os.getenv("WHISPER_MODEL", "base")
     wtpsplit_model = os.getenv("WTPSPLIT_MODEL", "sat-12l-sm")
@@ -81,9 +87,29 @@ async def main() -> None:
         task_queue=task_queue,
         activities=[activities.transcribe],
         max_concurrent_activities=max_concurrent,
+        graceful_shutdown_timeout=shutdown_grace,
     )
+
+    # Worker.run() installs no signal handlers, and Python's default SIGTERM
+    # kills the process on the spot: a deploy would drop the running
+    # transcription without telling Temporal, which then only retries it
+    # after the heartbeat timeout. Shut down instead, so it can finish or be
+    # handed back.
+    loop = asyncio.get_running_loop()
+    shutdown_tasks: set[asyncio.Task[None]] = set()
+
+    def request_shutdown(signame: str) -> None:
+        logger.info(f"{signame} received; shutting down (grace {shutdown_grace})")
+        task = loop.create_task(worker.shutdown())
+        shutdown_tasks.add(task)
+        task.add_done_callback(shutdown_tasks.discard)
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, request_shutdown, sig.name)
+
     logger.info(f"polling task queue {task_queue!r}")
     await worker.run()
+    logger.info("worker stopped")
 
 
 if __name__ == "__main__":

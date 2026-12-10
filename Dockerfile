@@ -152,17 +152,29 @@ FROM prod AS letsbible
 WORKDIR /usr/src/app/packages/lets.bible
 CMD ["pnpm", "run", "start"]
 
+# Workers run as a single node process (tsx as a loader), never through
+# `pnpm run` or the tsx CLI. pnpm passes SIGTERM on and exits at once, so the
+# container dies with the worker mid-job; the tsx CLI relays SIGTERM but
+# SIGKILLs the worker if its event loop doesn't answer within ~30 ms. Either
+# way the worker never gets its shutdown grace time
+# (TEMPORAL_SHUTDOWN_GRACE_TIME) to finish or hand back its activities.
 FROM prod-with-image-tools AS background-worker
-CMD ["pnpm", "--filter", "@letschurch/background-worker", "run", "start"]
+ENV NODE_ENV=production
+WORKDIR /usr/src/app/packages/background-worker
+CMD ["node", "--import", "tsx", "src/index.ts"]
 
 FROM prod-with-ffmpeg AS probe-worker
-CMD ["pnpm", "--filter", "@letschurch/probe-worker", "run", "start"]
+ENV NODE_ENV=production
+WORKDIR /usr/src/app/packages/probe-worker
+CMD ["node", "--import", "tsx", "src/index.ts"]
 
 FROM prod-with-media-tools AS transcode-worker
 USER root
 COPY --from=build-audiowaveform /home/build/audiowaveform/build/audiowaveform /usr/bin/
 USER nodeapp
-CMD ["pnpm", "--filter", "@letschurch/transcode-worker", "run", "start"]
+ENV NODE_ENV=production
+WORKDIR /usr/src/app/packages/transcode-worker
+CMD ["node", "--import", "tsx", "src/index.ts"]
 
 FROM ubuntu:22.04 AS transcode-worker-ama
 ARG DEBIAN_FRONTEND=noninteractive
@@ -216,7 +228,8 @@ COPY docker/transcode-worker-ama/entrypoint.sh /usr/local/bin/ama-entrypoint.sh
 RUN chmod 755 /usr/local/bin/ama-entrypoint.sh
 USER nodeapp
 ENTRYPOINT ["/usr/local/bin/ama-entrypoint.sh"]
-CMD ["pnpm", "--filter", "@letschurch/transcode-worker", "run", "start"]
+WORKDIR /usr/src/app/packages/transcode-worker
+CMD ["node", "--import", "tsx", "src/index.ts"]
 
 FROM prod-with-ffmpeg AS import-worker
 USER root
@@ -237,7 +250,9 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 RUN pnpm --filter @letschurch/import-worker exec playwright install-deps chromium
 USER nodeapp
 RUN pnpm --filter @letschurch/import-worker exec playwright install chromium
-CMD ["pnpm", "--filter", "@letschurch/import-worker", "run", "start"]
+ENV NODE_ENV=production
+WORKDIR /usr/src/app/packages/import-worker
+CMD ["node", "--import", "tsx", "src/index.ts"]
 
 FROM debian:bookworm-slim AS download-service
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
