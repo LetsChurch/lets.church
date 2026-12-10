@@ -1,3 +1,4 @@
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 import { scrapeRssFeed } from './scrapers/rss';
 import { scrapeRumble } from './scrapers/rumble';
@@ -22,7 +23,7 @@ export type ScrapedMediaItem = {
  * Main scraper activity that routes to specific scrapers based on URL.
  * This activity runs on IMPORT_QUEUE (import worker).
  */
-export async function scrapeImportSource(
+async function scrapeImportSourceUnheartbeated(
   sourceUrl: string,
   lastImportedUploadDate: Date | string | null,
 ): Promise<ScrapedMediaItem[]> {
@@ -45,3 +46,7 @@ export async function scrapeImportSource(
   moduleLogger.info('Using RSS feed scraper');
   return scrapeRssFeed(sourceUrl, lastImportedUploadDate);
 }
+
+export const scrapeImportSource = withHeartbeat(
+  scrapeImportSourceUnheartbeated,
+);

@@ -7,6 +7,7 @@ import {
 } from '@letschurch/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 import sendEmail from '../background/send-email';
 
@@ -17,7 +18,7 @@ const moduleLogger = logger.child({
 /**
  * Send error notifications to channel admins and site admin.
  */
-export async function sendImportErrorNotification(
+async function sendImportErrorNotificationUnheartbeated(
   importSourceId: string,
   error: string,
 ) {
@@ -121,3 +122,7 @@ export async function sendImportErrorNotification(
     })
     .where(eq(ChannelImportSource.id, importSourceId));
 }
+
+export const sendImportErrorNotification = withHeartbeat(
+  sendImportErrorNotificationUnheartbeated,
+);

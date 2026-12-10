@@ -8,6 +8,7 @@ import {
   measurePrefixBytes,
 } from '../../storage/usage';
 import { estimateHlsOutputBytes } from '../../util/ffmpeg';
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 import type { Probe } from '../../util/zod';
 
@@ -127,7 +128,7 @@ export async function ensureStorageCapacity(
  * Measure the bytes under the record's public prefix and replace its
  * reservation with the real number. Run after (re)processing writes.
  */
-export async function measurePublicUsage(uploadRecordId: string) {
+async function measurePublicUsageUnheartbeated(uploadRecordId: string) {
   const [record] = await db
     .select({ storageLocation: UploadRecord.storageLocation })
     .from(UploadRecord)
@@ -158,3 +159,7 @@ export async function getUploadStorageLocation(
   }
   return record.storageLocation;
 }
+
+export const measurePublicUsage = withHeartbeat(
+  measurePublicUsageUnheartbeated,
+);

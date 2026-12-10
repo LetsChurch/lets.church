@@ -7,6 +7,7 @@ import {
 } from '@letschurch/db';
 import { and, asc, eq, gte, sql } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 
 const moduleLogger = logger.child({
@@ -26,7 +27,7 @@ export type ProcessImportHistoryResult = {
  * Progress and the source date bounds advance in the same transaction as each
  * page, so an activity retry resumes at the first uncommitted ordinal.
  */
-export async function processImportHistory(
+async function processImportHistoryUnheartbeated(
   importSourceId: string,
   batchId: string,
 ): Promise<ProcessImportHistoryResult> {
@@ -207,3 +208,7 @@ export async function processImportHistoryWithDatabase(
     throw error;
   }
 }
+
+export const processImportHistory = withHeartbeat(
+  processImportHistoryUnheartbeated,
+);

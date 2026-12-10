@@ -5,6 +5,8 @@ import {
 } from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
+
 type ChannelImportRunStatusValue =
   (typeof ChannelImportRunStatus.enumValues)[number];
 
@@ -21,7 +23,7 @@ type UpdateImportRunData = {
 /**
  * Update import run with stats and status.
  */
-export async function updateImportRun(
+async function updateImportRunUnheartbeated(
   runId: string,
   data: UpdateImportRunData,
 ) {
@@ -34,3 +36,5 @@ export async function updateImportRun(
     })
     .where(eq(ChannelImportRun.id, runId));
 }
+
+export const updateImportRun = withHeartbeat(updateImportRunUnheartbeated);

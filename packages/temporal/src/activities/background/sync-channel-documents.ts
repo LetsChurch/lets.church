@@ -10,7 +10,7 @@ import { Context, sleep } from '@temporalio/activity';
 import { eq } from 'drizzle-orm';
 
 import logger from '../../util/logger';
-import indexDocument from './index-document';
+import { indexDocument } from './index-document';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/sync-channel-documents',

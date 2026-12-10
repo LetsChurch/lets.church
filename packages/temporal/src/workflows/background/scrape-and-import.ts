@@ -26,6 +26,7 @@ const {
   createImportHistory,
 } = proxyActivities<typeof importSourceActivities>({
   startToCloseTimeout: '30 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 3 },
 });
@@ -33,6 +34,7 @@ const {
 // Scraping activities run on IMPORT_QUEUE (import worker does the scraping)
 const { scrapeImportSource } = proxyActivities<typeof importSourceActivities>({
   startToCloseTimeout: '30 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: IMPORT_QUEUE,
   retry: { maximumAttempts: 3 },
 });

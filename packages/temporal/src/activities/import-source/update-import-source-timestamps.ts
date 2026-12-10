@@ -1,10 +1,12 @@
 import { ChannelImportSource, db } from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
+
 /**
  * Update import source timestamps after a successful import.
  */
-export async function updateImportSourceTimestamps(
+async function updateImportSourceTimestampsUnheartbeated(
   importSourceId: string,
   lastImportedUploadDate?: Date | string,
 ) {
@@ -20,3 +22,7 @@ export async function updateImportSourceTimestamps(
     })
     .where(eq(ChannelImportSource.id, importSourceId));
 }
+
+export const updateImportSourceTimestamps = withHeartbeat(
+  updateImportSourceTimestampsUnheartbeated,
+);

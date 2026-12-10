@@ -23,7 +23,7 @@ import logger from '../../util/logger';
 import { augmentBibleAnnotations } from '../../util/scripture';
 import type { ResolvedAnnotation } from './annotate-transcript';
 import { invalidateStudyGuide, lockUploadAnnotations } from './annotation-lock';
-import indexDocument from './index-document';
+import { indexDocument } from './index-document';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/backfill-scripture-refs',

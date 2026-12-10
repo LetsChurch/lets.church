@@ -44,6 +44,7 @@ const {
   sendStorageAuditEmail,
 } = proxyActivities<typeof activities>({
   startToCloseTimeout: '15 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 3 },
 });

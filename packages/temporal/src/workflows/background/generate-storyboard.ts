@@ -32,6 +32,7 @@ const {
 // (same budget as processMedia gives it).
 const { measurePublicUsage } = proxyActivities<typeof activities>({
   startToCloseTimeout: '30 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 5 },
 });

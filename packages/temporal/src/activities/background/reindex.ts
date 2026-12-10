@@ -27,7 +27,7 @@ import {
 import pMap from 'p-map';
 
 import logger from '../../util/logger';
-import indexDocument from './index-document';
+import { indexDocument } from './index-document';
 import { syncSpeakerVectors } from './sync-speaker-vectors';
 
 // `media` → lc_media_v1 (the unified search index; also re-syncs the upload's

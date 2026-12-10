@@ -2,6 +2,7 @@ import { db, UploadRecord } from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import {
   createEmbeddingsTracked,
   EMBED_DIMS,
@@ -27,7 +28,7 @@ const moduleLogger = logger.child({
  * `force: true` to overwrite — the production call site shouldn't, since
  * summary text changing is what should trigger a re-embed.
  */
-export default async function embedUpload(
+async function embedUpload(
   uploadRecordId: string,
   options: { force?: boolean } = {},
 ) {
@@ -94,3 +95,6 @@ export default async function embedUpload(
   activityLogger.info('Stored summary + searchSummary embeddings');
   return {};
 }
+
+// Heartbeats while it runs: the workflow's proxy sets a heartbeatTimeout.
+export default withHeartbeat(embedUpload);

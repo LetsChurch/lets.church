@@ -1,7 +1,7 @@
 import { Context } from '@temporalio/activity';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { whileHeartbeating } from './heartbeat';
+import { whileHeartbeating, withHeartbeat } from './heartbeat';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -68,5 +68,33 @@ describe('whileHeartbeating', () => {
 
   it('just runs the work outside an activity', async () => {
     await expect(whileHeartbeating(async () => 42)).resolves.toBe(42);
+  });
+});
+
+describe('withHeartbeat', () => {
+  it('passes the arguments through and heartbeats while the call runs', async () => {
+    vi.useFakeTimers();
+    const heartbeat = vi.fn();
+    vi.spyOn(Context, 'current').mockReturnValue({
+      heartbeat,
+      info: { heartbeatTimeoutMs: 4000 },
+    } as never);
+
+    let finish!: () => void;
+    const activity = withHeartbeat(
+      (a: number, b: string) =>
+        new Promise<string>((resolve) => (finish = () => resolve(`${a}${b}`))),
+    );
+    const result = activity(1, 'x');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heartbeat).toHaveBeenCalledTimes(3);
+
+    finish();
+    await expect(result).resolves.toBe('1x');
+  });
+
+  it('just calls through outside an activity', async () => {
+    const activity = withHeartbeat(async (n: number) => n * 2);
+    await expect(activity(21)).resolves.toBe(42);
   });
 });

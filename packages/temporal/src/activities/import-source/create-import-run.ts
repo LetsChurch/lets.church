@@ -1,10 +1,14 @@
 import { ChannelImportRun, db } from '@letschurch/db';
 
+import { withHeartbeat } from '../../util/heartbeat';
+
 /**
  * Create a new import run record.
  * Returns the created run ID.
  */
-export async function createImportRun(importSourceId: string): Promise<string> {
+async function createImportRunUnheartbeated(
+  importSourceId: string,
+): Promise<string> {
   const [run] = await db
     .insert(ChannelImportRun)
     .values({
@@ -23,3 +27,5 @@ export async function createImportRun(importSourceId: string): Promise<string> {
     );
   return run.id;
 }
+
+export const createImportRun = withHeartbeat(createImportRunUnheartbeated);

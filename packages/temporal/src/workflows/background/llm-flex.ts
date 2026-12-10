@@ -6,15 +6,8 @@ import { BACKGROUND_QUEUE } from '../../queues';
 // Flex may return 429 Resource Unavailable without charging. A 75-minute
 // activity ceiling accommodates the one-hour HTTP timeout plus prompt/DB work;
 // Temporal then retries durably for three days. The capped interval avoids
-// multi-hour gaps while still backing off to modest API load. Embeddings share
-// this policy during the direct-API cutover, but remain on the standard tier
-// because OpenAI Flex only supports Responses and Chat Completions.
-export const {
-  annotateTranscript: annotateTranscriptFlex,
-  summarizeUpload: summarizeUploadFlex,
-  embedUpload: embedUploadDirect,
-  embedTranscriptParagraphs: embedTranscriptParagraphsDirect,
-} = proxyActivities<typeof backgroundActivities>({
+// multi-hour gaps while still backing off to modest API load.
+const FLEX_ACTIVITY_OPTIONS = {
   startToCloseTimeout: '75 minutes',
   scheduleToCloseTimeout: '3 days',
   taskQueue: BACKGROUND_QUEUE,
@@ -23,7 +16,12 @@ export const {
     backoffCoefficient: 2,
     maximumInterval: '30 minutes',
   },
-});
+} as const;
+
+export const {
+  annotateTranscript: annotateTranscriptFlex,
+  summarizeUpload: summarizeUploadFlex,
+} = proxyActivities<typeof backgroundActivities>(FLEX_ACTIVITY_OPTIONS);
 
 // Translation runs between annotation and indexing, and a failure is only
 // logged, so it gets six hours rather than three days: indexing and the
@@ -43,4 +41,16 @@ export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
     backoffCoefficient: 2,
     maximumInterval: '30 minutes',
   },
+});
+
+// Embeddings share the retry policy during the direct-API cutover, but remain
+// on the standard tier because OpenAI Flex only supports Responses and Chat
+// Completions. They heartbeat while they run, so a worker that dies mid-call
+// (a deploy replacing its pod) is noticed within minutes.
+export const {
+  embedUpload: embedUploadDirect,
+  embedTranscriptParagraphs: embedTranscriptParagraphsDirect,
+} = proxyActivities<typeof backgroundActivities>({
+  ...FLEX_ACTIVITY_OPTIONS,
+  heartbeatTimeout: '5 minutes',
 });

@@ -1,5 +1,6 @@
 import { db, ImportHistory } from '@letschurch/db';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 
 const moduleLogger = logger.child({
@@ -18,7 +19,7 @@ export type CreateImportHistoryParams = {
 /**
  * Create an ImportHistory record for a successfully imported item.
  */
-export async function createImportHistory(
+async function createImportHistoryUnheartbeated(
   params: CreateImportHistoryParams,
 ): Promise<void> {
   await db.insert(ImportHistory).values({
@@ -36,3 +37,7 @@ export async function createImportHistory(
     title: params.title,
   });
 }
+
+export const createImportHistory = withHeartbeat(
+  createImportHistoryUnheartbeated,
+);

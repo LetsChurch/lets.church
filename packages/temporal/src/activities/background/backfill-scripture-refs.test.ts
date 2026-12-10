@@ -15,7 +15,7 @@ vi.mock('./annotation-lock', () => ({
   invalidateStudyGuide: vi.fn(),
   lockUploadAnnotations: vi.fn(),
 }));
-vi.mock('./index-document', () => ({ default: vi.fn() }));
+vi.mock('./index-document', () => ({ indexDocument: vi.fn() }));
 
 import { getSearchDiskUsedPercent } from './backfill-scripture-refs';
 

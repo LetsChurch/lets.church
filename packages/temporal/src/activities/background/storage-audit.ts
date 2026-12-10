@@ -16,6 +16,7 @@ import { eq, sql } from 'drizzle-orm';
 
 import { LEGACY_STORAGE_LOCATION } from '../../storage/legacy';
 import { emailHtml, sanitizeForHtml } from '../../util/email';
+import { withHeartbeat } from '../../util/heartbeat';
 import { collectReferencedHlsKeys } from '../../util/hls';
 import logger from '../../util/logger';
 import type { StorageAuditBucket } from '../../workflow-ids';
@@ -115,7 +116,7 @@ function bucketClient(bucket: StorageAuditBucket): LcS3Client {
 }
 
 /** Buckets a storage audit scans: each location's ingest + public, and backup. */
-export async function listStorageAuditBuckets(): Promise<
+async function listStorageAuditBucketsUnheartbeated(): Promise<
   Array<StorageAuditBucket>
 > {
   const buckets: Array<StorageAuditBucket> = [];
@@ -760,7 +761,7 @@ const EMPTY_BUCKET_ROLLUP = {
 // ({ summary, findings }) is documented in docs/storage-audit-report-format.md
 // for downstream (human or LLM) analysis — keep that doc in sync with the
 // StorageAuditSummary / AuditFinding types above.
-export async function assembleStorageAuditReport(
+async function assembleStorageAuditReportUnheartbeated(
   auditId: string,
   shardSummaries: Array<ShardSummary>,
 ): Promise<{ reportKey: string; summary: StorageAuditSummary }> {
@@ -834,7 +835,7 @@ export async function assembleStorageAuditReport(
   return { reportKey: summary.reportKey, summary };
 }
 
-export async function finalizeStorageAuditRecord(
+async function finalizeStorageAuditRecordUnheartbeated(
   auditId: string,
   status: StorageAuditStatusValue,
   summary?: StorageAuditSummary | null,
@@ -862,7 +863,7 @@ export async function finalizeStorageAuditRecord(
  * purges storage and is safe to retry (deleting an already-empty prefix is a
  * no-op).
  */
-export async function deleteStorageAuditReportObjects(
+async function deleteStorageAuditReportObjectsUnheartbeated(
   auditId: string,
 ): Promise<void> {
   await backupS3.deletePrefix(`${AUDIT_REPORT_PREFIX}/${auditId}/`);
@@ -871,7 +872,7 @@ export async function deleteStorageAuditReportObjects(
 /**
  * The verified email address of the admin who triggered the audit, if any.
  */
-export async function getStorageAuditRecipient(
+async function getStorageAuditRecipientUnheartbeated(
   triggeredById: string,
 ): Promise<string | null> {
   const row = await db.query.AppUserEmail.findFirst({
@@ -892,7 +893,7 @@ function formatBytes(bytes: string | bigint): string {
   return `${n.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }
 
-export async function sendStorageAuditEmail(
+async function sendStorageAuditEmailUnheartbeated(
   to: string,
   summary: StorageAuditSummary,
   reportKey: string,
@@ -979,3 +980,27 @@ ${downloadUrl}
     html: emailHtml('Storage Audit Report', htmlBody).html,
   });
 }
+
+export const listStorageAuditBuckets = withHeartbeat(
+  listStorageAuditBucketsUnheartbeated,
+);
+
+export const assembleStorageAuditReport = withHeartbeat(
+  assembleStorageAuditReportUnheartbeated,
+);
+
+export const deleteStorageAuditReportObjects = withHeartbeat(
+  deleteStorageAuditReportObjectsUnheartbeated,
+);
+
+export const finalizeStorageAuditRecord = withHeartbeat(
+  finalizeStorageAuditRecordUnheartbeated,
+);
+
+export const getStorageAuditRecipient = withHeartbeat(
+  getStorageAuditRecipientUnheartbeated,
+);
+
+export const sendStorageAuditEmail = withHeartbeat(
+  sendStorageAuditEmailUnheartbeated,
+);

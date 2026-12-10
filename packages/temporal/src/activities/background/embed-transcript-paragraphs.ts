@@ -2,6 +2,7 @@ import { db, TranscriptParagraph } from '@letschurch/db';
 import { and, asc, eq, isNull } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import {
   createEmbeddingsTracked,
   EMBED_DIMS,
@@ -34,7 +35,7 @@ const moduleLogger = logger.child({
  * transaction so a flake mid-job leaves the durable rows intact for the
  * next retry to skip past.
  */
-export default async function embedTranscriptParagraphs(
+async function embedTranscriptParagraphs(
   uploadRecordId: string,
   options: { force?: boolean } = {},
 ) {
@@ -111,3 +112,6 @@ export default async function embedTranscriptParagraphs(
   activityLogger.info(`Embedded ${embedded} paragraphs`);
   return { paragraphs: embedded };
 }
+
+// Heartbeats while it runs: the workflow's proxy sets a heartbeatTimeout.
+export default withHeartbeat(embedTranscriptParagraphs);

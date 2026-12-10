@@ -150,6 +150,7 @@ const {
 // Listing a record's public prefix can take a while for long HLS ladders.
 const { measurePublicUsage } = proxyActivities<typeof backgroundActivities>({
   startToCloseTimeout: '30 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 5 },
 });

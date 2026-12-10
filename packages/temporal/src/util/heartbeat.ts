@@ -27,3 +27,15 @@ export async function whileHeartbeating<T>(fn: () => Promise<T>): Promise<T> {
     clearInterval(timer);
   }
 }
+
+/**
+ * `fn` as an activity that heartbeats for as long as it runs (see
+ * `whileHeartbeating`). For activities that report no progress of their own:
+ * give the workflow's proxy a `heartbeatTimeout` so a worker that dies
+ * mid-call is noticed within minutes instead of the start-to-close timeout.
+ */
+export function withHeartbeat<A extends unknown[], R>(
+  fn: (...args: A) => Promise<R>,
+): (...args: A) => Promise<R> {
+  return (...args) => whileHeartbeating(() => fn(...args));
+}

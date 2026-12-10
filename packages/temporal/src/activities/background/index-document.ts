@@ -29,6 +29,7 @@ import {
   bibleBookFromMetadata,
   bibleRefsFromMetadata,
 } from '../../util/bible-refs';
+import { withHeartbeat } from '../../util/heartbeat';
 import { EMBED_DIMS } from '../../util/llm';
 import logger from '../../util/logger';
 import { SPEAKER_EMBED_DIMS } from '../../util/speaker-embedding';
@@ -493,7 +494,12 @@ export type IndexDocumentOptions = {
   refresh?: boolean;
 };
 
-export default async function indexDocument(
+/**
+ * Index one document, without heartbeating. For activities that index many
+ * documents and report their own progress: the heartbeating default export
+ * would keep a batch stuck on one document alive and overwrite its progress.
+ */
+export async function indexDocument(
   kind: DocumentKind,
   uploadRecordId: string,
   { refresh = true }: IndexDocumentOptions = {},
@@ -560,3 +566,6 @@ export default async function indexDocument(
 
   activityLogger.info('Done!');
 }
+
+// Heartbeats while it runs: the workflow's proxy sets a heartbeatTimeout.
+export default withHeartbeat(indexDocument);

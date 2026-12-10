@@ -52,6 +52,8 @@ const { recordDonationYearEndStatement } = proxyActivities<typeof activities>({
 // provider throttling (421/451) can clear between attempts.
 const { sendDonationYearEndStatement } = proxyActivities<typeof activities>({
   startToCloseTimeout: '15 minutes',
+  // No heartbeatTimeout: a worker cut off from Temporal for a few minutes
+  // could still deliver, and a retry would send the statement twice.
   taskQueue: BACKGROUND_QUEUE,
   retry: {
     maximumAttempts: 5,

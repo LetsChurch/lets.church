@@ -12,6 +12,7 @@ const { indexDocument: indexDocumentActivity } = proxyActivities<
   // is merging. The old one-minute timeout caused Temporal retries to overlap
   // with requests that OpenSearch was still processing, amplifying overload.
   startToCloseTimeout: '15 minutes',
+  heartbeatTimeout: '5 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: { maximumAttempts: 5 },
 });

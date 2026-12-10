@@ -1,10 +1,12 @@
 import { AppUser, Channel, ChannelImportSource, db } from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
+
 /**
  * Fetch import source from database.
  */
-export async function getImportSource(importSourceId: string) {
+async function getImportSourceUnheartbeated(importSourceId: string) {
   const source = await db
     .select()
     .from(ChannelImportSource)
@@ -42,3 +44,5 @@ export async function getImportSource(importSourceId: string) {
     createdBy,
   };
 }
+
+export const getImportSource = withHeartbeat(getImportSourceUnheartbeated);

@@ -1,6 +1,7 @@
 import { ChannelImportSource, db, ImportHistory } from '@letschurch/db';
 import { and, eq, or } from 'drizzle-orm';
 
+import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 import type { ScrapedMediaItem } from './scrape-import-source';
 
@@ -11,7 +12,7 @@ const moduleLogger = logger.child({ module: 'check-duplicate' });
  * Checks import history for this import source.
  * Returns true if duplicate found (should skip), false otherwise.
  */
-export async function checkDuplicate(
+async function checkDuplicateUnheartbeated(
   importSourceId: string,
   item: ScrapedMediaItem,
 ): Promise<boolean> {
@@ -78,3 +79,5 @@ export async function checkDuplicate(
 
   return false;
 }
+
+export const checkDuplicate = withHeartbeat(checkDuplicateUnheartbeated);
