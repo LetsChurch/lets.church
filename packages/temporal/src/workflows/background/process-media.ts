@@ -46,6 +46,13 @@ import { moveUploadRecordWorkflow } from './storage-move';
 import { summarizeUploadWorkflow } from './summarize-upload';
 import { isUploadDeletedFailure, uploadIsDeleted } from './upload-deleted';
 
+// Probe, transcode and transcribe run for hours, and a deploy that replaces
+// their worker cancels a job still running at the end of its drain
+// (TEMPORAL_SHUTDOWN_GRACE_TIME), which uses up an attempt. Four attempts let
+// a long job outlast a few deploys before this workflow fails (and is retried
+// as a whole, per its caller's retry policy).
+export const WORKER_ACTIVITY_ATTEMPTS = 4;
+
 const { probe } = proxyActivities<typeof probeActivities>({
   // Probe downloads the whole source first. A 4K service recording is 7-9 GB
   // and ingest downloads can run at 2-3 MB/s under load, so 20 minutes failed
@@ -54,7 +61,7 @@ const { probe } = proxyActivities<typeof probeActivities>({
   startToCloseTimeout: '3 hours',
   heartbeatTimeout: '10 minutes',
   taskQueue: PROBE_QUEUE,
-  retry: { maximumAttempts: 2 },
+  retry: { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
 });
 
 // These write files. On cancel, wait for them to actually stop before this
@@ -64,7 +71,7 @@ const TRANSCODE_ACTIVITY_OPTIONS = {
   cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
   heartbeatTimeout: '10 minutes',
   taskQueue: TRANSCODE_QUEUE,
-  retry: { maximumAttempts: 2 },
+  retry: { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
 } as const;
 
 /**
@@ -128,7 +135,7 @@ function transcribeFor(probeRes: Probe) {
     startToCloseTimeout: `${mediaTimeoutMinutes(probeRes)} minutes`,
     heartbeatTimeout: '10 minutes',
     taskQueue: TRANSCRIBE_QUEUE,
-    retry: { maximumAttempts: 2 },
+    retry: { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
   }).transcribe;
 }
 

@@ -5,7 +5,7 @@ import type * as activities from '../../activities/background';
 import type * as transcodeActivities from '../../activities/transcode';
 import { BACKGROUND_QUEUE, TRANSCODE_QUEUE } from '../../queues';
 import type { Probe } from '../../util/zod';
-import { mediaTimeoutMinutes } from './process-media';
+import { mediaTimeoutMinutes, WORKER_ACTIVITY_ATTEMPTS } from './process-media';
 
 // createThumbnails decodes the whole video, so its time limit scales with
 // length like processMedia's (a flat 180 minutes timed out 5.7-hour videos).
@@ -14,7 +14,8 @@ function createThumbnailsFor(probe: Probe) {
     startToCloseTimeout: `${mediaTimeoutMinutes(probe)} minutes`,
     heartbeatTimeout: '10 minutes',
     taskQueue: TRANSCODE_QUEUE,
-    retry: { maximumAttempts: 2 },
+    // Like processMedia's: a deploy can cancel a long run and use an attempt.
+    retry: { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
   }).createThumbnails;
 }
 
