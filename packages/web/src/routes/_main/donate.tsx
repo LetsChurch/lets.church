@@ -333,6 +333,24 @@ function DonatePage() {
             in exchange for your gift.
           </Text>
           <Text size="sm" c="dimmed" className="mt-3 leading-relaxed">
+            <strong className="font-semibold">
+              Taking the standard deduction?
+            </strong>{' '}
+            Starting with the 2026 tax year, you may be able to deduct cash
+            gifts to Let&apos;s Church even if you don&apos;t itemize, up to
+            $1,000 a year across all qualifying gifts ($2,000 if married filing
+            jointly).{' '}
+            <a
+              href="https://www.irs.gov/pub/irs-pdf/p6196.pdf"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-brand font-medium hover:underline"
+            >
+              See IRS guidance
+            </a>
+            .
+          </Text>
+          <Text size="sm" c="dimmed" className="mt-3 leading-relaxed">
             EIN {DONATION_EIN}
           </Text>
         </div>
