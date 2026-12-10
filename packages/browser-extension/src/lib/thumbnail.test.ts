@@ -6,14 +6,14 @@ import { uploadThumbnail } from './transfer';
 vi.mock('./lc-api', () => ({
   lcApi: {
     createThumbnailUpload: vi.fn(),
-    finalizeUpload: vi.fn(),
+    finalizeThumbnailUpload: vi.fn(),
     abortThumbnailUpload: vi.fn(),
   },
 }));
 
 const target = {
   s3UploadId: 'mp-1',
-  s3UploadKey: 'upload-1/abc',
+  s3UploadKey: 'upload-1/thumbnail/abc',
   partSize: 10_000_000,
   urls: ['https://ingest.example/part-1'],
 };
@@ -44,7 +44,9 @@ const args = {
 describe('uploadThumbnail', () => {
   beforeEach(() => {
     vi.mocked(lcApi.createThumbnailUpload).mockResolvedValue(target);
-    vi.mocked(lcApi.finalizeUpload).mockResolvedValue({ uploadId: 'upload-1' });
+    vi.mocked(lcApi.finalizeThumbnailUpload).mockResolvedValue({
+      uploadId: 'upload-1',
+    });
     vi.mocked(lcApi.abortThumbnailUpload).mockResolvedValue({
       uploadId: 'upload-1',
     });
@@ -76,12 +78,13 @@ describe('uploadThumbnail', () => {
       uploadId: 'upload-1',
       uploadMimeType: 'image/jpeg',
       bytes: 3,
+      idempotencyKey: expect.stringMatching(/^[0-9a-f-]{36}$/),
     });
-    expect(lcApi.finalizeUpload).toHaveBeenCalledWith({
+    expect(lcApi.finalizeThumbnailUpload).toHaveBeenCalledWith({
       channelId: 'channel-1',
       uploadId: 'upload-1',
       s3UploadId: 'mp-1',
-      s3UploadKey: 'upload-1/abc',
+      s3UploadKey: 'upload-1/thumbnail/abc',
       s3PartETags: ['etag-1'],
     });
   });
@@ -106,12 +109,12 @@ describe('uploadThumbnail', () => {
     });
 
     expect(await uploadThumbnail(args)).toMatch(/didn't mirror/);
-    expect(lcApi.finalizeUpload).not.toHaveBeenCalled();
+    expect(lcApi.finalizeThumbnailUpload).not.toHaveBeenCalled();
     expect(lcApi.abortThumbnailUpload).toHaveBeenCalledWith({
       channelId: 'channel-1',
       uploadId: 'upload-1',
       s3UploadId: 'mp-1',
-      s3UploadKey: 'upload-1/abc',
+      s3UploadKey: 'upload-1/thumbnail/abc',
     });
   });
 });

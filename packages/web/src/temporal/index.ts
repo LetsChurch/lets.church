@@ -92,6 +92,7 @@ import {
   rebalancePauseSignal,
   rebalanceResumeSignal,
   updateUploadRecordSignal,
+  uploadDoneReceivedQuery,
   uploadDoneSignal,
 } from '@letschurch/temporal/refs';
 import {
@@ -411,28 +412,141 @@ export async function completeMultipartMediaUpload(
 }
 
 /**
+ * Whether a multipart upload workflow started completing its upload, or null
+ * when it can't say: no worker answered in time (a query needs one, and it may
+ * be down, deploying or busy), or the worker predates the query. Callers keep
+ * their old behavior on null, so a missing worker never blocks them.
+ */
+const UPLOAD_DONE_QUERY_TIMEOUT_MS = 3_000;
+
+async function uploadDoneReceived(handle: {
+  query: (def: typeof uploadDoneReceivedQuery) => Promise<boolean>;
+}): Promise<boolean | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      handle.query(uploadDoneReceivedQuery),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), UPLOAD_DONE_QUERY_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * A workflow that failed, was terminated or timed out after starting to
+ * complete stored nothing, though a replay still answers the query with true.
+ * Only a running or successfully completed one can be completing.
+ */
+function mayBeCompleting(status: string) {
+  return status === 'RUNNING' || status === 'COMPLETED';
+}
+
+/**
+ * Whether the multipart upload workflow for this handle, which must belong to
+ * `expectedUploadId`, has started completing (and hasn't failed). False when
+ * it hasn't or can't say, or the workflow is missing or someone else's.
+ */
+export async function multipartUploadDoneReceived(
+  s3UploadId: string,
+  s3UploadKey: string,
+  expectedUploadId: string,
+): Promise<boolean> {
+  const handle = (await client).workflow.getHandle(
+    makeMultipartMediaUploadWorkflowId(s3UploadId, s3UploadKey),
+  );
+  try {
+    const description = await handle.describe();
+    if (
+      description.typedSearchAttributes.get(UPLOAD_ID_KEY) !==
+        expectedUploadId ||
+      !mayBeCompleting(description.status.name)
+    ) {
+      return false;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.name === 'WorkflowNotFoundError') {
+      return false;
+    }
+    throw err;
+  }
+  return (await uploadDoneReceived(handle)) === true;
+}
+
+/**
  * Stop the workflow waiting on a multipart upload that the client gave up on,
  * so it doesn't sit for its day-long timeout and then abort an upload the
- * caller already aborted. Already-finished/unknown workflows are fine.
+ * caller already aborted.
+ *
+ * The handle must name a workflow for this `(s3UploadId, s3UploadKey)` whose
+ * `UploadId` search attribute is `expectedUploadId`:
+ *
+ * - `'cancelled'`: it was running and is now terminated.
+ * - `'closed'`: it already ended (timed out and aborted the S3 upload, or a
+ *   previous abort terminated it). Nothing is left to stop; callers may still
+ *   clean up the pending record, so a retried or late abort succeeds.
+ * - `'completing'`: it already started completing the upload, so it was left
+ *   alone; callers must not treat it as cancelled. (A completion that lands
+ *   between this check and the terminate can still be cut short; the window
+ *   is the length of one round trip to Temporal.)
+ * - `'missing'`: no workflow has this id. Either the handle is wrong, or the
+ *   workflow ended long enough ago to pass Temporal's retention. Only the
+ *   caller can tell those apart (by the record's age); until it has, this
+ *   is not success.
+ * - `'not_found'`: the workflow belongs to another upload. Callers that
+ *   delete the upload record must not treat this as success.
  */
 export async function cancelMultipartMediaUpload(
   s3UploadId: string,
   s3UploadKey: string,
-) {
+  expectedUploadId: string,
+): Promise<'cancelled' | 'closed' | 'completing' | 'missing' | 'not_found'> {
+  const handle = (await client).workflow.getHandle(
+    makeMultipartMediaUploadWorkflowId(s3UploadId, s3UploadKey),
+  );
+
   try {
-    await (
-      await client
-    ).workflow
-      .getHandle(makeMultipartMediaUploadWorkflowId(s3UploadId, s3UploadKey))
-      .terminate('Multipart upload cancelled by client');
+    const description = await handle.describe();
+    const workflowUploadId =
+      description.typedSearchAttributes.get(UPLOAD_ID_KEY);
+    if (workflowUploadId !== expectedUploadId) {
+      return 'not_found';
+    }
+    // Once `uploadDone` landed the workflow is completing the upload (or has):
+    // stopping it now would leave the stored object with no record of it.
+    if (
+      mayBeCompleting(description.status.name) &&
+      (await uploadDoneReceived(handle)) === true
+    ) {
+      return 'completing';
+    }
+    if (description.status.name !== 'RUNNING') {
+      return 'closed';
+    }
   } catch (err) {
     // Match by name: a value import of Temporal's error classes breaks the
-    // SSR bundle (see CLAUDE.md).
+    // SSR bundle (see CLAUDE.md / AGENTS.md).
     if (err instanceof Error && err.name === 'WorkflowNotFoundError') {
-      return;
+      return 'missing';
     }
     throw err;
   }
+
+  // Ends between describe and here (it timed out, or a concurrent abort got
+  // there first): the same as finding it closed.
+  try {
+    await handle.terminate('Multipart upload cancelled by client');
+  } catch (err) {
+    if (err instanceof Error && err.name === 'WorkflowNotFoundError') {
+      return 'closed';
+    }
+    throw err;
+  }
+  return 'cancelled';
 }
 
 export async function createUploadRecord(

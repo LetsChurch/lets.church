@@ -18,6 +18,7 @@
     "**/*.module.css.d.ts",
     "**/generated/**",
     "**/drizzle/**",
+    "packages/web/openapi/**",
     "**/prisma/**",
     "**/seed/**",
     "**/public/**"

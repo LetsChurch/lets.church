@@ -254,6 +254,7 @@ export async function uploadThumbnail({
       uploadId,
       uploadMimeType: type,
       bytes: image.size,
+      idempotencyKey: crypto.randomUUID(),
     });
     const etags = await uploadParts({
       stream: image.stream(),
@@ -261,7 +262,7 @@ export async function uploadThumbnail({
       signal,
       onPartDone: () => undefined,
     });
-    await lcApi.finalizeUpload({
+    await lcApi.finalizeThumbnailUpload({
       channelId,
       uploadId,
       s3UploadId: target.s3UploadId,
@@ -341,6 +342,10 @@ export async function runTransfer(
       uploadMimeType: guessMimeType(contentType, fileName),
       bytes,
       ...(job.visibility ? { visibility: job.visibility } : {}),
+      // Fresh per attempt: the API client's retries of this one call reuse
+      // it, so a lost response can't create a second upload. A new attempt
+      // (after the job failed and its upload was aborted) gets a new one.
+      idempotencyKey: crypto.randomUUID(),
     });
     const upload = {
       uploadId: target.uploadId,

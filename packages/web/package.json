@@ -12,12 +12,14 @@
     "check": "pnpm run /^check:/",
     "check:fmt": "oxfmt --check",
     "check:lint": "oxlint",
+    "check:openapi": "DB_LOG=0 tsx src/api/openapi-snapshot.ts",
     "check:ts": "tsc",
     "fix": "oxfmt && oxlint --fix",
     "fix!": "oxfmt && oxlint --fix-dangerously",
     "tcm": "tcm src",
     "storybook": "storybook dev -p 6006 --no-open",
     "build:storybook": "storybook build",
+    "generate:openapi": "DB_LOG=0 tsx src/api/openapi-snapshot.ts --write",
     "generate:icons": "rsvg-convert -w 512 -h 512 public/app-icon.svg -o public/android-chrome-512x512.png && rsvg-convert -w 192 -h 192 public/app-icon.svg -o public/android-chrome-192x192.png && rsvg-convert -w 180 -h 180 public/app-icon.svg -o public/apple-touch-icon.png && oxipng -o max --zopfli --strip safe public/*.png",
     "seed": "DB_LOG=0 tsx src/seed/dev.ts",
     "seed:tags": "DB_LOG=0 tsx src/seed/tags.ts",
@@ -124,6 +126,7 @@
     "superjson": "catalog:",
     "tailwind-merge": "^3.4.0",
     "tailwindcss": "catalog:",
+    "trpc-to-openapi": "catalog:",
     "tsx": "catalog:",
     "type-fest": "catalog:",
     "unified": "^11.0.5",
@@ -131,7 +134,8 @@
     "uuid": "catalog:",
     "wait-on": "catalog:",
     "xss": "catalog:",
-    "zod": "catalog:"
+    "zod": "catalog:",
+    "zod-openapi": "catalog:"
   },
   "devDependencies": {
     "@chromatic-com/storybook": "catalog:",

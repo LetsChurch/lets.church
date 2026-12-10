@@ -5,6 +5,7 @@
 // access), which `clients.ts` is not. Keep it in sync when adding a client.
 export const OIDC_CLIENT_NAMES: Record<string, string> = {
   'lets.bible': 'lets.bible',
+  'lets.church-mirror': "Let's Church Mirror",
 };
 
 // The friendly name for a registered client, or null for an unknown clientId —

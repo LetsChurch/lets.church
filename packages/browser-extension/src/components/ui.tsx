@@ -4,6 +4,7 @@
  * stay within our shadow root (and its styles) instead of `document.body`.
  */
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox';
+import { Collapsible } from '@base-ui/react/collapsible';
 import { Dialog } from '@base-ui/react/dialog';
 import { Select } from '@base-ui/react/select';
 import {
@@ -329,5 +330,25 @@ export function VideoThumbnail({
       className={className}
       onError={() => setAttempt((n) => n + 1)}
     />
+  );
+}
+
+/** A labelled show/hide section (Base UI Collapsible). */
+export function Disclosure({
+  label,
+  children,
+}: {
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <Collapsible.Root>
+      <Collapsible.Trigger className="text-muted focus-visible:outline-focus cursor-pointer text-xs underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2">
+        {label}
+      </Collapsible.Trigger>
+      <Collapsible.Panel className="text-muted mt-1 text-xs">
+        {children}
+      </Collapsible.Panel>
+    </Collapsible.Root>
   );
 }

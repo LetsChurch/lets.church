@@ -1,6 +1,8 @@
 import { initTRPC, TRPCError } from '@trpc/server';
 import superjson from 'superjson';
+import type { OpenApiMeta } from 'trpc-to-openapi';
 
+import type { ApiScope } from '@/api/scopes';
 import logger from '@/util/logger';
 import { getMaintenanceConfig } from '@/util/maintenance';
 import { hasAcceptedParticipationAgreements } from '@/util/participation';
@@ -13,16 +15,28 @@ const moduleLogger = logger.child({
   module: 'trpc/trpc',
 });
 
-const t = initTRPC.context<Context>().create({
-  transformer: superjson,
-  // Responses on the streaming link (httpBatchStreamLink, see trpc/react.tsx)
-  // send a whitespace ping while a result is pending. Prod sits behind a
-  // Cloudflare tunnel that replaces a response silent for 100s with its HTML
-  // 524 page, which slow calls like the admin LLM eval used to hit.
-  jsonl: { pingMs: 20_000 },
-});
+/**
+ * Procedure meta. `openapi` (trpc-to-openapi) exposes a procedure on the
+ * public API at a REST path; `scope` is the API scope a credential needs to
+ * call it (api/procedure.ts). Only procedures in the API router
+ * (api/router.ts) set these.
+ */
+export type ProcedureMeta = OpenApiMeta<{ scope?: ApiScope }>;
+
+const t = initTRPC
+  .context<Context>()
+  .meta<ProcedureMeta>()
+  .create({
+    transformer: superjson,
+    // Responses on the streaming link (httpBatchStreamLink, see trpc/react.tsx)
+    // send a whitespace ping while a result is pending. Prod sits behind a
+    // Cloudflare tunnel that replaces a response silent for 100s with its HTML
+    // 524 page, which slow calls like the admin LLM eval used to hit.
+    jsonl: { pingMs: 20_000 },
+  });
 
 export const router = t.router;
+export const middleware = t.middleware;
 
 /**
  * Logging middleware for all tRPC procedures
@@ -32,6 +46,11 @@ const loggingMiddleware = t.middleware(
   async ({ path, type, next, ctx, input }) => {
     const start = Date.now();
     const appUserId = ctx.session?.appUserId;
+    // Public API requests promise their bodies are never logged (see
+    // `omitProcedureInputFromLogs` in context.ts).
+    const loggedInput = ctx.omitProcedureInputFromLogs
+      ? '[omitted]'
+      : redactLogInput(input);
 
     // Log procedure start
     moduleLogger.info(
@@ -40,7 +59,7 @@ const loggingMiddleware = t.middleware(
         context: {
           procedure: path,
           type,
-          input: redactLogInput(input),
+          input: loggedInput,
         },
       },
       `tRPC ${type}: ${path}`,
@@ -64,7 +83,7 @@ const loggingMiddleware = t.middleware(
           retryAfter: isRateLimit
             ? ctx.resHeaders.get('Retry-After')
             : undefined,
-          input: redactLogInput(input),
+          input: loggedInput,
         },
       };
 

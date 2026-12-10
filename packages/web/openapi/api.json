@@ -1,0 +1,3472 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Let's Church API",
+    "description": "The Let's Church public API.\n\nAuthenticate every request with `Authorization: Bearer <token>`, where the token is either an API key (`lc_…`, created under Account → Security → API keys) or an OAuth access token issued to a first-party app. A credential acts for its owner and can never do more than its owner could in the dashboard; its scopes, and for API keys the channels it is limited to, narrow that further.\n\nEach operation lists the scope it needs in its security requirement:\n\n- `account:read`: View your username and the channels you can upload to\n- `uploads:read`: View uploads, processing status and speaker labels\n- `uploads:write`: Create, upload, edit and cancel uploads, set thumbnails and attribute speakers\n- `series:read`: View a channel’s series\n- `series:write`: Create series\n- `speakers:read`: View a channel’s speakers\n- `speakers:write`: Create speakers\n\nErrors are JSON: `{ \"code\": \"NOT_FOUND\", \"message\": \"…\" }`, with an `issues` array when the request failed validation. A 429 carries `Retry-After`.\n\nMutations that create something accept an optional `idempotencyKey` (a UUID). Resend the same key when retrying the same operation and you get the original result instead of a duplicate.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://lets.church/api/v1"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Account"
+    },
+    {
+      "name": "Uploads"
+    },
+    {
+      "name": "Series"
+    },
+    {
+      "name": "Speakers"
+    }
+  ],
+  "paths": {
+    "/me": {
+      "get": {
+        "operationId": "me",
+        "summary": "The key owner and the channels they can upload to",
+        "tags": [
+          "Account"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "account:read"
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Me"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/series": {
+      "get": {
+        "operationId": "listSeries",
+        "summary": "List a channel’s series",
+        "tags": [
+          "Series"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "series:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "query",
+            "name": "q",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "series": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Series"
+                      }
+                    }
+                  },
+                  "required": [
+                    "series"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createSeries",
+        "summary": "Create a series",
+        "tags": [
+          "Series"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "series:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "visibility": {
+                    "$ref": "#/components/schemas/SeriesVisibility"
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "A UUID you generate once per operation and resend unchanged on every retry of it. A retry with the same key returns the original result instead of creating a duplicate. Keys expire after 24 hours."
+                  }
+                },
+                "required": [
+                  "title"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "series": {
+                      "$ref": "#/components/schemas/Series"
+                    }
+                  },
+                  "required": [
+                    "series"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/speakers": {
+      "get": {
+        "operationId": "listSpeakers",
+        "summary": "List a channel’s speakers",
+        "tags": [
+          "Speakers"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "speakers:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "speakers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Speaker"
+                      }
+                    }
+                  },
+                  "required": [
+                    "speakers"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createSpeaker",
+        "summary": "Create a speaker",
+        "tags": [
+          "Speakers"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "speakers:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "A UUID you generate once per operation and resend unchanged on every retry of it. A retry with the same key returns the original result instead of creating a duplicate. Keys expire after 24 hours."
+                  }
+                },
+                "required": [
+                  "name"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "speaker": {
+                      "$ref": "#/components/schemas/Speaker"
+                    }
+                  },
+                  "required": [
+                    "speaker"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/find-duplicates": {
+      "post": {
+        "operationId": "findDuplicates",
+        "summary": "Find uploads that may already be these files",
+        "description": "Checks up to 100 candidates (for example, videos about to be imported from another platform) against the channel’s uploads by title, publish date, length and file name. Candidates with no match are left out. Changes nothing; it is a POST only because the candidate list is too long for a URL.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "candidates": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "key": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 64,
+                          "description": "Your identifier for this candidate (for example, the source platform’s video id). Matches come back under it."
+                        },
+                        "title": {
+                          "type": "string",
+                          "maxLength": 255
+                        },
+                        "publishedAt": {
+                          "description": "ISO 8601 date-time with an offset or Z.",
+                          "type": "string",
+                          "format": "date-time",
+                          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                        },
+                        "lengthSeconds": {
+                          "type": "number",
+                          "minimum": 0,
+                          "maximum": 1000000
+                        },
+                        "fileName": {
+                          "type": "string",
+                          "maxLength": 255
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "title",
+                        "publishedAt"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "candidates"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DuplicateMatches"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads": {
+      "post": {
+        "operationId": "createUpload",
+        "summary": "Create an upload and start its multipart file upload",
+        "description": "Creates the upload with its metadata and returns presigned URLs for each part of the file. PUT the parts, then call complete. An upload that is never completed is deleted after two days.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  "fileName": {
+                    "type": "string",
+                    "maxLength": 255
+                  },
+                  "mimeType": {
+                    "type": "string",
+                    "maxLength": 100,
+                    "pattern": "^(video|audio)\\/[\\w.+-]+$"
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 100000000000
+                  },
+                  "publishedAt": {
+                    "description": "ISO 8601 date-time with an offset or Z.",
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "visibility": {
+                    "$ref": "#/components/schemas/UploadVisibility"
+                  },
+                  "license": {
+                    "$ref": "#/components/schemas/UploadLicense"
+                  },
+                  "commentsEnabled": {
+                    "type": "boolean"
+                  },
+                  "downloadsEnabled": {
+                    "type": "boolean"
+                  },
+                  "scheduledPublishAt": {
+                    "description": "Publish at this time instead of now. Until then the upload is private; at this time it takes `visibility` (Public or Unlisted; Public if omitted).",
+                    "anyOf": [
+                      {
+                        "description": "ISO 8601 date-time with an offset or Z.",
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seriesId": {
+                    "anyOf": [
+                      {
+                        "description": "A UUID, or its short form as shown in lets.church URLs.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "A UUID you generate once per operation and resend unchanged on every retry of it. A retry with the same key returns the original result instead of creating a duplicate. Keys expire after 24 hours."
+                  }
+                },
+                "required": [
+                  "title",
+                  "mimeType",
+                  "sizeBytes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedUpload"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Scheduling the publish failed; the message says whether anything was saved. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.SERVICE_UNAVAILABLE"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}": {
+      "get": {
+        "operationId": "getUpload",
+        "summary": "Get an upload and its processing status",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "upload": {
+                      "$ref": "#/components/schemas/Upload"
+                    }
+                  },
+                  "required": [
+                    "upload"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateUpload",
+        "summary": "Change an upload’s metadata or series",
+        "description": "Only the fields you send change. The metadata and the series move are applied together: if either is rejected, nothing changes.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  },
+                  "description": {
+                    "type": "string",
+                    "maxLength": 10000
+                  },
+                  "publishedAt": {
+                    "description": "ISO 8601 date-time with an offset or Z.",
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  "visibility": {
+                    "$ref": "#/components/schemas/UploadVisibility"
+                  },
+                  "license": {
+                    "$ref": "#/components/schemas/UploadLicense"
+                  },
+                  "commentsEnabled": {
+                    "type": "boolean"
+                  },
+                  "downloadsEnabled": {
+                    "type": "boolean"
+                  },
+                  "scheduledPublishAt": {
+                    "anyOf": [
+                      {
+                        "description": "ISO 8601 date-time with an offset or Z.",
+                        "type": "string",
+                        "format": "date-time",
+                        "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seriesId": {
+                    "description": "Move the upload into this series; null removes it.",
+                    "anyOf": [
+                      {
+                        "description": "A UUID, or its short form as shown in lets.church URLs.",
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "upload": {
+                      "$ref": "#/components/schemas/Upload"
+                    }
+                  },
+                  "required": [
+                    "upload"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Scheduling the publish failed; the message says whether anything was saved. Try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.SERVICE_UNAVAILABLE"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/thumbnail": {
+      "post": {
+        "operationId": "createThumbnail",
+        "summary": "Start uploading a custom thumbnail",
+        "description": "Only before the upload is completed. PUT the parts, then call thumbnail/complete.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "mimeType": {
+                    "type": "string",
+                    "enum": [
+                      "image/jpeg",
+                      "image/png",
+                      "image/webp"
+                    ]
+                  },
+                  "sizeBytes": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 20000000
+                  },
+                  "idempotencyKey": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                    "description": "A UUID you generate once per operation and resend unchanged on every retry of it. A retry with the same key returns the original result instead of creating a duplicate. Keys expire after 24 hours."
+                  }
+                },
+                "required": [
+                  "mimeType",
+                  "sizeBytes"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedThumbnail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/thumbnail/complete": {
+      "post": {
+        "operationId": "completeThumbnail",
+        "summary": "Finish the thumbnail upload",
+        "description": "Safe to retry: completing a handle that already completed returns the same result without completing it again.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "multipart": {
+                    "$ref": "#/components/schemas/MultipartHandle"
+                  },
+                  "partETags": {
+                    "minItems": 1,
+                    "maxItems": 10000,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "description": "The ETag of each part, in part order, as returned by its PUT. Quotes are optional."
+                  }
+                },
+                "required": [
+                  "multipart",
+                  "partETags"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/thumbnail/abort": {
+      "post": {
+        "operationId": "abortThumbnail",
+        "summary": "Cancel the thumbnail upload",
+        "description": "The upload itself is kept and gets generated thumbnails instead. Returns 409 if the thumbnail upload was already completed.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "multipart": {
+                    "$ref": "#/components/schemas/MultipartHandle"
+                  }
+                },
+                "required": [
+                  "multipart"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/complete": {
+      "post": {
+        "operationId": "completeUpload",
+        "summary": "Finish the file upload and start processing",
+        "description": "Safe to retry: completing a handle that already completed returns the same result without completing it again.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "multipart": {
+                    "$ref": "#/components/schemas/MultipartHandle"
+                  },
+                  "partETags": {
+                    "minItems": 1,
+                    "maxItems": 10000,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 256
+                    },
+                    "description": "The ETag of each part, in part order, as returned by its PUT. Quotes are optional."
+                  }
+                },
+                "required": [
+                  "multipart",
+                  "partETags"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/abort": {
+      "post": {
+        "operationId": "abortUpload",
+        "summary": "Cancel the file upload and delete the upload",
+        "description": "Safe to retry: while the delete is still running, a retry succeeds again. Once the upload is gone, a retry returns 404. Returns 409 if the file upload was already completed.",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "multipart": {
+                    "$ref": "#/components/schemas/MultipartHandle"
+                  }
+                },
+                "required": [
+                  "multipart"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadRef"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/speaker-labels": {
+      "get": {
+        "operationId": "getSpeakerLabels",
+        "summary": "List the transcript’s speaker labels",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:read"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerLabels"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "operationId": "setSpeakerLabels",
+        "summary": "Attribute speaker labels to channel speakers",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "labels": {
+                    "minItems": 1,
+                    "maxItems": 100,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "label": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 120
+                        },
+                        "speakerId": {
+                          "anyOf": [
+                            {
+                              "description": "A UUID, or its short form as shown in lets.church URLs.",
+                              "type": "string"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The channel speaker; null clears the label's speaker."
+                        }
+                      },
+                      "required": [
+                        "label",
+                        "speakerId"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "labels"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerLabels"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/channels/{channelId}/uploads/{uploadId}/primary-speaker": {
+      "put": {
+        "operationId": "setPrimarySpeaker",
+        "summary": "Attribute the longest-speaking label to a speaker",
+        "tags": [
+          "Uploads"
+        ],
+        "security": [
+          {
+            "bearer": [
+              "uploads:write"
+            ]
+          }
+        ],
+        "parameters": [
+          {
+            "in": "path",
+            "name": "channelId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          },
+          {
+            "in": "path",
+            "name": "uploadId",
+            "schema": {
+              "description": "A UUID, or its short form as shown in lets.church URLs.",
+              "type": "string"
+            },
+            "required": true,
+            "description": "A UUID, or its short form as shown in lets.church URLs."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "speakerId": {
+                    "description": "A UUID, or its short form as shown in lets.church URLs.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "speakerId"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PrimarySpeaker"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request failed validation; see `issues`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.BAD_REQUEST"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing, invalid, revoked or expired credential.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNAUTHORIZED"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credential lacks the scope, or its owner lacks the channel permission.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.FORBIDDEN"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not found, or outside the channels this credential may use.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.NOT_FOUND"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Conflicts with the current state (for example, a request with the same idempotencyKey is still running).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.CONFLICT"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Well-formed but can’t be applied (for example, an idempotencyKey reused for a different request).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.UNPROCESSABLE_CONTENT"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests; wait for the seconds in Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.TOO_MANY_REQUESTS"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on our side.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/error.INTERNAL_SERVER_ERROR"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "SeriesVisibility": {
+        "type": "string",
+        "enum": [
+          "PUBLIC",
+          "UNLISTED"
+        ]
+      },
+      "UploadVisibility": {
+        "type": "string",
+        "enum": [
+          "PUBLIC",
+          "PRIVATE",
+          "UNLISTED"
+        ]
+      },
+      "UploadLicense": {
+        "type": "string",
+        "enum": [
+          "STANDARD",
+          "PUBLIC_DOMAIN",
+          "CC_BY",
+          "CC_BY_SA",
+          "CC_BY_NC",
+          "CC_BY_NC_SA",
+          "CC_BY_ND",
+          "CC_BY_NC_ND",
+          "CC0"
+        ]
+      },
+      "MultipartHandle": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
+          }
+        },
+        "required": [
+          "id",
+          "key"
+        ],
+        "additionalProperties": false,
+        "description": "Names one multipart upload. Send it back unchanged to complete or abort."
+      },
+      "Me": {
+        "type": "object",
+        "properties": {
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Channel"
+            }
+          }
+        },
+        "required": [
+          "username",
+          "channels"
+        ],
+        "additionalProperties": false
+      },
+      "Channel": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "additionalProperties": false
+      },
+      "error.UNAUTHORIZED": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Unauthorized"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "UNAUTHORIZED"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Unauthorized error (401)",
+        "description": "The error information",
+        "example": {
+          "code": "UNAUTHORIZED",
+          "message": "Unauthorized",
+          "issues": []
+        }
+      },
+      "error.FORBIDDEN": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Forbidden"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "FORBIDDEN"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Forbidden error (403)",
+        "description": "The error information",
+        "example": {
+          "code": "FORBIDDEN",
+          "message": "Forbidden",
+          "issues": []
+        }
+      },
+      "error.TOO_MANY_REQUESTS": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Too many requests"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "TOO_MANY_REQUESTS"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Too many requests error (429)",
+        "description": "The error information",
+        "example": {
+          "code": "TOO_MANY_REQUESTS",
+          "message": "Too many requests",
+          "issues": []
+        }
+      },
+      "error.INTERNAL_SERVER_ERROR": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Internal server error"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "INTERNAL_SERVER_ERROR"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Internal server error error (500)",
+        "description": "The error information",
+        "example": {
+          "code": "INTERNAL_SERVER_ERROR",
+          "message": "Internal server error",
+          "issues": []
+        }
+      },
+      "Series": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "title": {
+            "type": "string"
+          },
+          "visibility": {
+            "$ref": "#/components/schemas/SeriesVisibility"
+          },
+          "uploadCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "visibility",
+          "uploadCount"
+        ],
+        "additionalProperties": false
+      },
+      "error.BAD_REQUEST": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Bad request"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "BAD_REQUEST"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Bad request error (400)",
+        "description": "The error information",
+        "example": {
+          "code": "BAD_REQUEST",
+          "message": "Bad request",
+          "issues": []
+        }
+      },
+      "error.NOT_FOUND": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Not found"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "NOT_FOUND"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Not found error (404)",
+        "description": "The error information",
+        "example": {
+          "code": "NOT_FOUND",
+          "message": "Not found",
+          "issues": []
+        }
+      },
+      "error.CONFLICT": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Conflict"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "CONFLICT"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Conflict error (409)",
+        "description": "The error information",
+        "example": {
+          "code": "CONFLICT",
+          "message": "Conflict",
+          "issues": []
+        }
+      },
+      "error.UNPROCESSABLE_CONTENT": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Unprocessable content"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "UNPROCESSABLE_CONTENT"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Unprocessable content error (422)",
+        "description": "The error information",
+        "example": {
+          "code": "UNPROCESSABLE_CONTENT",
+          "message": "Unprocessable content",
+          "issues": []
+        }
+      },
+      "Speaker": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "additionalProperties": false
+      },
+      "DuplicateMatches": {
+        "type": "object",
+        "properties": {
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DuplicateMatch"
+            }
+          }
+        },
+        "required": [
+          "matches"
+        ],
+        "additionalProperties": false
+      },
+      "DuplicateMatch": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "uploadId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "exact",
+              "likely"
+            ],
+            "description": "`exact`: same title and publish date, and the same length or file name. `likely`: close enough to check by hand."
+          }
+        },
+        "required": [
+          "key",
+          "uploadId",
+          "title",
+          "confidence"
+        ],
+        "additionalProperties": false
+      },
+      "CreatedUpload": {
+        "type": "object",
+        "properties": {
+          "upload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "channelId": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "watchUrl": {
+                "type": "string",
+                "format": "uri"
+              }
+            },
+            "required": [
+              "id",
+              "channelId",
+              "watchUrl"
+            ],
+            "additionalProperties": false
+          },
+          "multipart": {
+            "$ref": "#/components/schemas/Multipart"
+          }
+        },
+        "required": [
+          "upload",
+          "multipart"
+        ],
+        "additionalProperties": false
+      },
+      "Multipart": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "partSize": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991,
+            "description": "Bytes per part. Split the file into parts of this size; the last part may be smaller."
+          },
+          "partUrls": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uri"
+            },
+            "description": "One presigned URL per part, in order. PUT each part to its URL and keep the ETag response header. URLs expire after 12 hours."
+          }
+        },
+        "required": [
+          "id",
+          "key",
+          "partSize",
+          "partUrls"
+        ],
+        "additionalProperties": false
+      },
+      "error.SERVICE_UNAVAILABLE": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string",
+            "description": "The error message",
+            "example": "Service unavailable"
+          },
+          "code": {
+            "type": "string",
+            "description": "The error code",
+            "example": "SERVICE_UNAVAILABLE"
+          },
+          "issues": {
+            "description": "An array of issues that were responsible for the error",
+            "example": [],
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "message"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "message",
+          "code"
+        ],
+        "additionalProperties": false,
+        "title": "Service unavailable error (503)",
+        "description": "The error information",
+        "example": {
+          "code": "SERVICE_UNAVAILABLE",
+          "message": "Service unavailable",
+          "issues": []
+        }
+      },
+      "Upload": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "channelId": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "license": {
+            "$ref": "#/components/schemas/UploadLicense"
+          },
+          "visibility": {
+            "description": "What the upload is visible as once live. While a schedule is set it is held private until `scheduledPublishAt`.",
+            "$ref": "#/components/schemas/UploadVisibility"
+          },
+          "publishedAt": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+          },
+          "scheduledPublishAt": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "commentsEnabled": {
+            "type": "boolean"
+          },
+          "downloadsEnabled": {
+            "type": "boolean"
+          },
+          "series": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "title": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "title"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "thumbnailUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "watchUrl": {
+            "type": "string",
+            "format": "uri"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "uploading",
+              "processing",
+              "ready"
+            ],
+            "description": "`uploading` until the file is completed, `processing` while it is transcoded and transcribed, then `ready`."
+          },
+          "transcriptReady": {
+            "type": "boolean",
+            "description": "True once transcript paragraphs exist, so speaker labels can be read and attributed."
+          },
+          "transcoding": {
+            "type": "object",
+            "properties": {
+              "progress": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "finishedAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "progress",
+              "finishedAt"
+            ],
+            "additionalProperties": false
+          },
+          "transcription": {
+            "type": "object",
+            "properties": {
+              "progress": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "finishedAt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d:[0-5]\\d(?:\\.\\d+)?(?:Z|([+-](?:[01]\\d|2[0-3]):[0-5]\\d)))$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "required": [
+              "progress",
+              "finishedAt"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "id",
+          "channelId",
+          "title",
+          "description",
+          "license",
+          "visibility",
+          "publishedAt",
+          "scheduledPublishAt",
+          "commentsEnabled",
+          "downloadsEnabled",
+          "series",
+          "thumbnailUrl",
+          "watchUrl",
+          "status",
+          "transcriptReady",
+          "transcoding",
+          "transcription"
+        ],
+        "additionalProperties": false
+      },
+      "CreatedThumbnail": {
+        "type": "object",
+        "properties": {
+          "multipart": {
+            "$ref": "#/components/schemas/Multipart"
+          }
+        },
+        "required": [
+          "multipart"
+        ],
+        "additionalProperties": false
+      },
+      "UploadRef": {
+        "type": "object",
+        "properties": {
+          "upload": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "upload"
+        ],
+        "additionalProperties": false
+      },
+      "SpeakerLabels": {
+        "type": "object",
+        "properties": {
+          "transcriptReady": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerLabel"
+            }
+          }
+        },
+        "required": [
+          "transcriptReady",
+          "labels"
+        ],
+        "additionalProperties": false
+      },
+      "SpeakerLabel": {
+        "type": "object",
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "speakingSeconds": {
+            "type": "number"
+          },
+          "paragraphCount": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "speaker": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "label",
+          "speakingSeconds",
+          "paragraphCount",
+          "speaker"
+        ],
+        "additionalProperties": false,
+        "description": "One diarized voice in the transcript, longest-speaking first."
+      },
+      "PrimarySpeaker": {
+        "type": "object",
+        "properties": {
+          "primaryLabel": {
+            "type": "string"
+          },
+          "transcriptReady": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SpeakerLabel"
+            }
+          }
+        },
+        "required": [
+          "primaryLabel",
+          "transcriptReady",
+          "labels"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "An API key (lc_…) or an OAuth access token carrying API scopes."
+      }
+    }
+  }
+}

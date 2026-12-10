@@ -13,6 +13,9 @@ export function getDiscoveryDocument() {
     userinfo_endpoint: oidcEndpoints.userinfo,
     jwks_uri: oidcEndpoints.jwks,
     end_session_endpoint: oidcEndpoints.endSession,
+    revocation_endpoint: oidcEndpoints.revocation,
+    // Public clients identify themselves with client_id only.
+    revocation_endpoint_auth_methods_supported: ['none'],
     response_types_supported: ['code'],
     grant_types_supported: ['authorization_code', 'refresh_token'],
     subject_types_supported: ['public'],

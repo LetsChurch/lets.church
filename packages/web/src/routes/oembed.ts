@@ -72,6 +72,7 @@ export const Route = createFileRoute('/oembed')({
           resHeaders: new Headers(),
           isSiteAdmin: false,
           rateLimitSubject: null,
+          omitProcedureInputFromLogs: false,
         };
         let media;
         try {

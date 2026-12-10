@@ -226,6 +226,12 @@ export default function Sidebar({ className, forceCollapsed }: SidebarProps) {
                 >
                   DMCA
                 </Link>
+                <Link
+                  to="/about/api"
+                  className="text-primary/70 rounded-lg px-2 py-1.5 text-xs font-medium transition-colors hover:bg-white/10"
+                >
+                  API
+                </Link>
                 <div className="mt-2.5 flex gap-1.5 px-2 py-1.5">
                   <LcTooltip
                     content="GitLab"

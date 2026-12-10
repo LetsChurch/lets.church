@@ -122,6 +122,9 @@ export async function mintAccessToken(params: {
 export async function verifyAccessToken(token: string): Promise<{
   sub: string;
   scope: string;
+  clientId: string;
+  issuedAt: number;
+  expiresAt: number;
 } | null> {
   try {
     const keySet = await getVerificationKeySet();
@@ -131,12 +134,21 @@ export async function verifyAccessToken(token: string): Promise<{
       audience: issuer,
       algorithms: [SIGNING_ALG],
     });
-    if (payload.token_use !== 'access' || typeof payload.sub !== 'string') {
+    if (
+      payload.token_use !== 'access' ||
+      typeof payload.sub !== 'string' ||
+      typeof payload.client_id !== 'string' ||
+      typeof payload.iat !== 'number' ||
+      typeof payload.exp !== 'number'
+    ) {
       return null;
     }
     return {
       sub: payload.sub,
       scope: typeof payload.scope === 'string' ? payload.scope : '',
+      clientId: payload.client_id,
+      issuedAt: payload.iat,
+      expiresAt: payload.exp,
     };
   } catch {
     return null;
@@ -265,9 +277,69 @@ async function revokeFamily(familyId: string, client: DbClient = db) {
     );
 }
 
+/**
+ * Revoke a refresh token's whole family (RFC 7009 revocation). Unknown tokens
+ * and tokens issued to another client are ignored: the endpoint answers the
+ * same either way, so it reveals nothing about which tokens exist.
+ */
+export async function revokeRefreshToken(
+  rawToken: string,
+  clientId: string,
+): Promise<void> {
+  const row = await db.query.OidcRefreshToken.findFirst({
+    columns: { familyId: true, clientId: true },
+    where: eq(OidcRefreshToken.tokenHash, hashToken(rawToken)),
+  });
+  if (row && row.clientId === clientId) {
+    await revokeFamily(row.familyId);
+  }
+}
+
+// How long the token just rotated away stays usable, so a client whose refresh
+// response was lost (network drop, a suspended extension worker) can retry
+// with the token it still holds. Okta's default; the OAuth security BCP
+// (RFC 9700) requires reuse detection but sets no window.
+export const REFRESH_REUSE_GRACE_MS = 30_000;
+
 export type RefreshRotation =
   | { ok: true; appUserId: string; scope: string; authTime: number }
   | { ok: false; reason: 'invalid' | 'reuse' };
+
+/**
+ * For a retried rotation: revoke the presented token's successor if it is the
+ * family's only live newer token and was never used. Locks it first, so a
+ * concurrent rotation of that successor either finished (and this returns
+ * false) or waits and then finds it revoked.
+ */
+async function claimUnusedSuccessor(
+  row: typeof OidcRefreshToken.$inferSelect,
+  tx: TransactionClient,
+): Promise<boolean> {
+  const newer = await tx
+    .select({
+      id: OidcRefreshToken.id,
+      rotatedAt: OidcRefreshToken.rotatedAt,
+    })
+    .from(OidcRefreshToken)
+    .where(
+      and(
+        eq(OidcRefreshToken.familyId, row.familyId),
+        gt(OidcRefreshToken.createdAt, row.createdAt),
+        // Successors an earlier retry already replaced don't count.
+        isNull(OidcRefreshToken.revokedAt),
+      ),
+    )
+    .for('update');
+  const [successor] = newer;
+  if (newer.length !== 1 || !successor || successor.rotatedAt) {
+    return false;
+  }
+  await tx
+    .update(OidcRefreshToken)
+    .set({ revokedAt: new Date() })
+    .where(eq(OidcRefreshToken.id, successor.id));
+  return true;
+}
 
 // Rotate a refresh token: validate, mark the presented token rotated, and return
 // the context needed to mint a successor in the same family. Presenting an
@@ -295,9 +367,23 @@ export async function rotateRefreshToken(
     // Already rotated/revoked → presumed token theft; kill the whole family.
     // With the lock held, a concurrent winner has already committed (including
     // its successor), so revokeFamily here also revokes that successor.
+    //
+    // One exception: a retry of a rotation whose response the client never
+    // got. That is the token rotated within the grace window whose successor
+    // nobody has used yet; the successor is revoked and replaced, so only one
+    // live token remains. A successor that was used means two parties hold
+    // the family, which is the theft case.
     if (row.revokedAt || row.rotatedAt) {
-      await revokeFamily(row.familyId, tx);
-      return { rotation: { ok: false, reason: 'reuse' } };
+      const retried =
+        !row.revokedAt &&
+        row.rotatedAt &&
+        Date.now() - row.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS
+          ? await claimUnusedSuccessor(row, tx)
+          : false;
+      if (!retried) {
+        await revokeFamily(row.familyId, tx);
+        return { rotation: { ok: false, reason: 'reuse' } };
+      }
     }
 
     if (row.expiresAt <= new Date()) {
@@ -315,11 +401,15 @@ export async function rotateRefreshToken(
       return { rotation: { ok: false, reason: 'invalid' } };
     }
 
-    // We hold the row lock, so this claim can't race another rotation.
-    await tx
-      .update(OidcRefreshToken)
-      .set({ rotatedAt: new Date() })
-      .where(eq(OidcRefreshToken.id, row.id));
+    // We hold the row lock, so this claim can't race another rotation. (On a
+    // retry it is already set; keep the first time, so the grace window
+    // doesn't slide.)
+    if (!row.rotatedAt) {
+      await tx
+        .update(OidcRefreshToken)
+        .set({ rotatedAt: new Date() })
+        .where(eq(OidcRefreshToken.id, row.id));
+    }
 
     const authTime = Math.floor(row.authTime.getTime() / 1000);
     const newRefreshToken = await mintRefreshToken(

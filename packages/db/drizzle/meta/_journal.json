@@ -330,6 +330,13 @@
       "when": 1796830273935,
       "tag": "0046_transcript_translation",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1796927897801,
+      "tag": "0047_add-public-api",
+      "breakpoints": true
     }
   ]
 }

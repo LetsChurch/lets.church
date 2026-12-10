@@ -8,6 +8,7 @@ import {
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 
+import { revokeApiKeysForUser } from '@/util/api-key';
 import { sendBackchannelLogout } from '@/util/oidc/backchannel-logout';
 
 export async function deleteUserAccount({
@@ -59,6 +60,8 @@ export async function deleteUserAccount({
           isNull(OidcRefreshToken.revokedAt),
         ),
       );
+
+    await revokeApiKeysForUser(tx, appUserId, deletedAt);
   });
 
   // End the user's sessions on first-party sites (lets.bible) too; they keep

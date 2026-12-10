@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import { API_SCOPES } from '@/api/scopes';
+
 // `OIDC_ISSUER` is the provider's public HTTPS origin (e.g.
 // https://lets.church). The issuer identifier itself — every token's `iss` and
 // the discovery `issuer` — is that origin plus `ISSUER_PATH`, so discovery lives
@@ -47,6 +49,7 @@ export function getOidcEndpoints() {
   return {
     authorization: `${issuer}/authorize`,
     token: `${issuer}/token`,
+    revocation: `${issuer}/revoke`,
     userinfo: `${issuer}/userinfo`,
     // JWKS stays at the origin root; jwks_uri may live anywhere.
     jwks: `${new URL(issuer).origin}/.well-known/jwks.json`,
@@ -57,12 +60,18 @@ export function getOidcEndpoints() {
 // The login page users are bounced to when no lets.church session exists.
 export const loginPath = '/auth/login';
 
-export const SUPPORTED_SCOPES = [
+// Sign-in scopes every first-party client gets by default.
+export const OIDC_SCOPES = [
   'openid',
   'profile',
   'email',
   'offline_access',
 ] as const;
+
+// Everything the provider can grant: sign-in scopes plus the public API's
+// scopes (api/scopes.ts), which a client only gets when its registration or
+// `OIDC_CLIENT_<ID>_SCOPES` lists them (see clients.ts).
+export const SUPPORTED_SCOPES = [...OIDC_SCOPES, ...API_SCOPES] as const;
 
 // Token lifetimes (seconds).
 export const AUTH_CODE_TTL_SECONDS = 60;

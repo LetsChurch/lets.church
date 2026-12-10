@@ -41,6 +41,14 @@ export const uploadDoneSignal = signal<
   'uploadDone'
 >('uploadDone');
 
+// Whether a multipart upload workflow has started completing its upload after
+// `uploadDone`: cancelling it from then on would strand the stored object.
+// There's no worker versioning, so once a worker with this handler is deployed
+// every run (in flight or closed) replays with it and answers.
+export const uploadDoneReceivedQuery = query<boolean, [], 'uploadDoneReceived'>(
+  'uploadDoneReceived',
+);
+
 export const updateUploadRecordSignal = signal<
   [UploadRecordUpdateData, boolean?],
   'updateRecord'

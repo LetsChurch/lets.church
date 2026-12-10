@@ -1,6 +1,7 @@
 import { browser } from 'wxt/browser';
 import { defineBackground } from 'wxt/utils/define-background';
 
+import { connect, disconnect } from '@/lib/auth';
 import { toLetsChurchPublishedAt } from '@/lib/dates';
 import { enqueueJobs } from '@/lib/jobs';
 import { lcApi } from '@/lib/lc-api';
@@ -25,6 +26,10 @@ export default defineBackground(() => {
     switch (message.type) {
       case 'lc:getContext':
         return lcApi.getContext();
+      case 'lc:connect':
+        return connect().then(() => lcApi.getContext());
+      case 'lc:disconnect':
+        return disconnect().then(() => null);
       case 'lc:findDuplicates':
         return lcApi.findDuplicates({
           channelId: message.channelId,

@@ -10,6 +10,7 @@ import {
   SpeakerLink,
   SpeakerParagraphLabel,
   SpeakerTagRequest,
+  type TransactionClient,
   TranscriptParagraph,
   UploadLicense,
   UploadList,
@@ -95,9 +96,12 @@ import {
   tagRequestActionSchema,
   unattributeSpeakerSchema,
   updateChannelSchema,
+  mergeUploadRecordPatch,
+  patchUploadRecordSchema,
   updatePlaylistSchema,
   updateSpeakerSchema,
   updateUploadSchema,
+  uploadFormSchema,
   uploadQuerySchema,
   uploadSpeakerQuerySchema,
   uploadIdSchema,
@@ -126,6 +130,7 @@ import logger from '@/util/logger';
 import {
   multipartKeyTargetId,
   startMultipartUpload,
+  thumbnailObjectKeyBase,
 } from '@/util/media-multipart';
 import { escapeLikePattern } from '@/util/misc';
 import { consumeTokenBucketWithFallback } from '@/util/rate-limit';
@@ -169,6 +174,174 @@ import {
 const moduleLogger = logger.child({
   module: 'trpc/procedures/dashboard/channel',
 });
+
+type UploadMetadataFields = {
+  title: string;
+  description: string;
+  license: (typeof UploadLicense.enumValues)[number];
+  publishedAt: Date;
+  visibility: 'PUBLIC' | 'PRIVATE' | 'UNLISTED';
+  scheduledPublishAt: Date | null;
+  userCommentsEnabled: boolean;
+  downloadsEnabled: boolean;
+};
+
+const uploadMetadataReturning = {
+  id: UploadRecord.id,
+  title: UploadRecord.title,
+  description: UploadRecord.description,
+  license: UploadRecord.license,
+  visibility: UploadRecord.visibility,
+  publishedAt: UploadRecord.publishedAt,
+  scheduledPublishAt: UploadRecord.scheduledPublishAt,
+  scheduledVisibility: UploadRecord.scheduledVisibility,
+  userCommentsEnabled: UploadRecord.userCommentsEnabled,
+  downloadsEnabled: UploadRecord.downloadsEnabled,
+};
+
+/**
+ * Write upload editor metadata. When `syncAfterCommit` is false (locked PATCH),
+ * the caller runs `finalizeUploadMetadataSideEffects` after the transaction.
+ */
+async function persistUploadMetadata({
+  uploadId,
+  channelId,
+  previousScheduledPublishAt,
+  fields,
+  executor = db,
+  syncAfterCommit = true,
+}: {
+  uploadId: string;
+  channelId: string;
+  previousScheduledPublishAt: Date | null;
+  fields: UploadMetadataFields;
+  executor?: Pick<TransactionClient, 'update'> | typeof db;
+  syncAfterCommit?: boolean;
+}) {
+  // With a schedule, `visibility` is what the upload goes live as: hold it
+  // PRIVATE until then and publish it dated at the go-live time. (The schema
+  // rejects scheduling a PRIVATE upload.)
+  const schedule = fields.scheduledPublishAt
+    ? {
+        visibility: 'PRIVATE' as const,
+        publishedAt: fields.scheduledPublishAt,
+        scheduledPublishAt: fields.scheduledPublishAt,
+        scheduledVisibility: fields.visibility,
+      }
+    : {
+        visibility: fields.visibility,
+        publishedAt: fields.publishedAt,
+        scheduledPublishAt: null,
+        scheduledVisibility: null,
+      };
+  const scheduleChanged =
+    (previousScheduledPublishAt?.getTime() ?? null) !==
+    (schedule.scheduledPublishAt?.getTime() ?? null);
+
+  const [updatedUpload] = await executor
+    .update(UploadRecord)
+    .set({
+      title: fields.title,
+      description: fields.description,
+      license: fields.license,
+      ...schedule,
+      userCommentsEnabled: fields.userCommentsEnabled,
+      downloadsEnabled: fields.downloadsEnabled,
+      updatedAt: new Date(),
+    })
+    .where(eq(UploadRecord.id, uploadId))
+    .returning(uploadMetadataReturning);
+
+  if (!updatedUpload) {
+    throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
+  }
+
+  if (syncAfterCommit) {
+    await finalizeUploadMetadataSideEffects({
+      uploadId: updatedUpload.id,
+      channelId,
+      scheduleChanged,
+      scheduledPublishAt: schedule.scheduledPublishAt,
+    });
+  }
+
+  return {
+    success: true as const,
+    upload: updatedUpload,
+    scheduleChanged,
+    schedule,
+  };
+}
+
+/**
+ * An upload created through the API or the mirror extension is swept once its
+ * `abandonAfter` passes without the file arriving. Once its owner works on it
+ * in the dashboard (edits it, or starts uploading its file there), it is a
+ * dashboard draft like any other and must not be swept out from under them.
+ */
+async function keepUploadFromSweeper(uploadId: string) {
+  await db
+    .update(UploadRecord)
+    .set({ abandonAfter: null })
+    .where(
+      and(eq(UploadRecord.id, uploadId), isNotNull(UploadRecord.abandonAfter)),
+    );
+}
+
+async function finalizeUploadMetadataSideEffects({
+  uploadId,
+  channelId,
+  scheduleChanged,
+  scheduledPublishAt,
+}: {
+  uploadId: string;
+  channelId: string;
+  scheduleChanged: boolean;
+  scheduledPublishAt: Date | null;
+}) {
+  if (scheduleChanged) {
+    try {
+      await syncScheduledPublish(uploadId, channelId);
+    } catch (err) {
+      // Without a running timer a new schedule would never fire, so don't
+      // leave one saved that looks armed. (A cleared schedule needs no
+      // timer: a stale run re-reads the row at wake and exits.)
+      if (scheduledPublishAt) {
+        await db
+          .update(UploadRecord)
+          .set({ scheduledPublishAt: null, scheduledVisibility: null })
+          .where(eq(UploadRecord.id, uploadId));
+        moduleLogger.error(
+          {
+            uploadId,
+            context: {
+              error: err instanceof Error ? err.message : String(err),
+            },
+          },
+          'Failed to arm scheduled publish',
+        );
+        // Not INTERNAL_SERVER_ERROR: the API hides those messages, and the
+        // caller must learn the other changes were saved.
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message:
+            'Saved your changes, but scheduling failed. Please try scheduling again.',
+        });
+      }
+      moduleLogger.warn(
+        {
+          uploadId,
+          context: {
+            error: err instanceof Error ? err.message : String(err),
+          },
+        },
+        'Failed to wake scheduled publish after clearing it',
+      );
+    }
+  }
+
+  await reindexUploads([uploadId]);
+}
 
 const MAX_GENERATED_THUMBNAILS = 1000;
 
@@ -1354,6 +1527,25 @@ export const channelRouter = router({
     }),
 
   // --- Speaker library ---
+
+  /**
+   * Whether any transcript paragraph exists for the upload. Used by the upload
+   * API's status payload (`transcriptReady`) so polls stay O(1) instead of
+   * loading the full transcript + label overrides.
+   */
+  hasUploadTranscript: uploadEditProcedure
+    .input(uploadQuerySchema)
+    .query(async ({ input }) => {
+      await assertUploadInChannel(input.channelId, input.uploadId);
+
+      const [row] = await db
+        .select({ id: TranscriptParagraph.id })
+        .from(TranscriptParagraph)
+        .where(eq(TranscriptParagraph.uploadRecordId, input.uploadId))
+        .limit(1);
+
+      return { hasTranscript: row !== undefined };
+    }),
 
   // Transcript grouped (client-side) by effective speaker label, with the
   // current label→speaker attributions, for the labeling modal.
@@ -3267,97 +3459,180 @@ export const channelRouter = router({
         });
       }
 
-      // With a schedule, `visibility` is what the upload goes live as: hold it
-      // PRIVATE until then and publish it dated at the go-live time. (The
-      // schema rejects scheduling a PRIVATE upload.)
-      const schedule = input.scheduledPublishAt
-        ? {
-            visibility: 'PRIVATE' as const,
-            publishedAt: input.scheduledPublishAt,
-            scheduledPublishAt: input.scheduledPublishAt,
-            scheduledVisibility: input.visibility,
-          }
-        : {
-            visibility: input.visibility,
-            publishedAt: input.publishedAt,
-            scheduledPublishAt: null,
-            scheduledVisibility: null,
-          };
-      const scheduleChanged =
-        (upload.scheduledPublishAt?.getTime() ?? null) !==
-        (schedule.scheduledPublishAt?.getTime() ?? null);
+      await keepUploadFromSweeper(input.uploadId);
+      return persistUploadMetadata({
+        uploadId: input.uploadId,
+        channelId: input.channelId,
+        previousScheduledPublishAt: upload.scheduledPublishAt,
+        fields: input,
+      });
+    }),
 
-      const [updatedUpload] = await db
-        .update(UploadRecord)
-        .set({
-          title: input.title,
-          description: input.description,
-          license: input.license,
-          ...schedule,
-          userCommentsEnabled: input.userCommentsEnabled,
-          downloadsEnabled: input.downloadsEnabled,
-          updatedAt: new Date(),
-        })
-        .where(eq(UploadRecord.id, input.uploadId))
-        .returning({
-          id: UploadRecord.id,
-          title: UploadRecord.title,
-          description: UploadRecord.description,
-          license: UploadRecord.license,
-          visibility: UploadRecord.visibility,
-          publishedAt: UploadRecord.publishedAt,
-          scheduledPublishAt: UploadRecord.scheduledPublishAt,
-          scheduledVisibility: UploadRecord.scheduledVisibility,
-          userCommentsEnabled: UploadRecord.userCommentsEnabled,
-          downloadsEnabled: UploadRecord.downloadsEnabled,
-        });
+  /**
+   * Partial update for the upload API. Locks the upload row, merges metadata,
+   * validates the series target, then writes metadata and the series move in
+   * the same transaction — so a rejected request changes nothing, and two
+   * concurrent PATCHes that touch different fields cannot undo each other.
+   */
+  patchUploadRecord: uploadEditProcedure
+    .input(patchUploadRecordSchema)
+    .mutation(async ({ input }) => {
+      const {
+        channelId,
+        uploadId,
+        seriesId: nextSeriesId,
+        ...metadataPatch
+      } = input;
+      const metadataChanged = Object.values(metadataPatch).some(
+        (value) => value !== undefined,
+      );
+      const seriesTouched = nextSeriesId !== undefined;
 
-      if (!updatedUpload) {
-        throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
-      }
+      const persisted = await db.transaction(async (tx) => {
+        const [upload] = await tx
+          .select({
+            id: UploadRecord.id,
+            title: UploadRecord.title,
+            description: UploadRecord.description,
+            license: UploadRecord.license,
+            visibility: UploadRecord.visibility,
+            publishedAt: UploadRecord.publishedAt,
+            scheduledPublishAt: UploadRecord.scheduledPublishAt,
+            scheduledVisibility: UploadRecord.scheduledVisibility,
+            userCommentsEnabled: UploadRecord.userCommentsEnabled,
+            downloadsEnabled: UploadRecord.downloadsEnabled,
+          })
+          .from(UploadRecord)
+          .where(
+            and(
+              eq(UploadRecord.id, uploadId),
+              eq(UploadRecord.channelId, channelId),
+            ),
+          )
+          .for('update');
 
-      if (scheduleChanged) {
-        try {
-          await syncScheduledPublish(updatedUpload.id, input.channelId);
-        } catch (err) {
-          // Without a running timer a new schedule would never fire, so don't
-          // leave one saved that looks armed. (A cleared schedule needs no
-          // timer: a stale run re-reads the row at wake and exits.)
-          if (schedule.scheduledPublishAt) {
-            await db
-              .update(UploadRecord)
-              .set({ scheduledPublishAt: null, scheduledVisibility: null })
-              .where(eq(UploadRecord.id, updatedUpload.id));
-            moduleLogger.error(
-              {
-                uploadId: updatedUpload.id,
-                context: {
-                  error: err instanceof Error ? err.message : String(err),
-                },
-              },
-              'Failed to arm scheduled publish',
-            );
+        if (!upload) {
+          throw new TRPCError({
+            code: 'NOT_FOUND',
+            message: 'Upload not found or access denied',
+          });
+        }
+
+        let metadataFields: UploadMetadataFields | null = null;
+        if (metadataChanged) {
+          const form = mergeUploadRecordPatch(upload, metadataPatch);
+          const parsed = uploadFormSchema.safeParse(form);
+          if (!parsed.success) {
             throw new TRPCError({
-              code: 'INTERNAL_SERVER_ERROR',
-              message:
-                'Saved your changes, but scheduling failed. Please try scheduling again.',
+              code: 'BAD_REQUEST',
+              message: parsed.error.issues[0]?.message ?? 'Invalid upload',
+              cause: parsed.error,
             });
           }
-          moduleLogger.warn(
-            {
-              uploadId: updatedUpload.id,
-              context: {
-                error: err instanceof Error ? err.message : String(err),
-              },
-            },
-            'Failed to wake scheduled publish after clearing it',
-          );
+          metadataFields = parsed.data;
         }
+
+        let currentSeriesId: string | null = null;
+        let seriesChanged = false;
+        if (seriesTouched) {
+          const [currentSeries] = await tx
+            .select({ listId: UploadList.id })
+            .from(UploadListEntry)
+            .innerJoin(
+              UploadList,
+              eq(UploadList.id, UploadListEntry.uploadListId),
+            )
+            .where(
+              and(
+                eq(UploadListEntry.uploadRecordId, uploadId),
+                eq(UploadList.channelId, channelId),
+                eq(UploadList.type, 'SERIES'),
+              ),
+            )
+            .limit(1)
+            // Only the entry: the upload row lock above already serializes
+            // moves of this upload. Locking the current series row as well
+            // would let two uploads swapping between the same two series
+            // lock those rows in opposite orders and deadlock.
+            .for('update', { of: UploadListEntry });
+
+          currentSeriesId = currentSeries?.listId ?? null;
+          seriesChanged = nextSeriesId !== currentSeriesId;
+
+          if (seriesChanged && nextSeriesId) {
+            const [series] = await tx
+              .select({
+                id: UploadList.id,
+                type: UploadList.type,
+                channelId: UploadList.channelId,
+              })
+              .from(UploadList)
+              .where(eq(UploadList.id, nextSeriesId))
+              .for('update');
+
+            if (
+              !series ||
+              series.channelId !== channelId ||
+              series.type !== 'SERIES'
+            ) {
+              throw new TRPCError({
+                code: 'NOT_FOUND',
+                message:
+                  'Series not found in this channel. List the channel series to get valid ids.',
+              });
+            }
+          }
+        }
+
+        // Writes happen only after every check above succeeds, so a rejected
+        // series target (or invalid form) rolls back with no partial state.
+        let metadataResult: Awaited<
+          ReturnType<typeof persistUploadMetadata>
+        > | null = null;
+        if (metadataFields) {
+          metadataResult = await persistUploadMetadata({
+            uploadId,
+            channelId,
+            previousScheduledPublishAt: upload.scheduledPublishAt,
+            fields: metadataFields,
+            executor: tx,
+            syncAfterCommit: false,
+          });
+        }
+
+        if (seriesChanged) {
+          if (currentSeriesId) {
+            await tx
+              .delete(UploadListEntry)
+              .where(
+                and(
+                  eq(UploadListEntry.uploadListId, currentSeriesId),
+                  eq(UploadListEntry.uploadRecordId, uploadId),
+                ),
+              );
+          }
+          if (nextSeriesId) {
+            await tx.insert(UploadListEntry).values({
+              uploadListId: nextSeriesId,
+              uploadRecordId: uploadId,
+            });
+          }
+        }
+
+        return metadataResult;
+      });
+
+      if (persisted) {
+        await finalizeUploadMetadataSideEffects({
+          uploadId: persisted.upload.id,
+          channelId,
+          scheduleChanged: persisted.scheduleChanged,
+          scheduledPublishAt: persisted.schedule.scheduledPublishAt,
+        });
+        return { success: true, upload: persisted.upload };
       }
 
-      await reindexUploads([updatedUpload.id]);
-
-      return { success: true, upload: updatedUpload };
+      return { success: true };
     }),
 
   createMultipartUpload: channelProcedure
@@ -3403,6 +3678,9 @@ export const channelRouter = router({
           if (postProcess === 'media' && !ctx.canEdit) {
             await enforceMediaUploadLimit(ctx.session.appUserId);
           }
+          if (postProcess === 'media') {
+            await keepUploadFromSweeper(upload.id);
+          }
 
           resolvedTargetId = upload.id;
         } else {
@@ -3421,6 +3699,9 @@ export const channelRouter = router({
 
         return startMultipartUpload({
           targetId: resolvedTargetId,
+          ...(postProcess === 'thumbnail'
+            ? { objectKeyBase: thumbnailObjectKeyBase(resolvedTargetId) }
+            : {}),
           location,
           uploadMimeType,
           bytes,

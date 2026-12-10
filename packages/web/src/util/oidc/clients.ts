@@ -24,7 +24,7 @@
 // redirect check (below) rejects the stale localhost URI rather than leaking
 // tokens.
 
-import { SUPPORTED_SCOPES } from './config';
+import { OIDC_SCOPES, SUPPORTED_SCOPES } from './config';
 
 export type OidcClient = {
   clientId: string;
@@ -38,11 +38,39 @@ export type OidcClient = {
   backchannelLogoutUri: string | null;
 };
 
-const DEFAULT_SCOPES = [...SUPPORTED_SCOPES];
+type OidcClientDefaults = OidcClient & {
+  // Use the in-code redirect URIs only when this server runs on a local
+  // origin (WEB_URL on localhost or *.localhost). For a client whose dev
+  // redirect anyone could claim (a browser extension ID pinned by a
+  // committed public key), a deployment that forgot the env override then
+  // gets no redirect URI, so the client can't sign in, instead of the dev one.
+  localOnlyDefaultRedirects?: boolean;
+};
+
+// Unset or unparsable counts as not local, so the check fails closed.
+function isLocalOrigin(url: string | undefined): boolean {
+  if (!url) {
+    return false;
+  }
+  try {
+    const { hostname } = new URL(url);
+    return (
+      hostname === 'localhost' ||
+      hostname.endsWith('.localhost') ||
+      hostname === '127.0.0.1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+// Sign-in only. A client that calls the public API (a native app) lists the
+// API scopes it may request in its own entry or its env override.
+const DEFAULT_SCOPES = [...OIDC_SCOPES];
 
 // In-code dev defaults. The clientId list here is the source of truth for which
 // sites are first-party; the URIs/scopes are overridable per client via env.
-const clientDefaults: OidcClient[] = [
+const clientDefaults: OidcClientDefaults[] = [
   // lets.bible — first-party scripture app (packages/lets.bible), served on
   // :4001 in dev. Real production satellites follow the same shape — add an
   // entry here and set its OIDC_CLIENT_<ID>_* env vars in production.
@@ -51,6 +79,30 @@ const clientDefaults: OidcClient[] = [
     redirectUris: ['http://localhost:4001/callback'],
     postLogoutRedirectUris: ['http://localhost:4001/'],
     allowedScopes: DEFAULT_SCOPES,
+    backchannelLogoutUri: null,
+  },
+  // Let's Church Mirror — the browser extension (packages/browser-extension).
+  // It signs in with PKCE through `identity.launchWebAuthFlow` and calls the
+  // public API with the access token, so it may request the scopes mirroring
+  // needs and nothing more. Its redirect URIs are the browsers' per-extension
+  // ones and depend on the extension's ID, so production sets
+  // OIDC_CLIENT_LETS_CHURCH_MIRROR_REDIRECT_URIS to the Chrome Web Store and
+  // Firefox builds' URLs (the popup shows its own under "Connection details").
+  // The default is the dev Chrome build's, whose ID is pinned by the dev-only
+  // manifest key in wxt.config.ts. Exact match matters doubly here: consent is
+  // implicit, so any extension whose redirect URI were accepted could sign a
+  // signed-in user in silently.
+  {
+    clientId: 'lets.church-mirror',
+    redirectUris: ['https://hnamoncpeecambbfkndpejjhlkbgooei.chromiumapp.org/'],
+    localOnlyDefaultRedirects: true,
+    postLogoutRedirectUris: [],
+    allowedScopes: [
+      ...OIDC_SCOPES,
+      'account:read',
+      'uploads:read',
+      'uploads:write',
+    ],
     backchannelLogoutUri: null,
   },
 ];
@@ -78,7 +130,11 @@ const supportedScopes = new Set<string>(SUPPORTED_SCOPES);
 
 export const clients: OidcClient[] = clientDefaults.map((d) => ({
   clientId: d.clientId,
-  redirectUris: envList(d.clientId, 'REDIRECT_URIS') ?? d.redirectUris,
+  redirectUris:
+    envList(d.clientId, 'REDIRECT_URIS') ??
+    (d.localOnlyDefaultRedirects && !isLocalOrigin(process.env.WEB_URL)
+      ? []
+      : d.redirectUris),
   postLogoutRedirectUris:
     envList(d.clientId, 'POST_LOGOUT_REDIRECT_URIS') ??
     d.postLogoutRedirectUris,

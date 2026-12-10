@@ -213,6 +213,13 @@ export default function MobileMenu({ open, onOpenChange }: MobileMenuProps) {
               >
                 DMCA
               </Link>
+              <Link
+                to="/about/api"
+                onClick={handleClose}
+                className="text-primary hover:text-primary block text-sm font-medium"
+              >
+                API
+              </Link>
             </div>
 
             <div className="mb-6">

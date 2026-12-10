@@ -1,4 +1,5 @@
 import { accountProcedures } from './procedures/account';
+import { apiKeyProcedures } from './procedures/api-keys';
 import { authProcedures } from './procedures/auth';
 import { channelProcedures } from './procedures/channel';
 import { churchProcedures } from './procedures/church';
@@ -20,6 +21,7 @@ export const appRouter = router({
   dashboard: dashboardRouter,
   auth: authProcedures,
   account: accountProcedures,
+  apiKeys: apiKeyProcedures,
   channel: channelProcedures,
   church: churchProcedures,
   common: commonProcedures,

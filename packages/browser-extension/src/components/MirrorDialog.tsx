@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
 
-import { signInUrl } from '@/lib/config';
 import { send } from '@/lib/messages';
 import { getStudioVideos } from '@/lib/studio-api';
 import type {
@@ -108,6 +107,18 @@ export function MirrorDialog({
   const [included, setIncluded] = useState<Set<string>>(new Set());
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+
+  async function connectAccount() {
+    setConnecting(true);
+    try {
+      setContext(await send({ type: 'lc:connect' }));
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setConnecting(false);
+    }
+  }
 
   const youtubeChannelId = videos?.[0]?.youtubeChannelId ?? null;
 
@@ -253,18 +264,19 @@ export function MirrorDialog({
     body = <p className="text-muted text-sm">Loading video details…</p>;
   } else if (context === null) {
     body = (
-      <p className="text-sm">
-        Sign in to Let&apos;s Church to mirror videos.{' '}
-        <a
-          href={signInUrl()}
-          target="_blank"
-          rel="noreferrer"
-          className="text-link font-medium underline"
+      <div className="flex flex-col items-start gap-2 text-sm">
+        <p>
+          Connect the extension to your Let&apos;s Church account to mirror
+          videos.
+        </p>
+        <Button
+          variant="primary"
+          disabled={connecting}
+          onClick={() => void connectAccount()}
         >
-          Sign in
-        </a>
-        , then try again.
-      </p>
+          {connecting ? 'Connecting…' : 'Connect to Let’s Church'}
+        </Button>
+      </div>
     );
   } else if (context && context.channels.length === 0) {
     body = (

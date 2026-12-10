@@ -436,6 +436,79 @@ export const AppAuthToken = pgTable(
   }),
 );
 
+// A long-lived credential for the public API (/api/v1). It belongs to one user
+// and can do only what that user may do in each channel, never more: `scopes`
+// and `channelIds` only narrow that. Only a SHA-256 hash of the token is
+// stored, so it can't be shown again after it is created; `tokenPrefix` is its
+// first characters, kept so the owner can tell keys apart. A revoked key keeps
+// its row (`revokedAt`) rather than being deleted.
+export const AppApiKey = pgTable(
+  'app_api_key',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull(),
+    name: text('name').notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    tokenPrefix: text('token_prefix').notNull(),
+    // API scopes (packages/web/src/api/scopes.ts) the key may use.
+    scopes: text('scopes').array().notNull(),
+    // Channels the key may act in. Null = every channel its owner can use.
+    channelIds: uuid('channel_ids').array(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { precision: 3 }),
+    // Null = no expiry.
+    expiresAt: timestamp('expires_at', { precision: 3 }),
+    revokedAt: timestamp('revoked_at', { precision: 3 }),
+  },
+  (AppApiKey) => ({
+    app_api_key_appUser_fkey: foreignKey({
+      name: 'app_api_key_appUser_fkey',
+      columns: [AppApiKey.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    app_api_key_appUserId_idx: index('app_api_key_appUserId_idx').on(
+      AppApiKey.appUserId,
+    ),
+  }),
+);
+
+// Replays for retried API mutations (packages/web/src/api/idempotency.ts). A
+// client sends the same `idempotencyKey` on every retry of one operation; the
+// first request records its result here and the retries get that result
+// instead of repeating the work. `principal` names the credential's owner
+// (`user:<appUserId>`), so two users' keys never collide. Rows expire.
+export const ApiIdempotencyRecord = pgTable(
+  'api_idempotency_record',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    principal: text('principal').notNull(),
+    procedure: text('procedure').notNull(),
+    idempotencyKey: text('idempotency_key').notNull(),
+    // SHA-256 of the canonical input, so a reused key with a different body
+    // is rejected rather than replayed.
+    requestHash: text('request_hash').notNull(),
+    // Null while the first request is still running.
+    response: jsonb('response'),
+    completedAt: timestamp('completed_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    expiresAt: timestamp('expires_at', { precision: 3 }).notNull(),
+  },
+  (ApiIdempotencyRecord) => ({
+    api_idempotency_record_unique_idx: uniqueIndex(
+      'api_idempotency_record_unique_idx',
+    ).on(
+      ApiIdempotencyRecord.principal,
+      ApiIdempotencyRecord.procedure,
+      ApiIdempotencyRecord.idempotencyKey,
+    ),
+    api_idempotency_record_expiresAt_idx: index(
+      'api_idempotency_record_expiresAt_idx',
+    ).on(ApiIdempotencyRecord.expiresAt),
+  }),
+);
+
 export const DonationDonor = pgTable(
   'donation_donor',
   {
@@ -1856,6 +1929,12 @@ export const UploadRecord = pgTable(
     //   muxAssetId — the per-broadcast Mux asset (the recording).
     //   muxPlaybackId — playback id for the live HLS manifest.
     isLiveBroadcast: boolean('is_live_broadcast').notNull().default(false),
+    // Set when a record is created together with its multipart upload (the
+    // public API and the mirror extension). If the upload still isn't
+    // finalized by then, the stale-upload sweeper deletes the record and
+    // releases its storage reservation. Null (dashboard drafts, live
+    // broadcasts) is never swept.
+    abandonAfter: timestamp('abandon_after', { precision: 3 }),
     muxAssetId: text('mux_asset_id'),
     muxPlaybackId: text('mux_playback_id'),
     liveStartedAt: timestamp('live_started_at', { precision: 3 }),
@@ -3073,6 +3152,9 @@ export const AppUserRelations = relations(AppUser, ({ many }) => ({
   sessions: many(AppSession, {
     relationName: 'AppSessionToAppUser',
   }),
+  apiKeys: many(AppApiKey, {
+    relationName: 'AppApiKeyToAppUser',
+  }),
   channelMemberships: many(ChannelMembership, {
     relationName: 'AppUserToChannelMembership',
   }),
@@ -3144,6 +3226,14 @@ export const AppSessionRelations = relations(AppSession, ({ one }) => ({
   appUser: one(AppUser, {
     relationName: 'AppSessionToAppUser',
     fields: [AppSession.appUserId],
+    references: [AppUser.id],
+  }),
+}));
+
+export const AppApiKeyRelations = relations(AppApiKey, ({ one }) => ({
+  appUser: one(AppUser, {
+    relationName: 'AppApiKeyToAppUser',
+    fields: [AppApiKey.appUserId],
     references: [AppUser.id],
   }),
 }));

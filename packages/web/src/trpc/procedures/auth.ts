@@ -21,6 +21,7 @@ import { z } from 'zod';
 
 import { emailSchema, loginSchema, registerSchema } from '@/schemas/auth';
 import { postUserRegistration, sendEmail } from '@/temporal';
+import { revokeApiKeysForUser } from '@/util/api-key';
 import { BannedError, login } from '@/util/auth';
 import {
   consumeAuthToken,
@@ -73,8 +74,8 @@ type PendingRegistration = z.infer<typeof PendingRegistrationSchema>;
 /**
  * Ends every way back into an account that existed before an inbox-proven
  * takeover (email sign-in into an unverified account, or password reset):
- * web sessions, first-party OIDC authorization codes and refresh tokens, and
- * optionally the password. Runs before the new session is issued.
+ * web sessions, API keys, first-party OIDC authorization codes and refresh
+ * tokens, and optionally the password. Runs before the new session is issued.
  *
  * Relying parties' own sessions (lets.bible's) are ended separately, after
  * the transaction commits, by `sendBackchannelLogout`. Already-issued access
@@ -98,6 +99,8 @@ async function revokeAccountCredentials(
     .where(
       and(eq(AppSession.appUserId, appUserId), isNull(AppSession.deletedAt)),
     );
+  // API keys act for the account without a session, so they end with them.
+  await revokeApiKeysForUser(tx, appUserId, now);
   // An unredeemed code would mint a fresh refresh-token family after this.
   await tx
     .delete(OidcAuthorizationCode)

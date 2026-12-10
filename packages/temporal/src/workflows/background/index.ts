@@ -40,6 +40,7 @@ export {
   cleanupStaleUploadStatesWorkflow,
   getCleanupProgressQuery,
 } from './cleanup-stale-upload-states';
+export { sweepAbandonedUploadsWorkflow } from './sweep-abandoned-uploads';
 export { createUploadRecordWorkflow } from './create-upload-record';
 export {
   type DeleteChannelProgressState,

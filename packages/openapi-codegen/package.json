@@ -1,0 +1,14 @@
+{
+  "name": "@letschurch/openapi-codegen",
+  "version": "0.0.0",
+  "private": true,
+  "description": "TypeScript types for the public API, generated from packages/web/openapi/api.json.",
+  "bin": {
+    "lc-openapi-typescript": "./bin.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "openapi-typescript": "7.13.0",
+    "typescript": "5.9.3"
+  }
+}

@@ -35,6 +35,13 @@ export const SCHEDULES: ScheduleDefinition[] = [
     spec: { intervals: [{ every: '5m' }] },
   },
   {
+    // Uploads from the public API / mirror extension whose file was never
+    // finished, and expired API idempotency records.
+    scheduleId: 'sweep-abandoned-uploads',
+    workflowType: 'sweepAbandonedUploadsWorkflow',
+    spec: { intervals: [{ every: '1h' }] },
+  },
+  {
     // Mondays 13:00 UTC: morning in the US.
     scheduleId: 'org-channel-link-digest',
     workflowType: 'organizationChannelLinkDigestWorkflow',

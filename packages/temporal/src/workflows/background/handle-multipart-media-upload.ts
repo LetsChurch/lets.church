@@ -9,7 +9,7 @@ import {
 
 import type * as activities from '../../activities/background';
 import { BACKGROUND_QUEUE, PRIORITY_USER } from '../../queues';
-import { uploadDoneSignal } from '../../refs';
+import { uploadDoneReceivedQuery, uploadDoneSignal } from '../../refs';
 import {
   CHANNEL_ID_KEY,
   CHANNEL_SLUG_KEY,
@@ -35,7 +35,7 @@ const {
   retry: { maximumAttempts: 5 },
 });
 
-export { uploadDoneSignal };
+export { uploadDoneReceivedQuery, uploadDoneSignal };
 
 export type HandleMultipartMediaUploadParams = {
   targetId: string;
@@ -77,12 +77,20 @@ export async function handleMultipartMediaUploadWorkflow(
     finalizingUserId = userId;
     requestedAt = incomingRequestedAt;
   });
+  // Set only once the wait below ends with a completion, so a signal that
+  // arrives after the timeout (while the upload is being aborted) doesn't
+  // count. Lets the web server tell a completing upload from a waiting one
+  // before it cancels, or when a completion is retried. Queries don't touch
+  // history, so this needs no patch.
+  let completing = false;
+  setHandler(uploadDoneReceivedQuery, () => completing);
 
   // Surface the live stage in the Temporal UI User Metadata tab.
   setCurrentDetails('Waiting for upload to finish');
   await condition(() => !!eTags, '1d');
 
   if (eTags && finalizingUserId) {
+    completing = true;
     setCurrentDetails('Finalizing upload');
     if (postProcess === 'media') {
       await finalizeUploadRecord(targetId, finalizingUserId, s3UploadKey);

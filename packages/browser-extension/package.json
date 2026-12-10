@@ -1,10 +1,11 @@
 {
   "name": "@letschurch/browser-extension",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev": "wxt",
+    "generate:api": "lc-openapi-typescript ../web/openapi/api.json src/lib/api.gen.ts",
     "dev:firefox": "wxt -b firefox --mv3",
     "build:chrome": "wxt build",
     "build:firefox": "wxt build -b firefox --mv3",
@@ -12,6 +13,7 @@
     "postinstall": "wxt prepare",
     "test": "vitest",
     "check": "pnpm run /^check:/",
+    "check:api": "lc-openapi-typescript ../web/openapi/api.json src/lib/api.gen.ts --check",
     "check:fmt": "oxfmt --check",
     "check:lint": "oxlint",
     "check:ts": "tsc --noEmit",
@@ -20,13 +22,13 @@
   },
   "dependencies": {
     "@base-ui/react": "catalog:",
-    "@trpc/client": "catalog:",
+    "openapi-fetch": "catalog:",
     "p-retry": "catalog:",
     "react": "catalog:",
-    "react-dom": "catalog:",
-    "superjson": "catalog:"
+    "react-dom": "catalog:"
   },
   "devDependencies": {
+    "@letschurch/openapi-codegen": "workspace:*",
     "@tailwindcss/vite": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",

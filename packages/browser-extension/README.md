@@ -17,20 +17,28 @@ studio.content (shadow-root UI)
   ├─ reads selection / current video
   ├─ get_creator_videos (Studio API) ──▶ title, description, length,
   │                                      publish time, downloadUrl
-  └─ Mirror dialog ─── lc:* messages ──▶ background ──── tRPC ────────▶ dashboard.mirror.getContext
-                                                                        dashboard.mirror.findDuplicates
+  └─ Mirror dialog ─── lc:* messages ──▶ background ── /api/v1 ───────▶ GET /me
+                                                                        POST …/uploads/find-duplicates
                        queue:enqueue ──▶ storage.local job:<id>
                                          queue page (runner)
                                            ├─ fetch download_my_video (→ *.c.youtube.com)
-                                           ├─ createUpload ───────────▶ record + presigned parts
-                                           ├─ thumbnail (i9.ytimg.com) ─▶ createThumbnailUpload → PUT → finalize
+                                           ├─ POST …/uploads ─────────▶ record + presigned parts
+                                           ├─ thumbnail (i9.ytimg.com) ─▶ POST …/thumbnail → PUT → …/thumbnail/complete
                                            ├─ PUT 10 MB parts ────────▶ ingest bucket (S3)
-                                           └─ finalizeUpload ─────────▶ processing workflow
+                                           └─ POST …/complete ────────▶ processing workflow
 ```
 
-- **Auth** rides your normal Let's Church sign-in (`lc-session` cookie); the
-  extension has host permissions for the site. Sign in on the site, then use the
-  extension. See `docs/security.md` → "Browser extension clients".
+- **API**: the public REST API (`docs/api.md`). `src/lib/api.gen.ts` holds its
+  types, generated from `packages/web/openapi/api.json` by `pnpm generate:api`;
+  `pnpm check` fails when it's stale, so an API change that breaks the
+  extension fails its typecheck. Creates send an `idempotencyKey`, and the
+  client retries network errors, 5xx and 429.
+- **Auth**: OAuth (code + PKCE) against Let's Church's OIDC provider as client
+  `lets.church-mirror`, through `identity.launchWebAuthFlow` (`src/lib/auth.ts`).
+  **Connect** in the popup or the Mirror dialog; if you're signed in on the
+  site it completes without a prompt. Tokens live in `storage.local`;
+  **Disconnect** forgets them and revokes the grant on the server. See `docs/security.md` → "Browser extension
+  clients".
 - **Studio data** comes from Studio's internal `creator/get_creator_videos`
   API, called from the content script with Studio's own config (`ytcfg`) and a
   `SAPISIDHASH` header. It is undocumented; everything that knows its shape is
@@ -68,6 +76,16 @@ pnpm check                        # tsc + oxlint + oxfmt
 
 `WXT_LC_URL` defaults to `https://lets.church`; it sets both the API base URL
 and the extension's host permission.
+
+Sign-in needs the build's redirect URI registered on the server
+(`OIDC_CLIENT_LETS_CHURCH_MIRROR_REDIRECT_URIS`, exact match). Builds against a
+dev stack carry a public manifest `key` that pins the Chrome ID to
+`hnamoncpeecambbfkndpejjhlkbgooei`, whose URI is the server's dev default, so
+Chrome dev builds connect with no setup. For Firefox (or any other ID), open
+the popup's **Connection details** and add the URL shown there to that
+variable.
+
+After the API changes: `pnpm generate:api`.
 
 To load a build by hand: `pnpm build:chrome` → `chrome://extensions` →
 Developer mode → **Load unpacked** → `.output/chrome-mv3`. For Firefox,

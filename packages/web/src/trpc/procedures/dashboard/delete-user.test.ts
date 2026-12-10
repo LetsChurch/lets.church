@@ -1,4 +1,5 @@
 import {
+  AppApiKey,
   AppSession,
   AppUser,
   OidcAuthorizationCode,
@@ -9,6 +10,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { deleteUserAccount } from './delete-user';
 
 const mocks = vi.hoisted(() => ({
+  apiKeySet: vi.fn(),
+  apiKeyWhere: vi.fn(),
   authorizationCodeWhere: vi.fn(),
   delete: vi.fn(),
   refreshSet: vi.fn(),
@@ -51,12 +54,20 @@ beforeEach(() => {
   mocks.delete.mockReturnValue({ where: mocks.authorizationCodeWhere });
   mocks.refreshWhere.mockResolvedValue([]);
   mocks.refreshSet.mockReturnValue({ where: mocks.refreshWhere });
+  mocks.apiKeyWhere.mockResolvedValue([]);
+  mocks.apiKeySet.mockReturnValue({ where: mocks.apiKeyWhere });
   mocks.update
     .mockReturnValueOnce({ set: mocks.userSet })
     .mockReturnValueOnce({ set: mocks.sessionSet })
-    .mockReturnValueOnce({ set: mocks.refreshSet });
+    .mockReturnValueOnce({ set: mocks.refreshSet })
+    .mockReturnValueOnce({ set: mocks.apiKeySet });
   mocks.transaction.mockImplementation(async (callback) =>
-    callback({ delete: mocks.delete, update: mocks.update }),
+    callback({
+      delete: mocks.delete,
+      update: mocks.update,
+      // revokeApiKeysForUser takes the shared per-user advisory lock first.
+      execute: vi.fn(),
+    }),
   );
 });
 
@@ -71,10 +82,12 @@ describe('deleteUserAccount', () => {
     expect(mocks.update).toHaveBeenNthCalledWith(2, AppSession);
     expect(mocks.delete).toHaveBeenCalledWith(OidcAuthorizationCode);
     expect(mocks.update).toHaveBeenNthCalledWith(3, OidcRefreshToken);
+    expect(mocks.update).toHaveBeenNthCalledWith(4, AppApiKey);
 
     const userUpdate = mocks.userSet.mock.calls[0]?.[0];
     const sessionUpdate = mocks.sessionSet.mock.calls[0]?.[0];
     const refreshUpdate = mocks.refreshSet.mock.calls[0]?.[0];
+    const apiKeyUpdate = mocks.apiKeySet.mock.calls[0]?.[0];
     expect(userUpdate).toEqual({
       deletedAt: expect.any(Date),
       updatedAt: expect.any(Date),
@@ -82,6 +95,7 @@ describe('deleteUserAccount', () => {
     expect(userUpdate.deletedAt).toBe(userUpdate.updatedAt);
     expect(sessionUpdate).toEqual({ deletedAt: userUpdate.deletedAt });
     expect(refreshUpdate).toEqual({ revokedAt: userUpdate.deletedAt });
+    expect(apiKeyUpdate).toEqual({ revokedAt: userUpdate.deletedAt });
   });
 
   it('rejects self-deletion before opening a transaction', async () => {

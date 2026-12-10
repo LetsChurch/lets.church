@@ -46,6 +46,7 @@ export const Route = createFileRoute('/media/$mediaId/transcript.json')({
           resHeaders: new Headers(),
           isSiteAdmin: session?.appUser?.role === 'ADMIN',
           rateLimitSubject: null,
+          omitProcedureInputFromLogs: false,
         };
 
         if (!(await canViewMediaById(mediaId, ctx))) {

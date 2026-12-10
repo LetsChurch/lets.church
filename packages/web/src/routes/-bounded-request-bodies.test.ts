@@ -10,6 +10,7 @@ const {
   mintAccessToken,
   mintIdToken,
   osSearch,
+  revokeRefreshToken,
   rotateRefreshToken,
 } = vi.hoisted(() => ({
   accessControlFilter: vi.fn(),
@@ -21,6 +22,7 @@ const {
   mintAccessToken: vi.fn(),
   mintIdToken: vi.fn(),
   osSearch: vi.fn(),
+  revokeRefreshToken: vi.fn(),
   rotateRefreshToken: vi.fn(),
 }));
 
@@ -42,6 +44,7 @@ vi.mock('@/util/oidc/tokens', () => ({
   mintAccessToken,
   mintIdToken,
   mintRefreshToken: vi.fn(),
+  revokeRefreshToken,
   rotateRefreshToken,
 }));
 
@@ -74,6 +77,10 @@ import {
   MEDIA_FOR_VERSE_MAX_BODY_BYTES,
   Route as MediaForVerseRoute,
 } from './api/internal/media-for-verse';
+import {
+  OIDC_REVOKE_MAX_BODY_BYTES,
+  Route as OidcRevokeRoute,
+} from './oidc.revoke';
 import {
   OIDC_TOKEN_MAX_BODY_BYTES,
   Route as OidcTokenRoute,
@@ -357,6 +364,51 @@ describe('OIDC token body boundary', () => {
       error: 'invalid_client',
     });
     expect(getClient).not.toHaveBeenCalled();
+  });
+});
+
+describe('OIDC revocation', () => {
+  const revoke = (body: string) =>
+    handlers(OidcRevokeRoute).POST({
+      request: new Request('https://example.com/oidc/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body,
+      }),
+    });
+
+  it("revokes the client's refresh token and answers 200", async () => {
+    revokeRefreshToken.mockReset().mockResolvedValue(undefined);
+    const response = await revoke(
+      'client_id=test-client&token=rt&token_type_hint=refresh_token',
+    );
+    expect(response.status).toBe(200);
+    expect(revokeRefreshToken).toHaveBeenCalledWith('rt', 'test-client');
+  });
+
+  it('refuses an unknown client', async () => {
+    getClient.mockReturnValueOnce(null);
+    revokeRefreshToken.mockReset();
+    const response = await revoke('client_id=nope&token=rt');
+    expect(response.status).toBe(401);
+    await expect(response.json()).resolves.toMatchObject({
+      error: 'invalid_client',
+    });
+    expect(revokeRefreshToken).not.toHaveBeenCalled();
+  });
+
+  it('requires a token', async () => {
+    const response = await revoke('client_id=test-client');
+    expect(response.status).toBe(400);
+  });
+
+  it('rejects an oversized body', async () => {
+    revokeRefreshToken.mockReset();
+    const response = await revoke(
+      `client_id=test-client&token=${'x'.repeat(OIDC_REVOKE_MAX_BODY_BYTES)}`,
+    );
+    expect(response.status).toBe(413);
+    expect(revokeRefreshToken).not.toHaveBeenCalled();
   });
 });
 

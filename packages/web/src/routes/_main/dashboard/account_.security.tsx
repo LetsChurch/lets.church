@@ -5,6 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { createFileRoute, redirect } from '@tanstack/react-router';
 
+import { ApiKeysPanel } from '@/components/api-keys-panel';
 import { Button, Text, Title } from '@/components/ui';
 import { useAppForm } from '@/components/ui/form';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
@@ -22,7 +23,10 @@ export const Route = createFileRoute('/_main/dashboard/account_/security')({
     }
   },
   loader: async ({ context: { queryClient, trpc } }) => {
-    await queryClient.ensureQueryData(trpc.account.getSecurity.queryOptions());
+    await Promise.all([
+      queryClient.ensureQueryData(trpc.account.getSecurity.queryOptions()),
+      queryClient.ensureQueryData(trpc.apiKeys.list.queryOptions()),
+    ]);
     return {
       backNavigation: {
         label: 'Account Settings',
@@ -157,6 +161,8 @@ function SecurityPage() {
             </div>
           </form>
         </div>
+
+        <ApiKeysPanel />
 
         <div className="dashboard-panel p-5">
           <div className="mb-2.5 flex flex-wrap items-start justify-between gap-4">

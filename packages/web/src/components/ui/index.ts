@@ -9,6 +9,7 @@ export { Alert, Badge, Loader, LoadingOverlay } from './feedback';
 export type { SelectData, SelectGroup, SelectOption } from './input';
 export {
   Checkbox,
+  CheckboxGroup,
   InputWrapper,
   MultiSelect,
   PasswordInput,

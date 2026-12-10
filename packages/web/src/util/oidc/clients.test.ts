@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 
 import {
   filterScope,
@@ -80,5 +80,45 @@ describe('filterScope', () => {
 
   test('collapses to just openid when nothing else is allowed', () => {
     expect(filterScope(client, 'admin')).toBe('openid');
+  });
+});
+
+describe('lets.church-mirror redirect URIs', () => {
+  const ENV = 'OIDC_CLIENT_LETS_CHURCH_MIRROR_REDIRECT_URIS';
+  const DEV_REDIRECT =
+    'https://hnamoncpeecambbfkndpejjhlkbgooei.chromiumapp.org/';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  async function mirrorRedirects(webUrl: string | undefined) {
+    vi.stubEnv('WEB_URL', webUrl);
+    vi.stubEnv(ENV, undefined);
+    vi.resetModules();
+    const { getClient } = await import('./clients');
+    return getClient('lets.church-mirror')?.redirectUris;
+  }
+
+  test('uses the dev extension redirect on a local origin', async () => {
+    expect(await mirrorRedirects('https://api-bridge.lc.localhost')).toEqual([
+      DEV_REDIRECT,
+    ]);
+  });
+
+  test('has no redirect URI elsewhere without the env override', async () => {
+    expect(await mirrorRedirects('https://lets.church')).toEqual([]);
+    expect(await mirrorRedirects(undefined)).toEqual([]);
+  });
+
+  test('takes the env override anywhere', async () => {
+    vi.stubEnv(ENV, 'https://abc.chromiumapp.org/');
+    vi.stubEnv('WEB_URL', 'https://lets.church');
+    vi.resetModules();
+    const { getClient } = await import('./clients');
+    expect(getClient('lets.church-mirror')?.redirectUris).toEqual([
+      'https://abc.chromiumapp.org/',
+    ]);
   });
 });

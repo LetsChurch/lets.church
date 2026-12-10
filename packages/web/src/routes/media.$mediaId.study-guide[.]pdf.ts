@@ -66,6 +66,7 @@ export const Route = createFileRoute('/media/$mediaId/study-guide.pdf')({
           resHeaders: new Headers(),
           isSiteAdmin: session?.appUser?.role === 'ADMIN',
           rateLimitSubject: null,
+          omitProcedureInputFromLogs: false,
         };
         if (!(await canViewMediaById(mediaId, ctx))) {
           return notFound();

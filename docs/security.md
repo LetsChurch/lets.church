@@ -172,6 +172,8 @@ slightly-different copy is how a fix silently regresses at one call site.
 | 6 — AI quota admission       | `enforceAiRateLimit`                                                           | `packages/web/src/ai/abuse-control.ts`                                              |
 | 7 — open-redirect            | `safeRedirect`                                                                 | `packages/web/src/util/safe-redirect.ts`                                            |
 | CSRF (cookie POSTs)          | `isAllowedPostOrigin`                                                          | `packages/web/src/util/request-origin.ts`                                           |
+| API keys                     | `findApiKeyPrincipal`, `revokeApiKeysForUser`                                  | `packages/web/src/util/api-key.ts`                                                  |
+| Public API request context   | `authenticateApiRequest`, `buildApiContext`, `apiProcedure`                    | `packages/web/src/api/auth.ts`, `packages/web/src/api/procedure.ts`                 |
 
 The pure helpers above are covered by unit tests in the matching `*.test.ts`
 files; run `pnpm --filter @letschurch/web test` / `--filter @letschurch/temporal`.
@@ -215,9 +217,47 @@ error, or unparseable payload degrades to an empty result, never a thrown error.
 ## Browser extension clients
 
 The YouTube Studio mirror extension (`packages/browser-extension`) is a
-first-party client that calls `/trpc` **with the user's normal `lc-session`
-cookie**. The browser attaches it because the user installed the extension
-with host permissions for the site; there is no separate token or OIDC client.
+first-party client of the **public API** (`/api/v1`, see "Public API"). From
+0.2.0 it signs in as the OIDC client `lets.church-mirror`: authorization code +
+PKCE through `identity.launchWebAuthFlow`, then bearer access tokens. It never
+uses the `lc-session` cookie.
+
+- **OIDC client.** Allowed scopes are `openid offline_access account:read
+  uploads:read uploads:write`. Redirect URIs are the browsers'
+  per-extension ones (`https://<id>.chromiumapp.org/`, Firefox's
+  `extensions.allizom.org` URL), matched exactly. That matters more than
+  usual: consent is implicit for first-party clients, so any extension whose
+  redirect URI were accepted could silently obtain tokens for a signed-in
+  user. Production lists the store builds' URIs in
+  `OIDC_CLIENT_LETS_CHURCH_MIRROR_REDIRECT_URIS`. The in-code default is the
+  dev Chrome build, whose ID is pinned by a public `key` that only dev-stack
+  builds carry; since anyone can load an extension with that key, the
+  default applies only when `WEB_URL` is a local origin, and anywhere else
+  without the variable the client has no redirect URI and can't sign in.
+- **Tokens.** The refresh token (rotating, four weeks) and the access token
+  (ten minutes) are kept in `storage.local`, which only the extension can
+  read. Refreshes are serialized across extension contexts with a Web Lock,
+  because presenting a rotated-out refresh token revokes the whole family.
+  The one exception, for every OIDC client: for 30 seconds after a rotation
+  (Okta's default; RFC 9700 sets no window), the token just rotated away may
+  be presented again while its successor is still unused, which covers a
+  refresh whose response was lost. The unused successor is revoked and
+  replaced, so one live token remains; once the successor has been used, or
+  after the window, it is reuse as before. Password reset, ban and account
+  deletion revoke the refresh tokens like any OIDC client's. Disconnecting
+  forgets the tokens locally and then revokes the family at the provider's
+  RFC 7009 endpoint (`/oidc/revoke`, listed in discovery). That call is best
+  effort: offline, the refresh token stays valid until it expires or one of
+  those events. Access tokens are stateless JWTs and lapse within ten
+  minutes either way.
+- **Retries.** The client retries network errors, 5xx and 429; creates carry
+  an `idempotencyKey`, so a retry can't create a second upload. Completing a
+  handle that already completed succeeds without signalling again, so a
+  retried `/complete` whose first response was lost doesn't fail the job.
+
+**Older builds (≤ 0.1.x)** still call `dashboard.mirror.*` on `/trpc` with the
+session cookie, and the rules below keep that path safe until they're gone.
+The API calls the same procedures, so the rules apply to both.
 
 - **Origin gate (CSRF defense-in-depth).** `handleTrpcRequest` rejects any POST
   whose `Origin` is a foreign web origin (`isAllowedPostOrigin`). Allowed: no
@@ -230,8 +270,31 @@ with host permissions for the site; there is no separate token or OIDC client.
   an upload _with_ its metadata, mirroring `importMedia`. Finalize and abort only
   act on a record the caller created, in that channel, that isn't finalized, and
   whose S3 key is prefixed by that record's id, so a client can't complete or
-  cancel someone else's upload with a guessed key. The same rule gates
-  `createThumbnailUpload` / `abortThumbnailUpload` (a thumbnail for the
+  cancel someone else's upload with a guessed key. Media vs thumbnail handles
+  are further bound by key path (`<id>/<uuid>` vs `<id>/thumbnail/<uuid>`):
+  `abortUpload` rejects thumbnail keys, and `finalizeThumbnailUpload` /
+  `abortThumbnailUpload` reject media keys, so a client can't cancel the wrong
+  MPU by posting to the other route. `finalizeUpload` accepts either kind
+  under the record's prefix, because 0.1.x builds put thumbnails under the
+  media prefix; the API checks the kind itself before calling it. Abort also
+  requires the handle to name this record's Temporal multipart workflow
+  (`UploadId` attribute): one that isn't this record's, or that doesn't
+  exist, returns `NOT_FOUND` and deletes nothing. One that has already closed
+  (timed out) still proceeds to the storage abort and record delete, so a late
+  or retried abort cleans up. So does a missing workflow on a record older
+  than two days: its workflow has given up and aborted its S3 upload by then
+  whatever the handle, and may have aged out of Temporal, so the caller's own
+  stale pending record can still be removed. Abort first asks the workflow (the `uploadDoneReceived`
+  query, 3 s limit) whether it has started completing; if so it isn't stopped
+  and the abort returns `CONFLICT`, because terminating it mid-completion
+  would leave the stored object with no `UploadState` row. A completion
+  landing between that answer and the terminate can still be cut short (one
+  Temporal round trip). Only a running or successfully completed workflow
+  counts; one that failed after starting stored nothing and can be aborted.
+  With no worker to answer in time, abort keeps the old behavior. A media abort retried while the
+  caller's own record is tombstoned returns success; a retry racing the first
+  can start a second delete workflow, which only repeats idempotent steps.
+  The same ownership rule gates `createThumbnailUpload` (a thumbnail for the
   caller's own pending mirror only).
 - **Bounds.** Title/description/filename/mime are capped and allow-listed;
   `bytes` is capped at the multipart ceiling; the duplicate check takes at most
@@ -306,6 +369,117 @@ goes through `escapeHtml`. Responses may be cached for an hour
 author and thumbnail URL can linger in consumers for up to that long. Playback
 stops at once: the iframe loads `/embed/media/<id>`, which checks visibility on
 every load.
+
+---
+
+## Public API (`/api/v1`)
+
+`packages/web/src/api/` serves the public REST API: scripts, integrations and
+(next) the native apps. `docs/api.md` is the guide;
+`packages/web/openapi/api.json` is the contract, generated from the router and
+kept current by `check:openapi`. It is a tRPC router (`apiRouter`) served over
+REST by `trpc-to-openapi`, so the documented schema and the validation that
+runs are the same zod schemas. `apiRouter` is separate from `appRouter`: none
+of its procedures is reachable through `/trpc`, and no `appRouter` procedure is
+reachable through `/api/v1`.
+
+**API keys** (`util/api-key.ts`, table `app_api_key`):
+
+- A key is `lc_` plus 32 random bytes. Only its SHA-256 hash is stored, with
+  the first 8 characters kept for display. The full key is returned once, by
+  `apiKeys.create`, and can't be shown again; a lost key is replaced, not
+  recovered.
+- Keys belong to an account. The owner creates and deletes them on the account
+  Security page (`apiKeys.list` / `create` / `revoke`, all `authProcedure`, all
+  scoped to `ctx.session.appUserId`; someone else's key id answers
+  `NOT_FOUND`). An account holds at most 10 usable keys, creation is
+  token-bucket limited per user, and a key may be given an expiry.
+- A key carries **scopes** (`app_api_key.scopes`, catalog in `api/scopes.ts`,
+  at least one) and optionally a **channel list** (`channel_ids`; null means
+  every channel its owner can upload to). `apiKeys.create` checks that the
+  owner can upload to (or administers) each listed channel. A scope removed
+  from the catalog later grants nothing.
+- A key is checked on every request: deleting it, its expiry passing, or its
+  owner being banned or deleted takes effect on the next call
+  (`findApiKeyPrincipal`). There is no cache to wait out.
+- `revokeApiKeysForUser` runs wherever the account's other credentials are
+  revoked: in `revokeAccountCredentials` (password reset, email sign-in
+  takeover), when the account is deleted, and when an admin bans the user.
+  Call it from any new place that revokes sessions. A ban must revoke keys
+  (not only rely on `bannedAt`), so an unban cannot revive them. Creation and
+  account-wide revocation share a per-user advisory lock
+  (`lockApiKeysForUser`); `apiKeys.create` also re-checks that the initiating
+  session is still alive inside that locked transaction, so a create that
+  authenticated before recovery cannot mint a key after sessions and keys
+  were revoked.
+
+**OAuth access tokens.** The same header also accepts an access token from
+our OIDC provider (`util/oidc`). It must verify (ES256, our issuer, audience,
+`token_use: access`) and carry at least one API scope; a sign-in-only token
+(`openid profile email`) is refused. The owner is read fresh on every request,
+so a ban or deletion applies at once. API scopes are in `SUPPORTED_SCOPES` but
+not in any client's default scopes: a client gets them only when its
+configuration lists them. Tokens have no channel restriction.
+
+**Authentication** (`api/auth.ts`). The credential travels only in
+`Authorization: Bearer`. The endpoint never reads the `lc-session` cookie, so a
+cross-site request can't act as a signed-in user and no Origin check is needed.
+`handler.server.ts` authenticates before the bridge routes the request or reads
+the body: without a working credential, every path answers the same 401 (with
+`WWW-Authenticate`) and no body is buffered.
+
+**Authorization (principle 4).** `buildApiContext` builds a tRPC context for the
+credential's owner, and each API procedure calls the existing
+`dashboard.mirror.*` / `dashboard.channels.*` procedures through
+`appRouter.createCaller(ctx)`, the same pattern as `/mcp`. Channel membership,
+per-upload ownership, input bounds and per-user limits are therefore the
+existing ones, enforced in one place. A credential is narrower than its owner's
+session:
+
+- **No site-admin reach.** The context always has `isSiteAdmin: false` and role
+  `USER`, so a site admin's key is held to channel membership like any other.
+- **Scopes.** Every API procedure is built on `apiProcedure`, which requires
+  the scope named in its `meta.scope` and fails closed (500, never reached)
+  for a procedure that names none.
+- **Channel restriction.** `apiProcedure` also checks any `channelId` in the
+  raw input against the key's channel list before the procedure runs; a
+  channel outside it answers `NOT_FOUND`, like one the owner can't see.
+- **A fixed surface.** Only `apiRouter`'s procedures exist. Account settings,
+  key management, channel administration and everything else stay
+  unreachable with a credential.
+
+The procedures receive a copy of the request without its `Authorization` and
+`Cookie` headers.
+
+**Bounds (principles 1, 6).** Bodies are capped at 1 MiB
+(`API_MAX_BODY_BYTES`) and parsed with strict zod schemas (`api/schemas.ts`)
+that reject unknown fields. Only failed authentications are charged to a
+per-IP budget (a burst of 20, one more every 30 seconds; past it, 429 with
+`Retry-After`), so a working credential is never blocked by bad requests from
+the same network. Each credential has its own request budget (120 burst, 2/s),
+under the procedures' existing per-user upload limits.
+
+**Retries.** Creating an upload, thumbnail, series or speaker accepts an
+`idempotencyKey` (`api/idempotency.ts`, table `api_idempotency_record`, unique
+per owner + procedure + key, 24 hours). A retry replays the stored result
+(re-presigning upload URLs) instead of creating a duplicate; a different body
+under the same key is 422. Records hold ids and object keys, never URLs.
+
+**Abandoned uploads.** An upload created with its multipart upload (API or
+mirror extension) gets `upload_record.abandon_after` (two days). The hourly
+`sweepAbandonedUploadsWorkflow` deletes unfinalized uploads past it through
+`deleteUploadWorkflow`, releasing their storage, and drops expired idempotency
+records. Dashboard drafts and live broadcasts leave the column null and are
+never swept.
+
+**Logging (principle 5).** The handler logs method, path, status and duration.
+The credential, the query string and bodies are never logged; key management
+logs the key's id only. The API context sets `omitProcedureInputFromLogs` so
+procedures invoked through `createCaller` log `[omitted]` instead of redacted
+inputs (which would still include descriptions, multipart handles and ETags).
+Responses are `Cache-Control: no-store` (they carry presigned upload URLs).
+Error bodies are `{ code, message, issues? }`; a 500 always carries a generic
+message, never the error's own (it can name tables, hosts or SQL).
 
 ---
 
@@ -486,5 +660,10 @@ When adding or changing an endpoint or a render path, ask:
 - [ ] New cookie-authenticated POST surface or new non-browser client? → it
       goes through `handleTrpcRequest`'s Origin gate (`isAllowedPostOrigin`);
       don't add a parallel route that skips it.
+- [ ] New public API operation? → an `apiProcedure` in `api/router.ts` with
+      a `meta.scope` (add a scope to `api/scopes.ts` if none fits) that calls
+      an existing procedure through the caller; run `generate:openapi`. Don't
+      accept an API credential anywhere else. Revoking an account's sessions
+      somewhere new? → also call `revokeApiKeysForUser`.
 - [ ] A control like the above already exists? → reuse it, don't fork it.
       (principle 8)

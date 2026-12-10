@@ -42,7 +42,11 @@ export function createMemoryTokenBucketStore(
         (previous?.tokens ?? capacity) + elapsedSeconds * refillTokensPerSecond,
       );
       const allowed = available >= cost;
-      const remainingTokens = allowed ? available - cost : available;
+      // Clamp after spend/refund: a negative cost (refund) must not grow the
+      // bucket above capacity.
+      const remainingTokens = allowed
+        ? Math.min(capacity, available - cost)
+        : available;
 
       buckets.delete(key);
       if (!previous && buckets.size >= maxEntries) {

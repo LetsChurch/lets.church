@@ -11,7 +11,7 @@ export const MIRROR_TITLE_MAX = 255;
 export const MIRROR_DESCRIPTION_MAX = 10_000;
 export const MIRROR_DUPLICATE_CANDIDATES_MAX = 100;
 // 10 MB parts × S3's 10,000-part limit, matching `multipartUploadSchema`.
-const MIRROR_MAX_BYTES = 10_000_000 * 10_000;
+export const MIRROR_MAX_BYTES = 10_000_000 * 10_000;
 // YouTube's own thumbnail limit is 2 MB at upload; the max-res renditions
 // Studio serves are well under that. Leave headroom, but stay small.
 export const MIRROR_THUMBNAIL_MAX_BYTES = 20_000_000;

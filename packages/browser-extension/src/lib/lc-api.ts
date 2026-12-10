@@ -1,35 +1,118 @@
 /**
- * Let's Church API client. Calls `dashboard.mirror.*` on the web app's tRPC
- * endpoint, authenticated by the user's normal `lc-session` cookie (the
- * extension has host permissions for the site, so the browser attaches it).
+ * Let's Church API client: the public REST API (`/api/v1`, docs/api.md),
+ * authenticated with an OAuth access token from `auth.ts`. Request and
+ * response types come from `api.gen.ts`, generated from the API's OpenAPI
+ * document (`pnpm generate:api`), so a change to the API that breaks this
+ * client fails `check:ts` instead of failing in users' browsers.
  *
  * Runs only in extension contexts (background, queue page, popup) — a Studio
  * content script can't reach lets.church directly, so it goes through the
  * background (see `messages.ts`).
  *
- * The types below mirror `packages/web/src/trpc/procedures/dashboard/mirror.ts`
- * and its schemas; keep them in sync.
+ * Every call retries network failures, 5xx and 429 (honouring Retry-After).
+ * That is safe because the calls that create something carry an
+ * `idempotencyKey`, so a retry returns the first result instead of creating a
+ * second upload; everything else is naturally repeatable.
  */
-import {
-  createTRPCUntypedClient,
-  httpLink,
-  TRPCClientError,
-} from '@trpc/client';
-import superjson from 'superjson';
+import createClient from 'openapi-fetch';
+import pRetry, { AbortError } from 'p-retry';
 
+import type { components, paths } from './api.gen';
+import { getAccessToken, isConnected, NotSignedInError } from './auth';
 import { LC_URL } from './config';
 import type { DuplicateMatch, LcContext, LcVisibility } from './types';
 
-const client = createTRPCUntypedClient({
-  links: [
-    httpLink({
-      url: `${LC_URL}/trpc`,
-      transformer: superjson,
-      fetch: (url, init) =>
-        fetch(url, { ...(init as RequestInit), credentials: 'include' }),
-    }),
-  ],
+export { NotSignedInError } from './auth';
+
+const RETRIES = 4;
+const MAX_RETRY_AFTER_MS = 60_000;
+
+const client = createClient<paths>({ baseUrl: `${LC_URL}/api/v1` });
+
+client.use({
+  async onRequest({ request }) {
+    request.headers.set('authorization', `Bearer ${await getAccessToken()}`);
+    return request;
+  },
 });
+
+type ApiErrorBody = { code?: string; message?: string };
+
+/** A non-2xx answer from the API. */
+export class ApiError extends Error {
+  override name = 'ApiError';
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+type Result<T> = { data?: T; error?: unknown; response: Response };
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Run one API call with retries. `request` is called again for each attempt.
+ * A 401 forces one token refresh (the token may have been revoked early or
+ * the clock is off) before giving up.
+ */
+async function call<T>(
+  request: () => Promise<Result<T>>,
+  { conflictIsRetryable = false } = {},
+): Promise<T> {
+  let refreshed = false;
+  return pRetry(
+    async () => {
+      let result: Result<T>;
+      try {
+        result = await request();
+      } catch (err) {
+        // Not connected / connection ended: no retry will fix it.
+        if (err instanceof NotSignedInError) throw new AbortError(err);
+        throw err;
+      }
+      const { data, error, response } = result;
+      if (response.ok) return data as T;
+
+      const body = (error ?? {}) as ApiErrorBody;
+      const failure = new ApiError(
+        response.status,
+        body.code,
+        body.message ?? `Let's Church answered ${response.status}.`,
+      );
+
+      if (response.status === 401 && !refreshed) {
+        refreshed = true;
+        await getAccessToken({ force: true });
+        throw failure;
+      }
+      if (response.status === 429) {
+        const seconds = Number(response.headers.get('retry-after'));
+        await sleep(
+          Math.min(
+            Number.isFinite(seconds) ? seconds * 1000 : 1000,
+            MAX_RETRY_AFTER_MS,
+          ),
+        );
+        throw failure;
+      }
+      // 409 on an idempotent create: the first attempt is still running.
+      if (
+        response.status >= 500 ||
+        (conflictIsRetryable && response.status === 409)
+      ) {
+        throw failure;
+      }
+      throw new AbortError(failure);
+    },
+    { retries: RETRIES },
+  );
+}
 
 export type MultipartTarget = {
   uploadId: string;
@@ -39,21 +122,29 @@ export type MultipartTarget = {
   urls: Array<string>;
 };
 
-export class NotSignedInError extends Error {
-  override name = 'NotSignedInError';
+function toTarget(
+  uploadId: string,
+  multipart: components['schemas']['Multipart'],
+): MultipartTarget {
+  return {
+    uploadId,
+    s3UploadId: multipart.id,
+    s3UploadKey: multipart.key,
+    partSize: multipart.partSize,
+    urls: multipart.partUrls,
+  };
 }
 
-/** Turn tRPC errors into messages a person can act on. */
+/** Turn API errors into messages a person can act on. */
 export function describeApiError(err: unknown): string {
   if (err instanceof NotSignedInError) {
     return err.message;
   }
-  if (err instanceof TRPCClientError) {
-    const code = (err.data as { code?: string } | undefined)?.code;
-    if (code === 'UNAUTHORIZED') {
-      return "You're not signed in to Let's Church (or can't upload to this channel).";
+  if (err instanceof ApiError) {
+    if (err.status === 401) {
+      return "Your Let's Church connection has ended. Connect again from the extension's menu.";
     }
-    if (code === 'FORBIDDEN') {
+    if (err.status === 403) {
       return "You don't have permission to upload to this channel.";
     }
     return err.message;
@@ -67,27 +158,28 @@ export function describeApiError(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-function isUnauthorized(err: unknown) {
-  return (
-    err instanceof TRPCClientError &&
-    (err.data as { code?: string } | undefined)?.code === 'UNAUTHORIZED'
-  );
-}
+const uploadPath = '/channels/{channelId}/uploads/{uploadId}' as const;
 
 export const lcApi = {
-  /** `null` when not signed in. */
+  /** `null` when the extension isn't connected. */
   async getContext(): Promise<LcContext | null> {
+    if (!(await isConnected())) {
+      return null;
+    }
     try {
-      return (await client.query('dashboard.mirror.getContext')) as LcContext;
+      return await call(() => client.GET('/me'));
     } catch (err) {
-      if (isUnauthorized(err)) {
+      if (
+        err instanceof NotSignedInError ||
+        (err instanceof ApiError && err.status === 401)
+      ) {
         return null;
       }
       throw err;
     }
   },
 
-  findDuplicates(input: {
+  async findDuplicates(input: {
     channelId: string;
     candidates: Array<{
       key: string;
@@ -97,12 +189,26 @@ export const lcApi = {
       originalFileName: string | null;
     }>;
   }): Promise<Record<string, DuplicateMatch>> {
-    return client.query('dashboard.mirror.findDuplicates', input) as Promise<
-      Record<string, DuplicateMatch>
-    >;
+    const { matches } = await call(() =>
+      client.POST('/channels/{channelId}/uploads/find-duplicates', {
+        params: { path: { channelId: input.channelId } },
+        body: {
+          candidates: input.candidates.map((c) => ({
+            key: c.key,
+            title: c.title,
+            publishedAt: c.publishedAt.toISOString(),
+            ...(c.lengthSeconds !== null
+              ? { lengthSeconds: c.lengthSeconds }
+              : {}),
+            ...(c.originalFileName ? { fileName: c.originalFileName } : {}),
+          })),
+        },
+      }),
+    );
+    return Object.fromEntries(matches.map(({ key, ...match }) => [key, match]));
   },
 
-  createUpload(input: {
+  async createUpload(input: {
     channelId: string;
     title: string;
     description: string;
@@ -111,60 +217,132 @@ export const lcApi = {
     uploadMimeType: string;
     bytes: number;
     visibility?: LcVisibility;
+    /** One per mirror attempt; retries reuse it. */
+    idempotencyKey: string;
   }): Promise<MultipartTarget> {
-    return client.mutation(
-      'dashboard.mirror.createUpload',
-      input,
-    ) as Promise<MultipartTarget>;
+    const created = await call(
+      () =>
+        client.POST('/channels/{channelId}/uploads', {
+          params: { path: { channelId: input.channelId } },
+          body: {
+            title: input.title,
+            description: input.description,
+            publishedAt: input.publishedAt.toISOString(),
+            ...(input.originalFileName
+              ? { fileName: input.originalFileName }
+              : {}),
+            mimeType: input.uploadMimeType,
+            sizeBytes: input.bytes,
+            ...(input.visibility ? { visibility: input.visibility } : {}),
+            idempotencyKey: input.idempotencyKey,
+          },
+        }),
+      { conflictIsRetryable: true },
+    );
+    return toTarget(created.upload.id, created.multipart);
   },
 
-  finalizeUpload(input: {
+  async finalizeUpload(input: {
     channelId: string;
     uploadId: string;
     s3UploadId: string;
     s3UploadKey: string;
     s3PartETags: Array<string>;
   }): Promise<{ uploadId: string }> {
-    return client.mutation(
-      'dashboard.mirror.finalizeUpload',
-      input,
-    ) as Promise<{
-      uploadId: string;
-    }>;
+    const { upload } = await call(() =>
+      client.POST(`${uploadPath}/complete`, {
+        params: {
+          path: { channelId: input.channelId, uploadId: input.uploadId },
+        },
+        body: {
+          multipart: { id: input.s3UploadId, key: input.s3UploadKey },
+          partETags: input.s3PartETags,
+        },
+      }),
+    );
+    return { uploadId: upload.id };
   },
 
-  createThumbnailUpload(input: {
+  async abortUpload(input: {
+    channelId: string;
+    uploadId: string;
+    s3UploadId: string;
+    s3UploadKey: string;
+  }): Promise<{ uploadId: string }> {
+    const { upload } = await call(() =>
+      client.POST(`${uploadPath}/abort`, {
+        params: {
+          path: { channelId: input.channelId, uploadId: input.uploadId },
+        },
+        body: { multipart: { id: input.s3UploadId, key: input.s3UploadKey } },
+      }),
+    );
+    return { uploadId: upload.id };
+  },
+
+  async createThumbnailUpload(input: {
     channelId: string;
     uploadId: string;
     uploadMimeType: 'image/jpeg' | 'image/png' | 'image/webp';
     bytes: number;
+    idempotencyKey: string;
   }): Promise<Omit<MultipartTarget, 'uploadId'>> {
-    return client.mutation(
-      'dashboard.mirror.createThumbnailUpload',
-      input,
-    ) as Promise<Omit<MultipartTarget, 'uploadId'>>;
+    const { multipart } = await call(
+      () =>
+        client.POST(`${uploadPath}/thumbnail`, {
+          params: {
+            path: { channelId: input.channelId, uploadId: input.uploadId },
+          },
+          body: {
+            mimeType: input.uploadMimeType,
+            sizeBytes: input.bytes,
+            idempotencyKey: input.idempotencyKey,
+          },
+        }),
+      { conflictIsRetryable: true },
+    );
+    const { uploadId: _uploadId, ...target } = toTarget(
+      input.uploadId,
+      multipart,
+    );
+    return target;
   },
 
-  abortThumbnailUpload(input: {
+  async finalizeThumbnailUpload(input: {
+    channelId: string;
+    uploadId: string;
+    s3UploadId: string;
+    s3UploadKey: string;
+    s3PartETags: Array<string>;
+  }): Promise<{ uploadId: string }> {
+    const { upload } = await call(() =>
+      client.POST(`${uploadPath}/thumbnail/complete`, {
+        params: {
+          path: { channelId: input.channelId, uploadId: input.uploadId },
+        },
+        body: {
+          multipart: { id: input.s3UploadId, key: input.s3UploadKey },
+          partETags: input.s3PartETags,
+        },
+      }),
+    );
+    return { uploadId: upload.id };
+  },
+
+  async abortThumbnailUpload(input: {
     channelId: string;
     uploadId: string;
     s3UploadId: string;
     s3UploadKey: string;
   }): Promise<{ uploadId: string }> {
-    return client.mutation(
-      'dashboard.mirror.abortThumbnailUpload',
-      input,
-    ) as Promise<{ uploadId: string }>;
-  },
-
-  abortUpload(input: {
-    channelId: string;
-    uploadId: string;
-    s3UploadId: string;
-    s3UploadKey: string;
-  }): Promise<{ uploadId: string }> {
-    return client.mutation('dashboard.mirror.abortUpload', input) as Promise<{
-      uploadId: string;
-    }>;
+    const { upload } = await call(() =>
+      client.POST(`${uploadPath}/thumbnail/abort`, {
+        params: {
+          path: { channelId: input.channelId, uploadId: input.uploadId },
+        },
+        body: { multipart: { id: input.s3UploadId, key: input.s3UploadKey } },
+      }),
+    );
+    return { uploadId: upload.id };
   },
 };

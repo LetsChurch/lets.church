@@ -42,7 +42,8 @@ local allowed = 0
 local retry = 0
 if tokens >= cost then
   allowed = 1
-  tokens = tokens - cost
+  -- Clamp after spend/refund: negative cost (refund) must not exceed capacity.
+  tokens = math.min(capacity, tokens - cost)
 else
   retry = math.ceil((cost - tokens) / refill)
 end

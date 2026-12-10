@@ -50,6 +50,10 @@ export {
   cleanupStaleUploadStatesBatch,
   getStaleUploadStatesCount,
 } from './cleanup-stale-upload-states';
+export {
+  deleteExpiredIdempotencyRecords,
+  findAbandonedUploads,
+} from './sweep-abandoned-uploads';
 export { default as completeMultipartUpload } from './complete-multipart-upload';
 export { default as createUploadRecord } from './create-upload-record';
 export {

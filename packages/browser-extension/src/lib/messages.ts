@@ -14,6 +14,12 @@ import type {
 
 export type Message =
   | { type: 'lc:getContext' }
+  /**
+   * Sign in through lets.church. Runs in the background because a popup
+   * closes when the sign-in window opens.
+   */
+  | { type: 'lc:connect' }
+  | { type: 'lc:disconnect' }
   | {
       type: 'lc:findDuplicates';
       channelId: string;
@@ -34,6 +40,8 @@ export type Message =
 
 export type MessageResult = {
   'lc:getContext': LcContext | null;
+  'lc:connect': LcContext | null;
+  'lc:disconnect': null;
   'lc:findDuplicates': Record<string, DuplicateMatch>;
   'queue:enqueue': { added: number; skipped: number };
   'queue:open': null;

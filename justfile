@@ -290,6 +290,7 @@ temporal-schedule-delete:
   just temporal schedule delete --schedule-id update-upload-scores
   just temporal schedule delete --schedule-id update-comment-scores
   just temporal schedule delete --schedule-id org-channel-link-digest
+  just temporal schedule delete --schedule-id sweep-abandoned-uploads
 
 init: db-migrate os-push-mappings temporal-schedule
 

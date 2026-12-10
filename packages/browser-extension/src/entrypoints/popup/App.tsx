@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { browser } from 'wxt/browser';
 
-import { Button } from '@/components/ui';
-import { signInUrl } from '@/lib/config';
+import { Button, Disclosure } from '@/components/ui';
+import { redirectUrl } from '@/lib/auth';
 import { ACTIVE_STATUSES, watchJobs } from '@/lib/jobs';
 import { describeApiError, lcApi } from '@/lib/lc-api';
 import { send } from '@/lib/messages';
@@ -36,6 +36,26 @@ export function App() {
   const [context, setContext] = useState<LcContext | null | undefined>();
   const [error, setError] = useState<string | null>(null);
   const [jobs, setJobs] = useState<Array<MirrorJob>>([]);
+  const [connecting, setConnecting] = useState(false);
+
+  // In the background: this popup closes when the sign-in window opens, and
+  // the background finishes the flow. Reopening the popup shows the result.
+  async function connect() {
+    setConnecting(true);
+    setError(null);
+    try {
+      setContext(await send({ type: 'lc:connect' }));
+    } catch (err) {
+      setError(describeApiError(err));
+    } finally {
+      setConnecting(false);
+    }
+  }
+
+  async function disconnect() {
+    await send({ type: 'lc:disconnect' });
+    setContext(null);
+  }
 
   useEffect(() => watchJobs(setJobs), []);
   useEffect(() => {
@@ -65,30 +85,41 @@ export function App() {
             Allow access
           </Button>
         </div>
-      ) : error ? (
-        <p className="text-danger text-sm">{error}</p>
-      ) : context === undefined ? (
-        <p className="text-muted text-sm">Checking your sign-in…</p>
-      ) : context === null ? (
+      ) : context === undefined && !error ? (
+        <p className="text-muted text-sm">Checking your connection…</p>
+      ) : !context ? (
         <div className="flex flex-col gap-2 text-sm">
-          <p>You&apos;re not signed in to Let&apos;s Church.</p>
+          {error ? <p className="text-danger">{error}</p> : null}
+          <p>
+            Connect the extension to your Let&apos;s Church account. If
+            you&apos;re signed in on the site, it connects right away.
+          </p>
           <Button
             variant="primary"
-            onClick={() => void browser.tabs.create({ url: signInUrl() })}
+            disabled={connecting}
+            onClick={() => void connect()}
           >
-            Sign in
+            {connecting ? 'Connecting…' : 'Connect to Let’s Church'}
           </Button>
         </div>
       ) : (
         <div className="flex flex-col gap-1 text-sm">
           <p>
-            Signed in as <span className="font-medium">{context.username}</span>
+            Connected as <span className="font-medium">{context.username}</span>
           </p>
           <p className="text-muted">
             {context.channels.length === 0
               ? 'No channels you can upload to yet.'
               : `Can mirror to ${context.channels.map((c) => c.name).join(', ')}.`}
           </p>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="self-start"
+            onClick={() => void disconnect()}
+          >
+            Disconnect
+          </Button>
         </div>
       )}
 
@@ -113,6 +144,11 @@ export function App() {
           Mirror queue
         </Button>
       </div>
+
+      <Disclosure label="Connection details">
+        <p>Let&apos;s Church sign-in redirect URL for this build:</p>
+        <code className="break-all select-all">{redirectUrl()}</code>
+      </Disclosure>
     </main>
   );
 }

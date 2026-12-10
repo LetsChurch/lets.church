@@ -163,6 +163,89 @@ export const updateUploadSchema = uploadFormFields
   })
   .superRefine(checkSchedule);
 
+/**
+ * Partial update for the upload API's PATCH. Metadata fields and `seriesId`
+ * are applied in one locked transaction so a rejected series target cannot
+ * leave earlier metadata or a removed series behind.
+ */
+export const patchUploadRecordSchema = z
+  .object({
+    channelId: channelIdSchema,
+    uploadId: uploadIdSchema,
+    title: z.string().min(1, 'Title is required').optional(),
+    description: z.string().optional(),
+    license: z.nativeEnum(UploadLicense).optional(),
+    publishedAt: z.date().optional(),
+    visibility: z.nativeEnum(UploadVisibility).optional(),
+    scheduledPublishAt: z.date().nullable().optional(),
+    userCommentsEnabled: z.boolean().optional(),
+    downloadsEnabled: z.boolean().optional(),
+    // null clears the series; omit to leave it alone.
+    seriesId: IncomingIdSchema.nullable().optional(),
+  })
+  .refine(
+    (value) =>
+      Object.entries(value).some(
+        ([key, field]) =>
+          key !== 'channelId' && key !== 'uploadId' && field !== undefined,
+      ),
+    { message: 'Provide at least one field to change' },
+  );
+
+export type PatchUploadRecordInput = z.infer<typeof patchUploadRecordSchema>;
+
+type UploadRecordPatchFields = {
+  title: string | null;
+  description: string | null;
+  license: z.infer<typeof uploadFormFields>['license'];
+  publishedAt: Date;
+  visibility: z.infer<typeof uploadFormFields>['visibility'];
+  scheduledPublishAt: Date | null;
+  scheduledVisibility: z.infer<typeof uploadFormFields>['visibility'] | null;
+  userCommentsEnabled: boolean;
+  downloadsEnabled: boolean;
+};
+
+/**
+ * Merge a partial PATCH onto the current row. Omitted fields keep their stored
+ * value; clearing a schedule without a new `publishedAt` dates the upload now
+ * when the stored date was still in the future.
+ */
+export function mergeUploadRecordPatch(
+  upload: UploadRecordPatchFields,
+  patch: Omit<PatchUploadRecordInput, 'channelId' | 'uploadId' | 'seriesId'>,
+  now = new Date(),
+) {
+  const scheduledPublishAt =
+    patch.scheduledPublishAt !== undefined
+      ? patch.scheduledPublishAt
+      : upload.scheduledPublishAt;
+  let publishedAt = patch.publishedAt ?? upload.publishedAt;
+  if (
+    upload.scheduledPublishAt &&
+    !scheduledPublishAt &&
+    patch.publishedAt === undefined &&
+    publishedAt.getTime() > now.getTime()
+  ) {
+    publishedAt = now;
+  }
+
+  return {
+    title: patch.title ?? upload.title ?? '',
+    description: patch.description ?? upload.description ?? '',
+    license: patch.license ?? upload.license,
+    publishedAt,
+    visibility:
+      patch.visibility ?? upload.scheduledVisibility ?? upload.visibility,
+    scheduledPublishAt,
+    userCommentsEnabled:
+      patch.userCommentsEnabled ?? upload.userCommentsEnabled,
+    downloadsEnabled: patch.downloadsEnabled ?? upload.downloadsEnabled,
+    // uploadFormSchema requires seriesId; series moves are applied separately.
+    seriesId: null as string | null,
+  };
+}
+
 // Member management schemas
 export const memberPermissionsSchema = z.object({
   isAdmin: z.boolean().default(false),

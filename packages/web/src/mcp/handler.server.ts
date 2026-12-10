@@ -246,6 +246,7 @@ export async function handleMcpRequest(request: Request): Promise<Response> {
     resHeaders: new Headers(),
     isSiteAdmin: false,
     rateLimitSubject: sessionKey ? mcpRateLimitSubject(sessionKey) : null,
+    omitProcedureInputFromLogs: false,
   };
   const server = createServer(ctx);
   const transport = new WebStandardStreamableHTTPServerTransport({

@@ -44,6 +44,7 @@ import { Route as InvitationsInvalidRouteImport } from './routes/invitations_.in
 import { Route as MediaRssDotxmlRouteImport } from './routes/media.rss[.]xml'
 import { Route as OidcAuthorizeRouteImport } from './routes/oidc.authorize'
 import { Route as OidcLogoutRouteImport } from './routes/oidc.logout'
+import { Route as OidcRevokeRouteImport } from './routes/oidc.revoke'
 import { Route as OidcTokenRouteImport } from './routes/oidc.token'
 import { Route as OidcUserinfoRouteImport } from './routes/oidc.userinfo'
 import { Route as TrpcSplatRouteImport } from './routes/trpc.$'
@@ -53,6 +54,7 @@ import { Route as MainSlugLiveRouteImport } from './routes/_main/$slug_.live'
 import { Route as MainAboutIndexRouteImport } from './routes/_main/about/index'
 import { Route as MainAboutAddChurchRouteImport } from './routes/_main/about/add-church'
 import { Route as MainAboutAddContentRouteImport } from './routes/_main/about/add-content'
+import { Route as MainAboutApiRouteImport } from './routes/_main/about/api'
 import { Route as MainAboutDmcaRouteImport } from './routes/_main/about/dmca'
 import { Route as MainAboutDoreanRouteImport } from './routes/_main/about/dorean'
 import { Route as MainAboutMcpRouteImport } from './routes/_main/about/mcp'
@@ -72,11 +74,14 @@ import { Route as MainDonateSuccessRouteImport } from './routes/_main/donate_.su
 import { Route as MainMediaMediaIdRouteImport } from './routes/_main/media/$mediaId'
 import { Route as MainPlaylistPlaylistIdRouteImport } from './routes/_main/playlist.$playlistId'
 import { Route as MainSeriesSeriesIdRouteImport } from './routes/_main/series.$seriesId'
+import { Route as AboutApiLlmsDottxtRouteImport } from './routes/about.api.llms[.]txt'
 import { Route as ApiDonationsAdminExportRouteImport } from './routes/api/donations/admin-export'
 import { Route as ApiDonationsCheckoutRouteImport } from './routes/api/donations/checkout'
 import { Route as ApiDonationsImportsRouteImport } from './routes/api/donations/imports'
 import { Route as ApiDonationsStatusRouteImport } from './routes/api/donations/status'
 import { Route as ApiInternalMediaForVerseRouteImport } from './routes/api/internal/media-for-verse'
+import { Route as ApiV1SplatRouteImport } from './routes/api/v1/$'
+import { Route as ApiV1OpenapiDotjsonRouteImport } from './routes/api/v1/openapi[.]json'
 import { Route as ChannelSlugPodcastDotxmlRouteImport } from './routes/channel.$slug.podcast[.]xml'
 import { Route as ChannelSlugRssDotxmlRouteImport } from './routes/channel.$slug.rss[.]xml'
 import { Route as EmbedChannelSlugRouteImport } from './routes/embed.channel.$slug'
@@ -321,6 +326,11 @@ const OidcLogoutRoute = OidcLogoutRouteImport.update({
   path: '/oidc/logout',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OidcRevokeRoute = OidcRevokeRouteImport.update({
+  id: '/oidc/revoke',
+  path: '/oidc/revoke',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const OidcTokenRoute = OidcTokenRouteImport.update({
   id: '/oidc/token',
   path: '/oidc/token',
@@ -364,6 +374,11 @@ const MainAboutAddChurchRoute = MainAboutAddChurchRouteImport.update({
 const MainAboutAddContentRoute = MainAboutAddContentRouteImport.update({
   id: '/add-content',
   path: '/add-content',
+  getParentRoute: () => MainAboutRoute,
+} as any)
+const MainAboutApiRoute = MainAboutApiRouteImport.update({
+  id: '/api',
+  path: '/api',
   getParentRoute: () => MainAboutRoute,
 } as any)
 const MainAboutDmcaRoute = MainAboutDmcaRouteImport.update({
@@ -463,6 +478,11 @@ const MainSeriesSeriesIdRoute = MainSeriesSeriesIdRouteImport.update({
   path: '/series/$seriesId',
   getParentRoute: () => MainRoute,
 } as any)
+const AboutApiLlmsDottxtRoute = AboutApiLlmsDottxtRouteImport.update({
+  id: '/about/api/llms.txt',
+  path: '/about/api/llms.txt',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiDonationsAdminExportRoute = ApiDonationsAdminExportRouteImport.update({
   id: '/api/donations/admin-export',
   path: '/api/donations/admin-export',
@@ -489,6 +509,16 @@ const ApiInternalMediaForVerseRoute =
     path: '/api/internal/media-for-verse',
     getParentRoute: () => rootRouteImport,
   } as any)
+const ApiV1SplatRoute = ApiV1SplatRouteImport.update({
+  id: '/api/v1/$',
+  path: '/api/v1/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiV1OpenapiDotjsonRoute = ApiV1OpenapiDotjsonRouteImport.update({
+  id: '/api/v1/openapi.json',
+  path: '/api/v1/openapi.json',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChannelSlugPodcastDotxmlRoute =
   ChannelSlugPodcastDotxmlRouteImport.update({
     id: '/channel/$slug/podcast.xml',
@@ -921,6 +951,7 @@ export interface FileRoutesByFullPath {
   '/media/rss.xml': typeof MediaRssDotxmlRoute
   '/oidc/authorize': typeof OidcAuthorizeRoute
   '/oidc/logout': typeof OidcLogoutRoute
+  '/oidc/revoke': typeof OidcRevokeRoute
   '/oidc/token': typeof OidcTokenRoute
   '/oidc/userinfo': typeof OidcUserinfoRoute
   '/trpc/$': typeof TrpcSplatRoute
@@ -929,6 +960,7 @@ export interface FileRoutesByFullPath {
   '/$slug/live': typeof MainSlugLiveRoute
   '/about/add-church': typeof MainAboutAddChurchRoute
   '/about/add-content': typeof MainAboutAddContentRoute
+  '/about/api': typeof MainAboutApiRoute
   '/about/dmca': typeof MainAboutDmcaRoute
   '/about/dorean': typeof MainAboutDoreanRoute
   '/about/mcp': typeof MainAboutMcpRoute
@@ -947,11 +979,14 @@ export interface FileRoutesByFullPath {
   '/media/$mediaId': typeof MainMediaMediaIdRoute
   '/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/series/$seriesId': typeof MainSeriesSeriesIdRoute
+  '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
   '/api/donations/admin-export': typeof ApiDonationsAdminExportRoute
   '/api/donations/checkout': typeof ApiDonationsCheckoutRoute
   '/api/donations/imports': typeof ApiDonationsImportsRoute
   '/api/donations/status': typeof ApiDonationsStatusRoute
   '/api/internal/media-for-verse': typeof ApiInternalMediaForVerseRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/channel/$slug/podcast.xml': typeof ChannelSlugPodcastDotxmlRoute
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
@@ -1054,6 +1089,7 @@ export interface FileRoutesByTo {
   '/media/rss.xml': typeof MediaRssDotxmlRoute
   '/oidc/authorize': typeof OidcAuthorizeRoute
   '/oidc/logout': typeof OidcLogoutRoute
+  '/oidc/revoke': typeof OidcRevokeRoute
   '/oidc/token': typeof OidcTokenRoute
   '/oidc/userinfo': typeof OidcUserinfoRoute
   '/trpc/$': typeof TrpcSplatRoute
@@ -1063,6 +1099,7 @@ export interface FileRoutesByTo {
   '/$slug/live': typeof MainSlugLiveRoute
   '/about/add-church': typeof MainAboutAddChurchRoute
   '/about/add-content': typeof MainAboutAddContentRoute
+  '/about/api': typeof MainAboutApiRoute
   '/about/dmca': typeof MainAboutDmcaRoute
   '/about/dorean': typeof MainAboutDoreanRoute
   '/about/mcp': typeof MainAboutMcpRoute
@@ -1081,11 +1118,14 @@ export interface FileRoutesByTo {
   '/media/$mediaId': typeof MainMediaMediaIdRoute
   '/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/series/$seriesId': typeof MainSeriesSeriesIdRoute
+  '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
   '/api/donations/admin-export': typeof ApiDonationsAdminExportRoute
   '/api/donations/checkout': typeof ApiDonationsCheckoutRoute
   '/api/donations/imports': typeof ApiDonationsImportsRoute
   '/api/donations/status': typeof ApiDonationsStatusRoute
   '/api/internal/media-for-verse': typeof ApiInternalMediaForVerseRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/channel/$slug/podcast.xml': typeof ChannelSlugPodcastDotxmlRoute
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
@@ -1192,6 +1232,7 @@ export interface FileRoutesById {
   '/media/rss.xml': typeof MediaRssDotxmlRoute
   '/oidc/authorize': typeof OidcAuthorizeRoute
   '/oidc/logout': typeof OidcLogoutRoute
+  '/oidc/revoke': typeof OidcRevokeRoute
   '/oidc/token': typeof OidcTokenRoute
   '/oidc/userinfo': typeof OidcUserinfoRoute
   '/trpc/$': typeof TrpcSplatRoute
@@ -1201,6 +1242,7 @@ export interface FileRoutesById {
   '/_main/$slug_/live': typeof MainSlugLiveRoute
   '/_main/about/add-church': typeof MainAboutAddChurchRoute
   '/_main/about/add-content': typeof MainAboutAddContentRoute
+  '/_main/about/api': typeof MainAboutApiRoute
   '/_main/about/dmca': typeof MainAboutDmcaRoute
   '/_main/about/dorean': typeof MainAboutDoreanRoute
   '/_main/about/mcp': typeof MainAboutMcpRoute
@@ -1219,11 +1261,14 @@ export interface FileRoutesById {
   '/_main/media/$mediaId': typeof MainMediaMediaIdRoute
   '/_main/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/_main/series/$seriesId': typeof MainSeriesSeriesIdRoute
+  '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
   '/api/donations/admin-export': typeof ApiDonationsAdminExportRoute
   '/api/donations/checkout': typeof ApiDonationsCheckoutRoute
   '/api/donations/imports': typeof ApiDonationsImportsRoute
   '/api/donations/status': typeof ApiDonationsStatusRoute
   '/api/internal/media-for-verse': typeof ApiInternalMediaForVerseRoute
+  '/api/v1/$': typeof ApiV1SplatRoute
+  '/api/v1/openapi.json': typeof ApiV1OpenapiDotjsonRoute
   '/channel/$slug/podcast.xml': typeof ChannelSlugPodcastDotxmlRoute
   '/channel/$slug/rss.xml': typeof ChannelSlugRssDotxmlRoute
   '/embed/channel/$slug': typeof EmbedChannelSlugRoute
@@ -1331,6 +1376,7 @@ export interface FileRouteTypes {
     | '/media/rss.xml'
     | '/oidc/authorize'
     | '/oidc/logout'
+    | '/oidc/revoke'
     | '/oidc/token'
     | '/oidc/userinfo'
     | '/trpc/$'
@@ -1339,6 +1385,7 @@ export interface FileRouteTypes {
     | '/$slug/live'
     | '/about/add-church'
     | '/about/add-content'
+    | '/about/api'
     | '/about/dmca'
     | '/about/dorean'
     | '/about/mcp'
@@ -1357,11 +1404,14 @@ export interface FileRouteTypes {
     | '/media/$mediaId'
     | '/playlist/$playlistId'
     | '/series/$seriesId'
+    | '/about/api/llms.txt'
     | '/api/donations/admin-export'
     | '/api/donations/checkout'
     | '/api/donations/imports'
     | '/api/donations/status'
     | '/api/internal/media-for-verse'
+    | '/api/v1/$'
+    | '/api/v1/openapi.json'
     | '/channel/$slug/podcast.xml'
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
@@ -1464,6 +1514,7 @@ export interface FileRouteTypes {
     | '/media/rss.xml'
     | '/oidc/authorize'
     | '/oidc/logout'
+    | '/oidc/revoke'
     | '/oidc/token'
     | '/oidc/userinfo'
     | '/trpc/$'
@@ -1473,6 +1524,7 @@ export interface FileRouteTypes {
     | '/$slug/live'
     | '/about/add-church'
     | '/about/add-content'
+    | '/about/api'
     | '/about/dmca'
     | '/about/dorean'
     | '/about/mcp'
@@ -1491,11 +1543,14 @@ export interface FileRouteTypes {
     | '/media/$mediaId'
     | '/playlist/$playlistId'
     | '/series/$seriesId'
+    | '/about/api/llms.txt'
     | '/api/donations/admin-export'
     | '/api/donations/checkout'
     | '/api/donations/imports'
     | '/api/donations/status'
     | '/api/internal/media-for-verse'
+    | '/api/v1/$'
+    | '/api/v1/openapi.json'
     | '/channel/$slug/podcast.xml'
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
@@ -1601,6 +1656,7 @@ export interface FileRouteTypes {
     | '/media/rss.xml'
     | '/oidc/authorize'
     | '/oidc/logout'
+    | '/oidc/revoke'
     | '/oidc/token'
     | '/oidc/userinfo'
     | '/trpc/$'
@@ -1610,6 +1666,7 @@ export interface FileRouteTypes {
     | '/_main/$slug_/live'
     | '/_main/about/add-church'
     | '/_main/about/add-content'
+    | '/_main/about/api'
     | '/_main/about/dmca'
     | '/_main/about/dorean'
     | '/_main/about/mcp'
@@ -1628,11 +1685,14 @@ export interface FileRouteTypes {
     | '/_main/media/$mediaId'
     | '/_main/playlist/$playlistId'
     | '/_main/series/$seriesId'
+    | '/about/api/llms.txt'
     | '/api/donations/admin-export'
     | '/api/donations/checkout'
     | '/api/donations/imports'
     | '/api/donations/status'
     | '/api/internal/media-for-verse'
+    | '/api/v1/$'
+    | '/api/v1/openapi.json'
     | '/channel/$slug/podcast.xml'
     | '/channel/$slug/rss.xml'
     | '/embed/channel/$slug'
@@ -1720,16 +1780,20 @@ export interface RootRouteChildren {
   MediaRssDotxmlRoute: typeof MediaRssDotxmlRoute
   OidcAuthorizeRoute: typeof OidcAuthorizeRoute
   OidcLogoutRoute: typeof OidcLogoutRoute
+  OidcRevokeRoute: typeof OidcRevokeRoute
   OidcTokenRoute: typeof OidcTokenRoute
   OidcUserinfoRoute: typeof OidcUserinfoRoute
   TrpcSplatRoute: typeof TrpcSplatRoute
   WebhooksMuxRoute: typeof WebhooksMuxRoute
   WebhooksStripeRoute: typeof WebhooksStripeRoute
+  AboutApiLlmsDottxtRoute: typeof AboutApiLlmsDottxtRoute
   ApiDonationsAdminExportRoute: typeof ApiDonationsAdminExportRoute
   ApiDonationsCheckoutRoute: typeof ApiDonationsCheckoutRoute
   ApiDonationsImportsRoute: typeof ApiDonationsImportsRoute
   ApiDonationsStatusRoute: typeof ApiDonationsStatusRoute
   ApiInternalMediaForVerseRoute: typeof ApiInternalMediaForVerseRoute
+  ApiV1SplatRoute: typeof ApiV1SplatRoute
+  ApiV1OpenapiDotjsonRoute: typeof ApiV1OpenapiDotjsonRoute
   ChannelSlugPodcastDotxmlRoute: typeof ChannelSlugPodcastDotxmlRoute
   ChannelSlugRssDotxmlRoute: typeof ChannelSlugRssDotxmlRoute
   EmbedChannelSlugRoute: typeof EmbedChannelSlugRoute
@@ -1991,6 +2055,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof OidcLogoutRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oidc/revoke': {
+      id: '/oidc/revoke'
+      path: '/oidc/revoke'
+      fullPath: '/oidc/revoke'
+      preLoaderRoute: typeof OidcRevokeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/oidc/token': {
       id: '/oidc/token'
       path: '/oidc/token'
@@ -2052,6 +2123,13 @@ declare module '@tanstack/react-router' {
       path: '/add-content'
       fullPath: '/about/add-content'
       preLoaderRoute: typeof MainAboutAddContentRouteImport
+      parentRoute: typeof MainAboutRoute
+    }
+    '/_main/about/api': {
+      id: '/_main/about/api'
+      path: '/api'
+      fullPath: '/about/api'
+      preLoaderRoute: typeof MainAboutApiRouteImport
       parentRoute: typeof MainAboutRoute
     }
     '/_main/about/dmca': {
@@ -2187,6 +2265,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainSeriesSeriesIdRouteImport
       parentRoute: typeof MainRoute
     }
+    '/about/api/llms.txt': {
+      id: '/about/api/llms.txt'
+      path: '/about/api/llms.txt'
+      fullPath: '/about/api/llms.txt'
+      preLoaderRoute: typeof AboutApiLlmsDottxtRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/donations/admin-export': {
       id: '/api/donations/admin-export'
       path: '/api/donations/admin-export'
@@ -2220,6 +2305,20 @@ declare module '@tanstack/react-router' {
       path: '/api/internal/media-for-verse'
       fullPath: '/api/internal/media-for-verse'
       preLoaderRoute: typeof ApiInternalMediaForVerseRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/$': {
+      id: '/api/v1/$'
+      path: '/api/v1/$'
+      fullPath: '/api/v1/$'
+      preLoaderRoute: typeof ApiV1SplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/v1/openapi.json': {
+      id: '/api/v1/openapi.json'
+      path: '/api/v1/openapi.json'
+      fullPath: '/api/v1/openapi.json'
+      preLoaderRoute: typeof ApiV1OpenapiDotjsonRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/channel/$slug/podcast.xml': {
@@ -2697,6 +2796,7 @@ declare module '@tanstack/react-router' {
 interface MainAboutRouteChildren {
   MainAboutAddChurchRoute: typeof MainAboutAddChurchRoute
   MainAboutAddContentRoute: typeof MainAboutAddContentRoute
+  MainAboutApiRoute: typeof MainAboutApiRoute
   MainAboutDmcaRoute: typeof MainAboutDmcaRoute
   MainAboutDoreanRoute: typeof MainAboutDoreanRoute
   MainAboutMcpRoute: typeof MainAboutMcpRoute
@@ -2709,6 +2809,7 @@ interface MainAboutRouteChildren {
 const MainAboutRouteChildren: MainAboutRouteChildren = {
   MainAboutAddChurchRoute: MainAboutAddChurchRoute,
   MainAboutAddContentRoute: MainAboutAddContentRoute,
+  MainAboutApiRoute: MainAboutApiRoute,
   MainAboutDmcaRoute: MainAboutDmcaRoute,
   MainAboutDoreanRoute: MainAboutDoreanRoute,
   MainAboutMcpRoute: MainAboutMcpRoute,
@@ -2969,16 +3070,20 @@ const rootRouteChildren: RootRouteChildren = {
   MediaRssDotxmlRoute: MediaRssDotxmlRoute,
   OidcAuthorizeRoute: OidcAuthorizeRoute,
   OidcLogoutRoute: OidcLogoutRoute,
+  OidcRevokeRoute: OidcRevokeRoute,
   OidcTokenRoute: OidcTokenRoute,
   OidcUserinfoRoute: OidcUserinfoRoute,
   TrpcSplatRoute: TrpcSplatRoute,
   WebhooksMuxRoute: WebhooksMuxRoute,
   WebhooksStripeRoute: WebhooksStripeRoute,
+  AboutApiLlmsDottxtRoute: AboutApiLlmsDottxtRoute,
   ApiDonationsAdminExportRoute: ApiDonationsAdminExportRoute,
   ApiDonationsCheckoutRoute: ApiDonationsCheckoutRoute,
   ApiDonationsImportsRoute: ApiDonationsImportsRoute,
   ApiDonationsStatusRoute: ApiDonationsStatusRoute,
   ApiInternalMediaForVerseRoute: ApiInternalMediaForVerseRoute,
+  ApiV1SplatRoute: ApiV1SplatRoute,
+  ApiV1OpenapiDotjsonRoute: ApiV1OpenapiDotjsonRoute,
   ChannelSlugPodcastDotxmlRoute: ChannelSlugPodcastDotxmlRoute,
   ChannelSlugRssDotxmlRoute: ChannelSlugRssDotxmlRoute,
   EmbedChannelSlugRoute: EmbedChannelSlugRoute,

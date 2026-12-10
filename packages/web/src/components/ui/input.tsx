@@ -1,4 +1,5 @@
 import { Checkbox as BaseCheckbox } from '@base-ui/react/checkbox';
+import { CheckboxGroup as BaseCheckboxGroup } from '@base-ui/react/checkbox-group';
 import { Combobox } from '@base-ui/react/combobox';
 import { Radio as BaseRadio } from '@base-ui/react/radio';
 import { RadioGroup as BaseRadioGroup } from '@base-ui/react/radio-group';
@@ -419,6 +420,11 @@ type CheckboxProps = {
   onChange?: (checked: boolean) => void;
   onBlur?: () => void;
   name?: string;
+  /** Identifies the checkbox inside a `CheckboxGroup`. */
+  value?: string;
+  /** Inside a `CheckboxGroup` with `allValues`: ticks or clears the whole
+   * group, and shows a dash when only some of it is ticked. */
+  parent?: boolean;
   required?: boolean;
   disabled?: boolean;
   className?: string;
@@ -434,6 +440,8 @@ export function Checkbox({
   onChange,
   onBlur,
   name,
+  value,
+  parent,
   required,
   disabled,
   className,
@@ -448,22 +456,31 @@ export function Checkbox({
           checked={checked}
           defaultChecked={defaultChecked}
           indeterminate={indeterminate}
+          value={value}
+          parent={parent}
           required={required}
           disabled={disabled}
-          onCheckedChange={(value) => onChange?.(value === true)}
+          onCheckedChange={(next) => onChange?.(next === true)}
           onBlur={onBlur}
           className={cn(
             'mt-0.5 flex size-4.5 shrink-0 items-center justify-center rounded border border-gray-300 bg-white text-white transition-colors data-[checked]:border-brand data-[indeterminate]:border-brand data-[checked]:bg-brand data-[indeterminate]:bg-brand dark:border-zinc-600 dark:bg-zinc-900',
             error && 'border-red-500',
           )}
         >
-          <BaseCheckbox.Indicator className="flex">
-            {indeterminate ? (
-              <IconMinus size={14} stroke={3} />
-            ) : (
-              <IconCheck size={14} stroke={3} />
+          {/* The state, not the prop: a group's parent checkbox is made
+              indeterminate by the group. */}
+          <BaseCheckbox.Indicator
+            className="flex"
+            render={(props, state) => (
+              <span {...props}>
+                {state.indeterminate ? (
+                  <IconMinus size={14} stroke={3} />
+                ) : (
+                  <IconCheck size={14} stroke={3} />
+                )}
+              </span>
             )}
-          </BaseCheckbox.Indicator>
+          />
         </BaseCheckbox.Root>
         {label || description ? (
           <label htmlFor={id} className="select-none">
@@ -482,6 +499,47 @@ export function Checkbox({
         <p className="text-xs text-red-600 dark:text-red-400">{error}</p>
       ) : null}
     </div>
+  );
+}
+
+// --- CheckboxGroup ---------------------------------------------------------
+
+type CheckboxGroupProps = {
+  value: string[];
+  onValueChange: (value: string[]) => void;
+  /** Every child value; needed for a `parent` checkbox. */
+  allValues?: string[];
+  'aria-labelledby'?: string;
+  disabled?: boolean;
+  className?: string;
+  children: ReactNode;
+};
+
+/**
+ * Shared state for a set of `Checkbox`es (each with a `value`). Give it
+ * `allValues` and put a `<Checkbox parent />` first to let one checkbox tick
+ * or clear the whole set.
+ */
+export function CheckboxGroup({
+  value,
+  onValueChange,
+  allValues,
+  disabled,
+  className,
+  children,
+  ...aria
+}: CheckboxGroupProps) {
+  return (
+    <BaseCheckboxGroup
+      value={value}
+      onValueChange={(next) => onValueChange(next)}
+      allValues={allValues}
+      disabled={disabled}
+      className={cn('flex flex-col gap-2', className)}
+      {...aria}
+    >
+      {children}
+    </BaseCheckboxGroup>
   );
 }
 

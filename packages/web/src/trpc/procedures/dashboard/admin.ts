@@ -6,6 +6,8 @@ import {
   ChannelSubscription,
   db,
   LlmCall,
+  OidcAuthorizationCode,
+  OidcRefreshToken,
   Organization,
   OrganizationAddress,
   OrganizationChannelAssociation,
@@ -116,6 +118,7 @@ import {
   startReprocess,
   startStorageAudit,
 } from '@/temporal';
+import { revokeApiKeysForUser } from '@/util/api-key';
 import { normalizeAuthEmail } from '@/util/auth-token';
 import { mantineAvatarSm2x } from '@/util/avatar-sizes';
 import { clearByPrefix } from '@/util/cache';
@@ -2100,13 +2103,14 @@ export const adminRouter = router({
 
       try {
         await db.transaction(async (tx) => {
+          const bannedAt = new Date();
           const [updatedUser] = await tx
             .update(AppUser)
             .set({
-              bannedAt: new Date(),
+              bannedAt,
               banReason: input.reason ?? null,
               bannedById: ctx.session.appUserId,
-              updatedAt: new Date(),
+              updatedAt: bannedAt,
             })
             .where(eq(AppUser.id, input.appUserId))
             .returning({ id: AppUser.id });
@@ -2122,11 +2126,30 @@ export const adminRouter = router({
           // ban takes effect on their next request rather than at cookie expiry.
           await tx
             .update(AppSession)
-            .set({ deletedAt: new Date() })
+            .set({ deletedAt: bannedAt })
             .where(
               and(
                 eq(AppSession.appUserId, input.appUserId),
                 isNull(AppSession.deletedAt),
+              ),
+            );
+          // Keys would only be blocked while bannedAt is set; revoke them so an
+          // unban cannot revive a credential that may have been compromised.
+          await revokeApiKeysForUser(tx, input.appUserId, bannedAt);
+          // Same for first-party OIDC grants (lets.bible, the mirror
+          // extension's API access): the token endpoint refuses a banned user,
+          // but only while the ban lasts. An unredeemed code would mint a
+          // fresh refresh-token family after an unban.
+          await tx
+            .delete(OidcAuthorizationCode)
+            .where(eq(OidcAuthorizationCode.appUserId, input.appUserId));
+          await tx
+            .update(OidcRefreshToken)
+            .set({ revokedAt: bannedAt })
+            .where(
+              and(
+                eq(OidcRefreshToken.appUserId, input.appUserId),
+                isNull(OidcRefreshToken.revokedAt),
               ),
             );
         });
