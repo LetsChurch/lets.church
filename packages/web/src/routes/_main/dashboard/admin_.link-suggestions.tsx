@@ -3,7 +3,6 @@ import { IconEyeOff, IconLink, IconStar } from '@tabler/icons-react';
 import { useMutation, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 
-import { MenuItemButton, OverflowMenu } from '@/components/lc-menu';
 import { Anchor, Badge, Button, Table, Text, Title } from '@/components/ui';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { useTRPC } from '@/trpc/react';
@@ -175,7 +174,20 @@ function RouteComponent() {
                     </div>
                   </Table.Td>
                   <Table.Td>
-                    <div className="flex items-center gap-1">
+                    <div className="flex flex-wrap items-center gap-1">
+                      <Button
+                        size="xs"
+                        leftSection={<IconStar size={12} />}
+                        disabled={isPending}
+                        onClick={() =>
+                          linkMutation.mutate({
+                            ...pair,
+                            officialChannel: true,
+                          })
+                        }
+                      >
+                        Link as official
+                      </Button>
                       <Button
                         size="xs"
                         variant="light"
@@ -190,28 +202,16 @@ function RouteComponent() {
                       >
                         Link
                       </Button>
-                      <OverflowMenu
-                        label={`More actions for ${s.organization.name} and ${s.channel.name}`}
-                        triggerProps={{ disabled: isPending }}
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        color="gray"
+                        leftSection={<IconEyeOff size={12} />}
+                        disabled={isPending}
+                        onClick={() => dismissMutation.mutate(pair)}
                       >
-                        <MenuItemButton
-                          icon={<IconStar size={16} />}
-                          onClick={() =>
-                            linkMutation.mutate({
-                              ...pair,
-                              officialChannel: true,
-                            })
-                          }
-                        >
-                          Link as official channel
-                        </MenuItemButton>
-                        <MenuItemButton
-                          icon={<IconEyeOff size={16} />}
-                          onClick={() => dismissMutation.mutate(pair)}
-                        >
-                          Dismiss
-                        </MenuItemButton>
-                      </OverflowMenu>
+                        Dismiss
+                      </Button>
                     </div>
                   </Table.Td>
                 </Table.Tr>
