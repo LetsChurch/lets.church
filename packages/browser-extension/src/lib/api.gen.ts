@@ -604,7 +604,7 @@ export interface components {
              * @enum {string}
              */
             status: "uploading" | "processing" | "ready";
-            /** @description True once transcript paragraphs exist, so speaker labels can be read and attributed. */
+            /** @description True once transcript paragraphs exist, so speaker labels can be read and attributed. Paragraphs can land a few minutes after `status` becomes `ready`. Media with no audio track, such as a silent screen recording, never gets a transcript. */
             transcriptReady: boolean;
             transcoding: {
                 progress: number | null;

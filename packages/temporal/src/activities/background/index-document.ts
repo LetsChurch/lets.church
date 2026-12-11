@@ -34,6 +34,32 @@ import { EMBED_DIMS } from '../../util/llm';
 import logger from '../../util/logger';
 import { SPEAKER_EMBED_DIMS } from '../../util/speaker-embedding';
 import { buildWindows, embedWindowsCached } from '../../util/windows';
+import { storedProbeHasAudio } from '../../util/zod';
+
+/**
+ * The summary vectors for a media document. Null skips the upload: it hasn't
+ * been through the LLM post-processing pipeline yet (legacy data, or a partial
+ * re-process). A video with no audio track never gets a transcript or a
+ * summary, so it's indexed without them: found by its title and description,
+ * never by the summary kNN.
+ */
+export function mediaSummaryFields(row: {
+  summaryEmbedding: ArrayLike<number> | null;
+  searchSummaryEmbedding: ArrayLike<number> | null;
+  probe: unknown;
+}): { summaryEmbedding?: string; searchSummaryEmbedding?: string } | null {
+  const { summaryEmbedding, searchSummaryEmbedding } = row;
+  if (summaryEmbedding !== null && searchSummaryEmbedding !== null) {
+    return {
+      summaryEmbedding: encodeKnnFloatVector(summaryEmbedding, EMBED_DIMS),
+      searchSummaryEmbedding: encodeKnnFloatVector(
+        searchSummaryEmbedding,
+        EMBED_DIMS,
+      ),
+    };
+  }
+  return storedProbeHasAudio(row.probe) === false ? {} : null;
+}
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/index-document',
@@ -163,6 +189,7 @@ async function getDocument(
           summary: UploadRecord.summary,
           summaryEmbedding: UploadRecord.summaryEmbedding,
           searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
+          probe: UploadRecord.probe,
         })
         .from(UploadRecord)
         .where(eq(UploadRecord.id, documentId))
@@ -170,11 +197,10 @@ async function getDocument(
 
       invariant(upRecRow, `Upload record ${documentId} not found`);
 
-      // Uploads that haven't yet been through the LLM post-processing pipeline
-      // (legacy data, or a partial re-process) get skipped here. The caller
-      // (`indexDocument`) treats a null return as a no-op so reindex jobs over
-      // mixed populations don't error.
-      if (!upRecRow.summaryEmbedding || !upRecRow.searchSummaryEmbedding) {
+      // The caller (`indexDocument`) treats a null return as a no-op so
+      // reindex jobs over mixed populations don't error.
+      const summaryFields = mediaSummaryFields(upRecRow);
+      if (summaryFields === null) {
         log.warn('No summary embedding present; skipping lc_media_v1 write');
         return null;
       }
@@ -426,14 +452,7 @@ async function getDocument(
           bibleRefs,
           // Distinct OSIS books cited — the book facet + filter source.
           bibleBooks,
-          summaryEmbedding: encodeKnnFloatVector(
-            upRecRow.summaryEmbedding,
-            EMBED_DIMS,
-          ),
-          searchSummaryEmbedding: encodeKnnFloatVector(
-            upRecRow.searchSummaryEmbedding,
-            EMBED_DIMS,
-          ),
+          ...summaryFields,
           paragraphs: paragraphs.map((p) => {
             const resolved = speakerByLabel.get(effectiveLabel(p) ?? '');
             return {

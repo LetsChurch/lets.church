@@ -120,6 +120,45 @@ export default async function storeTranscriptParagraphs(
     };
   });
 
+  const changed = await replaceTranscriptParagraphs(
+    uploadRecordId,
+    rows,
+    parsed.language,
+  );
+
+  activityLogger.info(
+    changed
+      ? `Stored ${rows.length} changed transcript paragraphs and invalidated derived LLM state`
+      : `Transcript source unchanged; preserved ${rows.length} paragraphs and derived LLM state`,
+  );
+  return { paragraphs: rows.length, changed };
+}
+
+/** Every transcript-derived summary field, reset. */
+export const CLEARED_SUMMARY = {
+  summary: null,
+  searchSummary: null,
+  sections: [],
+  summarizedAt: null,
+  summaryEmbedding: null,
+  searchSummaryEmbedding: null,
+} satisfies Partial<typeof UploadRecord.$inferInsert>;
+
+type TranscriptParagraphRow = typeof TranscriptParagraph.$inferInsert & {
+  speakerEmbedding: unknown;
+};
+
+/**
+ * Replace an upload's transcript paragraphs with `rows` and record its
+ * transcript language. A change from what's stored invalidates every
+ * transcript-derived state (annotations cascade, summary, study guide); the
+ * same paragraphs again are a no-op. Returns whether anything changed.
+ */
+export async function replaceTranscriptParagraphs(
+  uploadRecordId: string,
+  rows: Array<TranscriptParagraphRow & TranscriptSourceParagraph>,
+  language: string | null,
+): Promise<boolean> {
   const changed = await retrySerializable(() =>
     db.transaction(
       async (tx) => {
@@ -155,14 +194,7 @@ export default async function storeTranscriptParagraphs(
         // cannot retain a stale summary that the submission stage would skip.
         await tx
           .update(UploadRecord)
-          .set({
-            summary: null,
-            searchSummary: null,
-            sections: [],
-            summarizedAt: null,
-            summaryEmbedding: null,
-            searchSummaryEmbedding: null,
-          })
+          .set(CLEARED_SUMMARY)
           .where(eq(UploadRecord.id, uploadRecordId));
         // Committed with the new paragraphs, so a retry that finds them
         // unchanged can't skip it (the delete after the commit covers a guide
@@ -178,7 +210,7 @@ export default async function storeTranscriptParagraphs(
   // before the column existed pick it up on their next pass.
   await db
     .update(UploadRecord)
-    .set({ transcriptLanguage: parsed.language })
+    .set({ transcriptLanguage: language })
     .where(eq(UploadRecord.id, uploadRecordId));
 
   if (changed) {
@@ -193,11 +225,5 @@ export default async function storeTranscriptParagraphs(
       await invalidateStudyGuide(tx, uploadRecordId);
     });
   }
-
-  activityLogger.info(
-    changed
-      ? `Stored ${rows.length} changed transcript paragraphs and invalidated derived LLM state`
-      : `Transcript source unchanged; preserved ${rows.length} paragraphs and derived LLM state`,
-  );
-  return { paragraphs: rows.length, changed };
+  return changed;
 }

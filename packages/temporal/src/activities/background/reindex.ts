@@ -23,12 +23,26 @@ import {
   gte,
   isNotNull,
   lt,
+  or,
+  sql,
 } from 'drizzle-orm';
 import pMap from 'p-map';
 
 import logger from '../../util/logger';
 import { indexDocument } from './index-document';
 import { syncSpeakerVectors } from './sync-speaker-vectors';
+
+// Uploads indexDocument('media') writes a doc for: those with a summary
+// embedding, and videos with no audio track, which never get one (see
+// mediaSummaryFields). Transcoding produces an AUDIO variant exactly when the
+// source has an audio stream, so this needn't parse the stored probe.
+const mediaIndexable = or(
+  isNotNull(UploadRecord.summaryEmbedding),
+  and(
+    isNotNull(UploadRecord.transcodingFinishedAt),
+    sql`not ('AUDIO' = any(${UploadRecord.variants}))`,
+  ),
+);
 
 // `media` → lc_media_v1 (the unified search index; also re-syncs the upload's
 // speaker vectors as a side effect). `speaker` → lc_speaker_vectors only (for
@@ -79,12 +93,13 @@ export async function getReindexCount(kind: ReindexKind): Promise<number> {
       return r[0]?.count ?? 0;
     }
     case 'media': {
-      // Only uploads with a summary embedding produce an lc_media_v1 doc; the
-      // rest are skipped by indexDocument('media'), so don't count them.
+      // Only uploads with a summary embedding, or transcoded with no audio,
+      // produce an lc_media_v1 doc; indexDocument('media') skips the rest, so
+      // don't count them.
       const r = await db
         .select({ count: countCol })
         .from(UploadRecord)
-        .where(isNotNull(UploadRecord.summaryEmbedding));
+        .where(mediaIndexable);
       return r[0]?.count ?? 0;
     }
     case 'speaker': {
@@ -139,10 +154,7 @@ async function selectBatch({
         .select({ id: UploadRecord.id })
         .from(UploadRecord)
         .where(
-          and(
-            cursorWhere(UploadRecord.id, { lo, hi, after }),
-            isNotNull(UploadRecord.summaryEmbedding),
-          ),
+          and(cursorWhere(UploadRecord.id, { lo, hi, after }), mediaIndexable),
         )
         .orderBy(asc(UploadRecord.id))
         .limit(batchSize);

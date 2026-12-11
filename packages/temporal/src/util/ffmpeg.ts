@@ -11,6 +11,7 @@ import {
   type Probe,
   parseFrameRate,
   primaryVideoStream,
+  probeHasAudio,
   probeIsVideoFile,
   streamIs4k,
 } from './zod';
@@ -93,7 +94,7 @@ export function getVariants(probe: Probe): Array<UploadVariantValue> {
     res.push('VIDEO_480P');
   }
 
-  if (probe.streams.some((s) => s.codec_type === 'audio')) {
+  if (probeHasAudio(probe)) {
     res.push('AUDIO');
   }
 

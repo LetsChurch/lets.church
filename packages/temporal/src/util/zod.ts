@@ -65,6 +65,38 @@ export function probeIsAudioFile(probe: Probe) {
   return streams.length === 1 && streams.at(0)?.codec_type === 'audio';
 }
 
+/** Whether the source has any audio stream (to transcribe, or to encode). */
+export function probeHasAudio(probe: Probe) {
+  return probe.streams.some((s) => s.codec_type === 'audio');
+}
+
+/**
+ * Whether a stored ffprobe result has an audio stream, or null when that
+ * can't be told (no probe, or one that doesn't parse). The probe column holds
+ * either the probe object or its JSON text.
+ */
+export function storedProbeHasAudio(probe: unknown): boolean | null {
+  let value = probe;
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  const streams =
+    value && typeof value === 'object'
+      ? (value as { streams?: unknown }).streams
+      : undefined;
+  if (!Array.isArray(streams)) return null;
+  return streams.some(
+    (s) =>
+      s !== null &&
+      typeof s === 'object' &&
+      (s as { codec_type?: unknown }).codec_type === 'audio',
+  );
+}
+
 export function probeIsVideoFile(probe: Probe) {
   return !probeIsAudioFile(probe);
 }

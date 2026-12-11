@@ -200,7 +200,7 @@ function assertLabelsReady(state: {
     throw new TRPCError({
       code: 'CONFLICT',
       message:
-        'The transcript is not ready yet. Poll the upload until transcriptReady is true, then try again.',
+        'The transcript is not ready yet. Poll the upload until transcriptReady is true, then try again. Media with no audio track never gets a transcript.',
     });
   }
   if (state.labels.length === 0) {

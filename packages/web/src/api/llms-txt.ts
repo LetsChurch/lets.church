@@ -336,7 +336,7 @@ export function buildApiLlmsTxt(
     '1. `POST /channels/{channelId}/uploads` with the title and other details plus `mimeType` and `sizeBytes`. The response has the new `upload` and a `multipart` object with `partSize` and one presigned URL per part in `partUrls`.',
     "2. Split the file into `partSize` pieces (the last may be smaller). `PUT` each piece to its URL, with no Authorization header, and keep each response's `ETag` header. The URLs work for 12 hours.",
     '3. `POST /channels/{channelId}/uploads/{uploadId}/complete` with `multipart: { id, key }` and `partETags` in part order (quoted or not). Transcoding and then transcription start.',
-    '4. Poll `GET /channels/{channelId}/uploads/{uploadId}` for `status`. Once `transcriptReady` is true, speaker labels can be set.',
+    '4. Poll `GET /channels/{channelId}/uploads/{uploadId}` for `status`. Once `transcriptReady` is true, speaker labels can be set. Paragraphs can land a few minutes after `status` becomes `ready`, and media with no audio track never gets a transcript.',
     '',
     'A custom thumbnail uses the same steps through `…/thumbnail` and `…/thumbnail/complete`, and must be completed before the file upload is: after that the upload no longer accepts one. `…/abort` deletes an upload whose file was never completed. An upload whose file never arrives is deleted automatically after two days.',
     '',

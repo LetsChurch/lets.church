@@ -1194,7 +1194,10 @@ function RouteComponent() {
       width: media.width ?? null,
       height: media.height ?? null,
       isLive: media.isLive,
-      hasTranscript: !hideTranscript,
+      // A video with no audio track finishes processing without a transcript:
+      // the mini player offers no transcript panel for it.
+      hasTranscript:
+        !hideTranscript && (isTranscriptProcessing || media.hasTranscript),
       isTranscriptProcessing,
     }),
     [
@@ -1213,6 +1216,7 @@ function RouteComponent() {
       media.width,
       media.height,
       media.isLive,
+      media.hasTranscript,
       hideTranscript,
       isTranscriptProcessing,
     ],

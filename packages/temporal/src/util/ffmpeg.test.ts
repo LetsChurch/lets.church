@@ -23,7 +23,7 @@ import {
   videoVariantOutputDimensions,
   videoVariantOutputKbps,
 } from './ffmpeg';
-import { ffprobeSchema, probeIsVideoFile } from './zod';
+import { ffprobeSchema, probeHasAudio, probeIsVideoFile } from './zod';
 
 function mockProbe(
   width: number,
@@ -1202,6 +1202,34 @@ describe('album art', () => {
   // behavior so the getVariants cover-art filter isn't mistaken for it: an m4a
   // with PNG art still counts as "video" there (thumbnails are taken from the
   // art) even though it gets no video rendition.
+  test('probeHasAudio finds an audio stream, with or without video', () => {
+    expect(probeHasAudio(mp3_jpg)).toBe(true);
+    expect(probeHasAudio(m4a_png)).toBe(true);
+    expect(
+      probeHasAudio(
+        ffprobeSchema.parse({
+          streams: [
+            {
+              index: 0,
+              codec_name: 'h264',
+              codec_type: 'video',
+              width: 1920,
+              height: 1080,
+              avg_frame_rate: '30/1',
+              r_frame_rate: '30/1',
+            },
+          ],
+          format: {
+            filename: 'silent.mp4',
+            nb_streams: 1,
+            format_name: 'mov,mp4',
+            duration: '60.0',
+          },
+        }),
+      ),
+    ).toBe(false);
+  });
+
   test('probeIsVideoFile keeps its existing album-art behavior', () => {
     expect(probeIsVideoFile(mp3_jpg)).toBe(false);
     expect(probeIsVideoFile(mp3_png)).toBe(false);

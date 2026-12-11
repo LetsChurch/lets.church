@@ -35,6 +35,7 @@ import {
 } from '../../util/llm-completion-guards';
 import {
   type Probe,
+  probeHasAudio,
   probeIs4k,
   probeIsVideoFile,
   probePrimaryFrameRate,
@@ -144,6 +145,8 @@ const {
   getFinalizedUploadKey,
   getStoredProbe,
   storeTranscriptParagraphs,
+  clearTranscriptParagraphs,
+  updateUploadRecord,
   ensureStorageCapacity,
   getUploadStorageLocation,
   createRecordMove,
@@ -259,6 +262,9 @@ export async function processMediaWorkflow(
   const stopQuietlyWhenDeleted = patched('process-media-stop-when-deleted-v1');
   const annotateFailureNonFatal = patched('process-media-annotate-nonfatal-v1');
   const storyboardInThumbnails = patched('storyboard-in-thumbnails-v1');
+  const skipTranscribeWithoutAudio = patched(
+    'skip-transcribe-without-audio-v1',
+  );
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
   // search attributes automatically — see handle-multipart-media-upload.ts
@@ -315,8 +321,12 @@ export async function processMediaWorkflow(
       await cancelStoryboardWorkflow(targetId);
     }
 
+    const wantsTranscript = scope === 'everything' || scope === 'transcribe';
+    // A video with no audio track has nothing to transcribe: the transcribe
+    // worker's audio extraction fails on every attempt.
+    const hasNoAudio = skipTranscribeWithoutAudio && !probeHasAudio(probeRes);
     const transcribePromise =
-      scope === 'everything' || scope === 'transcribe'
+      wantsTranscript && !hasNoAudio
         ? transcribeFor(probeRes)(targetId, s3UploadKey, storageLocation)
         : null;
 
@@ -430,6 +440,29 @@ export async function processMediaWorkflow(
           });
         }
       }
+    }
+
+    if (hasNoAudio) {
+      // Only once the new file is transcoded, like storeTranscriptParagraphs
+      // below: until then the record still plays the old one. Media replaced
+      // by a silent video must not keep the old file's transcript (or the
+      // annotations, summary and transcript files built from it).
+      await clearTranscriptParagraphs(targetId);
+      // Mark transcription done (with no transcript) so the upload counts as
+      // processed: the media page, the API's status and the failed-uploads
+      // list all wait for transcribingFinishedAt. Do it on every scope: a
+      // transcode-only retry starts with the transcription timestamps cleared
+      // too. The probe is written in the same update because the media index
+      // below reads it from the record to index this upload without a
+      // summary, and the probe activity's own write is a signal that may not
+      // have landed (or, with skipProbe, never happens).
+      const now = new Date();
+      await updateUploadRecord(targetId, {
+        transcribingStartedAt: now,
+        transcribingFinishedAt: now,
+        transcribingProgress: 1,
+        probe: probeRes,
+      });
     }
 
     if (transcribePromise) {

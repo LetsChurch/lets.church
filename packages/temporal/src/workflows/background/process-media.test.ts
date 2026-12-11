@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   cancelExternal: vi.fn(async (_id: string) => undefined),
   measurePublicUsage: vi.fn(async () => undefined),
   storeTranscriptParagraphs: vi.fn(async () => undefined),
+  updateUploadRecord: vi.fn(async () => undefined),
+  clearTranscriptParagraphs: vi.fn(async () => ({ changed: false })),
 }));
 
 vi.mock('@temporalio/workflow', () => {
@@ -176,9 +178,15 @@ describe('processMediaWorkflow when the upload is deleted', () => {
   });
 });
 
-const probeOf = (durationSeconds: string) => ({
+const probeOf = (
+  durationSeconds: string,
+  streams: Array<{ codec_type: string }> = [
+    { codec_type: 'video' },
+    { codec_type: 'audio' },
+  ],
+) => ({
   format: { duration: durationSeconds, format_name: 'mov,mp4' },
-  streams: [{ codec_type: 'video' }],
+  streams,
 });
 
 describe('mediaTimeoutMinutes', () => {
@@ -462,5 +470,87 @@ describe('processMediaWorkflow storyboard', () => {
     await processMediaWorkflow('upload-1');
     expect(mocks.createThumbnails.mock.calls.at(-1)).toHaveLength(4);
     expect(mocks.cancelExternal).not.toHaveBeenCalled();
+  });
+});
+
+describe('processMediaWorkflow for a video with no audio track', () => {
+  const silent = probeOf('60', [{ codec_type: 'video' }]);
+
+  beforeEach(() => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(silent);
+    mocks.transcribe.mockClear();
+    mocks.transcode.mockClear();
+    mocks.storeTranscriptParagraphs.mockClear();
+    mocks.updateUploadRecord.mockClear();
+    mocks.clearTranscriptParagraphs.mockClear();
+  });
+
+  test('transcodes, skips transcription and marks it finished', async () => {
+    await expect(processMediaWorkflow('upload-1')).resolves.toBeUndefined();
+
+    // A replaced file's old transcript doesn't outlive it.
+    expect(mocks.clearTranscriptParagraphs).toHaveBeenCalledWith('upload-1');
+    expect(mocks.transcode).toHaveBeenCalledOnce();
+    expect(mocks.transcribe).not.toHaveBeenCalled();
+    expect(mocks.storeTranscriptParagraphs).not.toHaveBeenCalled();
+    expect(mocks.updateUploadRecord).toHaveBeenCalledWith('upload-1', {
+      transcribingStartedAt: expect.any(Date),
+      transcribingFinishedAt: expect.any(Date),
+      transcribingProgress: 1,
+      probe: silent,
+    });
+    // After the new file is transcoded, never before.
+    expect(mocks.transcode.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.clearTranscriptParagraphs.mock.invocationCallOrder[0] ?? 0,
+    );
+    // No annotate or summarize: only the final index.
+    const children = mocks.executeChild.mock.calls.map(
+      ([, opts]) => (opts as { workflowId: string }).workflowId,
+    );
+    expect(children).toEqual(['media:upload-1/key']);
+  });
+
+  test('a transcode-only retry marks transcription finished again', async () => {
+    await processMediaWorkflow('upload-1', 'transcode');
+
+    expect(mocks.transcode).toHaveBeenCalledOnce();
+    expect(mocks.transcribe).not.toHaveBeenCalled();
+    expect(mocks.updateUploadRecord).toHaveBeenCalledWith(
+      'upload-1',
+      expect.objectContaining({ transcribingFinishedAt: expect.any(Date) }),
+    );
+  });
+
+  test('a run from before the change still transcribes', async () => {
+    mocks.patched.mockImplementation(
+      (id: string) => id !== 'skip-transcribe-without-audio-v1',
+    );
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.transcribe).toHaveBeenCalledOnce();
+    expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
+    expect(mocks.clearTranscriptParagraphs).not.toHaveBeenCalled();
+  });
+});
+
+describe('processMediaWorkflow for a silent replacement whose transcode fails', () => {
+  test("keeps the old file's transcript and leaves transcription unfinished", async () => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe
+      .mockReset()
+      .mockResolvedValue(probeOf('60', [{ codec_type: 'video' }]));
+    mocks.isUploadDeleted.mockResolvedValue(false);
+    mocks.clearTranscriptParagraphs.mockClear();
+    mocks.updateUploadRecord.mockClear();
+    mocks.transcode.mockRejectedValueOnce(new Error('transcode failed'));
+
+    await expect(processMediaWorkflow('upload-1')).rejects.toThrow(
+      'transcode failed',
+    );
+
+    expect(mocks.clearTranscriptParagraphs).not.toHaveBeenCalled();
+    expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
   });
 });

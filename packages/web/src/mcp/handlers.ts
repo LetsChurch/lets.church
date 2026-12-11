@@ -403,7 +403,7 @@ export async function getSermon(
   return {
     ...mediaSummary(media),
     speakers: rollups.speakers,
-    hasTranscript: media.transcribingFinishedAt !== null,
+    hasTranscript: media.hasTranscript,
     isLive: media.isLive,
     viewCount: media.viewCount,
     description: media.description,

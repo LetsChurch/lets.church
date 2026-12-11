@@ -17,6 +17,7 @@ import {
 import { MEDIA_INDEX, osSearch } from '@letschurch/opensearch';
 import { getPublicUrlWithFilename } from '@letschurch/s3';
 import { getLocation } from '@letschurch/s3/locations';
+import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
 import { xxh64 } from '@node-rs/xxhash';
 import { getRequest } from '@tanstack/react-start/server';
 import { TRPCError } from '@trpc/server';
@@ -411,6 +412,11 @@ export const mediaProcedures = {
       // Generate media source URLs based on available variants
       const hasVideo = variants.some((v) => v.startsWith('VIDEO'));
       const hasAudio = variants.includes('AUDIO');
+      // A video with no audio track finishes processing without a transcript.
+      // Without a usable probe, assume a finished transcription produced one.
+      const hasTranscript =
+        transcribingFinishedAt !== null &&
+        storedProbeHasAudio(media.probe) !== false;
 
       // A live broadcast plays Mux's HLS until our CDN variants land (i.e. the
       // recording has been imported + transcoded). Once `variants` are
@@ -719,8 +725,8 @@ export const mediaProcedures = {
           });
         }
 
-        // Add transcript downloads only if transcription completed
-        if (transcribingFinishedAt) {
+        // Add transcript downloads only if there is a transcript
+        if (hasTranscript) {
           downloadPromises.push(
             getPublicUrlWithFilename(
               getLocation(storageLocation).public,
@@ -753,7 +759,7 @@ export const mediaProcedures = {
         // Built on request from transcript_paragraph rows rather than an S3
         // artifact; listed after the static transcripts so it doesn't race
         // them in the menu order.
-        if (transcribingFinishedAt) {
+        if (hasTranscript) {
           downloadUrls.push({
             kind: 'TRANSCRIPT_JSON',
             label: 'Transcript (json)',
@@ -826,7 +832,7 @@ export const mediaProcedures = {
         // /media/$mediaId/captions.vtt route): as spoken, then each machine
         // translation. Video only; Mux live playback has no transcript yet.
         captionTracks:
-          transcribingFinishedAt && hasVideo && !servingMux
+          hasTranscript && hasVideo && !servingMux
             ? captionTracksFor(
                 OutgoingIdSchema.parse(media.id),
                 media.transcriptLanguage,
@@ -841,6 +847,7 @@ export const mediaProcedures = {
         canEdit,
         viewCount,
         transcribingFinishedAt,
+        hasTranscript,
         // Language the transcript was transcribed in (ISO 639-1), and the
         // languages it has machine translations into.
         transcriptLanguage: media.transcriptLanguage,

@@ -157,6 +157,7 @@ export {
   publishScheduledUpload,
 } from './scheduled-publish';
 export { default as storeTranscriptParagraphs } from './store-transcript-paragraphs';
+export { default as clearTranscriptParagraphs } from './clear-transcript-paragraphs';
 export { default as subscribeNewsletter } from './subscribe-newsletter';
 export { default as summarizeUpload } from './summarize-upload';
 export { default as translateTranscript } from './translate-transcript';
