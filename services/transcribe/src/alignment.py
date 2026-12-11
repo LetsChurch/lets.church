@@ -181,6 +181,26 @@ def _refine_words(
 # å/ä/ö and mis-snaps those words).
 ALIGN_LANGUAGE = "en"
 
+# Longest segment we align. wav2vec2 runs a segment's audio in one pass, and
+# its memory grows with the length (about 1.3 GiB per minute measured on CPU):
+# a 44-minute recording that whisper split into 6 segments asked for 13 GiB
+# and OOM'd the GPU on every attempt. Whisper segments hold under 30s of
+# speech, but vad_filter maps their times back onto the original timeline, so
+# a segment with a long pause in it can span well past 30s; 3 minutes keeps
+# those aligned and stays around 4 GiB.
+MAX_ALIGN_SEGMENT_SECONDS = 180.0
+
+
+def _is_oom(exc: BaseException) -> bool:
+    """CUDA OOM from the caching allocator is torch.OutOfMemoryError, but cuDNN
+    workspace and raw CUDA/CPU allocation failures arrive as RuntimeError."""
+    if isinstance(exc, torch.OutOfMemoryError):
+        return True
+    msg = str(exc)
+    return isinstance(exc, RuntimeError) and (
+        "out of memory" in msg or "ALLOC_FAILED" in msg or "can't allocate memory" in msg
+    )
+
 
 def can_align(language: str | None) -> bool:
     return language == ALIGN_LANGUAGE
@@ -192,8 +212,10 @@ def align_segments(audio: np.ndarray, segments: list[dict], am: AlignModel) -> l
     Each segment is aligned independently against its own audio slice so the
     alignment cost stays proportional to speech-content, not total audio
     length. A segment falls back to whisper's original timings when it has no
-    words, no in-vocab characters, an empty audio slice, or the underlying
-    forced_align call errors. Returns a new list — inputs are not mutated.
+    words, no in-vocab characters, an empty or over-long audio slice
+    (MAX_ALIGN_SEGMENT_SECONDS), the model runs out of GPU memory, or the
+    underlying forced_align call errors. Returns a new list — inputs are not
+    mutated.
     """
     out: list[dict] = []
     # Inference mode as a block, not a decorator: a torch decorator hides the
@@ -214,14 +236,38 @@ def align_segments(audio: np.ndarray, segments: list[dict], am: AlignModel) -> l
             if f2 - f1 < 400:
                 out.append(seg)
                 continue
+            if f2 - f1 > MAX_ALIGN_SEGMENT_SECONDS * SAMPLE_RATE:
+                logger.warning(
+                    f"segment {seg_start:.1f}-{seg_end:.1f}s is longer than "
+                    f"{MAX_ALIGN_SEGMENT_SECONDS:.0f}s; keeping whisper timings"
+                )
+                out.append(seg)
+                continue
 
             target_ids, token_to_word = _encode_target([w["word"] for w in words], am.dictionary)
             if not target_ids:
                 out.append(seg)
                 continue
 
-            chunk = torch.from_numpy(audio[f1:f2]).float().unsqueeze(0).to(am.device)
-            emissions, _ = am.model(chunk)
+            emissions = None
+            try:
+                chunk = torch.from_numpy(audio[f1:f2]).float().unsqueeze(0).to(am.device)
+                emissions, _ = am.model(chunk)
+            except RuntimeError as exc:  # torch.OutOfMemoryError subclasses it
+                if not _is_oom(exc):
+                    raise
+                # Word timing isn't worth failing the transcript over.
+                logger.warning(
+                    f"align OOM on segment {seg_start:.1f}-{seg_end:.1f}s ({exc}); "
+                    "keeping whisper timings"
+                )
+            if emissions is None:
+                # Outside the except block, so the traceback (and the
+                # activations its frames hold) is gone before freeing.
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                out.append(seg)
+                continue
             log_probs = torch.log_softmax(emissions, dim=-1)
             num_frames = log_probs.shape[1]
             if num_frames < len(target_ids):
