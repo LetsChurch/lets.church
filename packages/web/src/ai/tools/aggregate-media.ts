@@ -64,10 +64,27 @@ export const aggregateMediaTool = tool({
       .optional()
       .describe('Exact phrases to match verbatim (phrase-boosted).'),
     channelNames: z.array(z.string()).optional(),
+    languages: z
+      .array(z.string().max(16))
+      .optional()
+      .describe(
+        'Spoken-language ISO 639-1 codes to restrict to, e.g. ["sv"]. Omit for all languages.',
+      ),
     dateGte: z.string().optional(),
     dateLte: z.string().optional(),
   }),
-  execute: async ({ query, quotes, channelNames, dateGte, dateLte }) => {
+  execute: async ({
+    query,
+    quotes,
+    channelNames,
+    languages,
+    dateGte,
+    dateLte,
+  }) => {
+    const languageCodes =
+      languages && languages.length > 0
+        ? languages.map((code) => code.toLowerCase())
+        : null;
     const channelIds =
       channelNames && channelNames.length > 0
         ? (await resolveChannelNames(channelNames)).map((c) => c.id)
@@ -88,6 +105,7 @@ export const aggregateMediaTool = tool({
           quotes: quotes ?? [],
           channelIds,
           publishedAt,
+          languages: languageCodes,
           size: 1,
           sort: [{ publishedAt: { order: 'asc' } }],
           source,
@@ -99,6 +117,7 @@ export const aggregateMediaTool = tool({
           quotes: quotes ?? [],
           channelIds,
           publishedAt,
+          languages: languageCodes,
           size: 1,
           sort: [{ publishedAt: { order: 'desc' } }],
           source,

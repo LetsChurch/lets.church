@@ -115,6 +115,30 @@ export const getBackfillScriptureRefsProgressQuery = query<
   'getBackfillScriptureRefsProgress'
 >('getBackfillScriptureRefsProgress');
 
+export type BackfillTranscriptLanguageProgress = {
+  processed: number;
+  /** Uploads whose language was recorded from transcript.json. */
+  updated: number;
+  /** Uploads reindexed with the language field. */
+  reindexed: number;
+  /** Uploads whose transcript.json was missing or unreadable, or whose
+   * reindex failed. */
+  failed: number;
+  /** Shards still walking their keyset cursor. */
+  activeShards: number;
+  total: number;
+  /** OpenSearch disk usage at the last check, in percent (null before it). */
+  diskPercent: number | null;
+  /** Waiting for merges to bring the disk back under `maxDiskPercent`. */
+  paused: boolean;
+};
+
+export const getBackfillTranscriptLanguageProgressQuery = query<
+  BackfillTranscriptLanguageProgress,
+  [],
+  'getBackfillTranscriptLanguageProgress'
+>('getBackfillTranscriptLanguageProgress');
+
 export type BackfillSizesProgress = {
   totalUpdated: number;
   totalSkipped: number;

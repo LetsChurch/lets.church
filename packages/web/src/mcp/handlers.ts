@@ -147,6 +147,7 @@ function filterValuesFromSuggest(
     books: rowsOf('scripture'),
     verses: rowsOf('verses'),
     years: rowsOf('year'),
+    languages: rowsOf('languages'),
   };
 }
 
@@ -167,6 +168,7 @@ export async function findFilterValues(
     books: keep.has('book') ? values.books : [],
     verses: keep.has('verse') ? values.verses : [],
     years: keep.has('year') ? values.years : [],
+    languages: keep.has('language') ? values.languages : [],
   };
 }
 
@@ -264,6 +266,7 @@ export async function searchSermons(
     input.channels?.length ||
     input.verses?.length ||
     input.books?.length ||
+    input.languages?.length ||
     input.publishedAfter ||
     input.publishedBefore,
   );
@@ -278,6 +281,7 @@ export async function searchSermons(
     channelSlugs: input.channels ?? null,
     bibleRefs: input.verses ?? null,
     bibleBooks: input.books ?? null,
+    languages: input.languages ?? null,
     dateGte: input.publishedAfter ?? null,
     dateLte: input.publishedBefore ?? null,
     sort:
@@ -333,6 +337,11 @@ export async function searchSermons(
         value: y.year,
         label: y.year,
         count: y.count,
+      })),
+      languages: result.facetedLanguages.map((l) => ({
+        value: l.code,
+        label: l.label,
+        count: l.count,
       })),
     },
     unmatchedFilters,

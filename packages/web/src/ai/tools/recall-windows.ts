@@ -24,8 +24,14 @@ export const recallWindowsTool = tool({
       .array(z.string())
       .optional()
       .describe('Restrict to these ministries/churches (resolved by name).'),
+    languages: z
+      .array(z.string().max(16))
+      .optional()
+      .describe(
+        'Spoken-language ISO 639-1 codes to restrict to, e.g. ["sv"]. Omit for all languages.',
+      ),
   }),
-  execute: async ({ query, channelNames }) => {
+  execute: async ({ query, channelNames, languages }) => {
     const channelIds =
       channelNames && channelNames.length > 0
         ? (await resolveChannelNames(channelNames)).map((c) => c.id)
@@ -47,7 +53,14 @@ export const recallWindowsTool = tool({
 
     let recalled: Awaited<ReturnType<typeof runWindowKnnRecall>>;
     try {
-      recalled = await runWindowKnnRecall({ queryVector, channelIds });
+      recalled = await runWindowKnnRecall({
+        queryVector,
+        channelIds,
+        languages:
+          languages && languages.length > 0
+            ? languages.map((code) => code.toLowerCase())
+            : null,
+      });
     } catch (err) {
       moduleLogger.warn(
         {

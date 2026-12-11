@@ -149,6 +149,9 @@ const VERSE_FACET_SIZE = 100;
 // Speaker facet `terms` size — same display-chip rationale; bounded well under
 // the real speaker cardinality.
 const SPEAKER_FACET_SIZE = 200;
+// Language facet `terms` size. Whisper detects ~100 languages; the library holds
+// a handful, so this returns every one.
+const LANGUAGE_FACET_SIZE = 100;
 
 // Facets are computed over the top-*scored* docs, not the whole broad lexical
 // match set. Over the full set, count-based facets are dominated by high-volume
@@ -172,7 +175,12 @@ const FACET_SAMPLE_CAP = 300;
 
 // Which facet aggregations a facet body should compute. Each caller asks for
 // exactly the facets it will read (the leave-one-out scoping in runMediaFacets).
-export type MediaFacetKey = 'channels' | 'speakers' | 'verses' | 'years';
+export type MediaFacetKey =
+  | 'channels'
+  | 'speakers'
+  | 'verses'
+  | 'years'
+  | 'languages';
 
 function facetAggs(facets: MediaFacetKey[]): Record<string, unknown> {
   const aggs: Record<string, unknown> = {};
@@ -204,6 +212,11 @@ function facetAggs(facets: MediaFacetKey[]): Record<string, unknown> {
             format: 'yyyy',
             order: { _key: 'desc' },
           },
+        };
+        break;
+      case 'languages':
+        aggs.languages = {
+          terms: { field: 'language', size: LANGUAGE_FACET_SIZE },
         };
         break;
     }
@@ -304,6 +317,7 @@ function escapeWildcard(s: string): string {
 export async function grepParagraphs(args: {
   phrase: string;
   channelIds?: string[] | null;
+  languages?: string[] | null;
   maxDocs?: number;
   perDoc?: number;
 }): Promise<GrepMatch[]> {
@@ -317,6 +331,9 @@ export async function grepParagraphs(args: {
       return [];
     }
     filter.push({ terms: { channelId: args.channelIds } });
+  }
+  if (Array.isArray(args.languages) && args.languages.length > 0) {
+    filter.push({ terms: { language: args.languages } });
   }
 
   const raw = await osSearch({
@@ -379,14 +396,26 @@ export async function grepParagraphs(args: {
 
 export type PublishedAtRange = { gte?: string; lte?: string };
 
-function buildFilter(
-  channelIds?: string[] | null,
-  publishedAt?: PublishedAtRange | null,
-  bibleRefs?: string[] | null,
-  bibleBooks?: string[] | null,
-  speakers?: string[] | null,
-  uploadIds?: string[] | null,
-): OsQuery[] {
+/** The doc-level filters `buildFilter` understands; null/undefined = unset. */
+export type MediaFilterArgs = {
+  channelIds?: string[] | null;
+  publishedAt?: PublishedAtRange | null;
+  bibleRefs?: string[] | null;
+  bibleBooks?: string[] | null;
+  speakers?: string[] | null;
+  languages?: string[] | null;
+  uploadIds?: string[] | null;
+};
+
+function buildFilter({
+  channelIds,
+  publishedAt,
+  bibleRefs,
+  bibleBooks,
+  speakers,
+  languages,
+  uploadIds,
+}: MediaFilterArgs): OsQuery[] {
   const filter = accessControlFilter();
   // Restrict to specific media docs. The media doc `_id` IS the upload's internal
   // UUID, so this scopes retrieval to one (or a few) videos — used by the
@@ -418,6 +447,11 @@ function buildFilter(
   if (Array.isArray(speakers) && speakers.length > 0) {
     filter.push({ terms: { speakers } });
   }
+  // ISO 639-1 spoken-language codes ("sv"). OR semantics. Uploads without a
+  // transcript have no `language` and never match a language filter.
+  if (Array.isArray(languages) && languages.length > 0) {
+    filter.push({ terms: { language: languages } });
+  }
   return filter;
 }
 
@@ -436,6 +470,8 @@ export type BuildMediaSearchArgs = {
   bibleBooks?: string[] | null;
   /** Resolved speaker names to restrict to (the doc-level speaker facet). */
   speakers?: string[] | null;
+  /** ISO 639-1 spoken-language codes to restrict to (the language facet). */
+  languages?: string[] | null;
   /** Internal upload UUIDs (= media doc `_id`) to restrict to — scopes retrieval
    * to specific videos (per-video "ask about this video"). */
   uploadIds?: string[] | null;
@@ -531,6 +567,7 @@ function resolveFilter(
     | 'bibleRefs'
     | 'bibleBooks'
     | 'speakers'
+    | 'languages'
     | 'uploadIds'
     | 'paragraphSpeakers'
   >,
@@ -539,14 +576,7 @@ function resolveFilter(
   speakerNested: OsQuery | null;
   scopeToSpeaker: (q: OsQuery) => OsQuery;
 } {
-  const filter = buildFilter(
-    args.channelIds,
-    args.publishedAt,
-    args.bibleRefs,
-    args.bibleBooks,
-    args.speakers,
-    args.uploadIds,
-  );
+  const filter = buildFilter(args);
 
   // Paragraph-level speaker scope: a bool over the analyzed speakerName so a
   // paragraph matches when its attributed speaker is one of the requested names.
@@ -592,6 +622,7 @@ export function buildMediaHybridBody({
   bibleRefs,
   bibleBooks,
   speakers,
+  languages,
   uploadIds,
   paragraphSpeakers,
   queryVector,
@@ -610,6 +641,7 @@ export function buildMediaHybridBody({
     bibleRefs,
     bibleBooks,
     speakers,
+    languages,
     uploadIds,
     paragraphSpeakers,
   });
@@ -1125,20 +1157,14 @@ export async function runWindowKnnRecall(args: {
   publishedAt?: PublishedAtRange | null;
   bibleRefs?: string[] | null;
   bibleBooks?: string[] | null;
+  languages?: string[] | null;
   uploadIds?: string[] | null;
   k?: number;
   size?: number;
 }): Promise<WindowRecallSpan[]> {
   const k = args.k ?? WINDOW_RECALL_K;
   const size = args.size ?? WINDOW_RECALL_SIZE;
-  const filter = buildFilter(
-    args.channelIds,
-    args.publishedAt,
-    args.bibleRefs,
-    args.bibleBooks,
-    null,
-    args.uploadIds,
-  );
+  const filter = buildFilter({ ...args, speakers: null });
   const raw = await osSearch({
     index: MEDIA_INDEX,
     size,
@@ -1208,6 +1234,7 @@ export async function runMediaFilterSearch(
     | 'bibleRefs'
     | 'bibleBooks'
     | 'speakers'
+    | 'languages'
     | 'uploadIds'
     | 'paragraphSpeakers'
     | 'from'
@@ -1363,6 +1390,7 @@ export async function runMediaFacets(
   speakers: Array<{ key: string; doc_count: number }>;
   verses: Array<{ key: string; doc_count: number }>;
   years: Array<{ year: string; doc_count: number }>;
+  languages: Array<{ key: string; doc_count: number }>;
 }> {
   const base = { ...args, from: 0, size: 1, highlight: false };
   const hasQuery = base.lexicalText.trim().length > 0;
@@ -1397,6 +1425,7 @@ export async function runMediaFacets(
   const hasDate = Boolean(
     args.publishedAt && (args.publishedAt.gte || args.publishedAt.lte),
   );
+  const hasLanguage = Boolean(args.languages && args.languages.length > 0);
 
   // Body 0 applies every active filter; each facet with an active selection of
   // its own adds a body that drops just that one. Facets without an active
@@ -1409,6 +1438,7 @@ export async function runMediaFacets(
     ...(hasSpeaker ? [] : (['speakers'] as const)),
     ...(hasScripture ? [] : (['verses'] as const)),
     ...(hasDate ? [] : (['years'] as const)),
+    ...(hasLanguage ? [] : (['languages'] as const)),
   ];
   const bodies: OsMsearchItem[] = [
     buildMediaFacetBody({ ...base, facets: fullFacets }, minScore),
@@ -1435,6 +1465,9 @@ export async function runMediaFacets(
   const yearIndex = hasDate
     ? pushBody({ publishedAt: null }, ['years'])
     : fullIndex;
+  const languageIndex = hasLanguage
+    ? pushBody({ languages: null }, ['languages'])
+    : fullIndex;
 
   // `_msearch` requires alternating metadata/body entries and preserves response
   // order, which is the body-index mapping used below. These remain plain lexical
@@ -1460,6 +1493,7 @@ export async function runMediaFacets(
         doc_count: b.doc_count,
       }),
     ),
+    languages: aggs[languageIndex]?.sample?.languages?.buckets ?? [],
   };
 }
 
@@ -1487,6 +1521,7 @@ export async function runMediaKnnProbe({
   bibleRefs,
   bibleBooks,
   speakers,
+  languages,
   uploadIds,
 }: {
   queryVector: number[];
@@ -1495,16 +1530,18 @@ export async function runMediaKnnProbe({
   bibleRefs?: string[] | null;
   bibleBooks?: string[] | null;
   speakers?: string[] | null;
+  languages?: string[] | null;
   uploadIds?: string[] | null;
 }): Promise<number | null> {
-  const filter = buildFilter(
+  const filter = buildFilter({
     channelIds,
     publishedAt,
     bibleRefs,
     bibleBooks,
     speakers,
+    languages,
     uploadIds,
-  );
+  });
   const raw = await osSearch({
     index: MEDIA_INDEX,
     size: 1,
@@ -1541,6 +1578,7 @@ export async function hasStrongLexicalMatch({
   bibleRefs,
   bibleBooks,
   speakers,
+  languages,
   uploadIds,
 }: {
   lexicalText: string;
@@ -1549,18 +1587,20 @@ export async function hasStrongLexicalMatch({
   bibleRefs?: string[] | null;
   bibleBooks?: string[] | null;
   speakers?: string[] | null;
+  languages?: string[] | null;
   uploadIds?: string[] | null;
 }): Promise<boolean> {
   const q = lexicalText.trim();
   if (!q) return false;
-  const filter = buildFilter(
+  const filter = buildFilter({
     channelIds,
     publishedAt,
     bibleRefs,
     bibleBooks,
     speakers,
+    languages,
     uploadIds,
-  );
+  });
   const raw = await osSearch({
     index: MEDIA_INDEX,
     size: 0,
@@ -1696,6 +1736,11 @@ const PaletteSuggestResponseSchema = z.object({
       speakers: TermsAggSchema,
       bibleBooks: TermsAggSchema,
       bibleRefs: TermsAggSchema,
+      allLanguages: z
+        .object({
+          visible: z.object({ languages: TermsAggSchema }).optional(),
+        })
+        .optional(),
       publishedYears: z
         .object({
           buckets: z.array(
@@ -1721,12 +1766,17 @@ export type MediaPaletteSuggestions = {
   verses: FacetBucket[];
   /** Year string ("yyyy") + count. */
   years: Array<{ year: string; count: number }>;
+  /** Bucket key is the ISO 639-1 spoken-language code ("sv"). Unlike the
+   * other groups these span the whole accessible library, not the query's
+   * matches: the caller matches the typed text against language names. */
+  languages: FacetBucket[];
 };
 
 /**
  * One OpenSearch query that powers the entire search-bar command palette: its
  * hits become the left-column TITLE suggestions and its aggregations become the
- * right-column FACETS (channels / speakers / books / verses / years). A single
+ * right-column FACETS (channels / speakers / books / verses / years /
+ * languages). A single
  * `bool_prefix` `multi_match` over the doc-level text fields
  * (`title^2 / description / summary / channelName`) with `accessControlFilter()` —
  * no RRF pipeline, no nested-paragraph sub-queries, no leave-one-out (the palette
@@ -1756,6 +1806,7 @@ export async function suggestMediaPalette({
     books: [],
     verses: [],
     years: [],
+    languages: [],
   };
   const trimmed = query.trim();
   if (!trimmed) return empty;
@@ -1793,6 +1844,22 @@ export async function suggestMediaPalette({
       speakers: { terms: { field: 'speakers', size: perGroup } },
       bibleBooks: { terms: { field: 'bibleBooks', size: perGroup } },
       bibleRefs: { terms: { field: 'bibleRefs', size: perGroup } },
+      // Every language in the (accessible) library, ignoring the query: no doc
+      // text says "Swedish", so the caller matches the typed text against the
+      // language names instead.
+      allLanguages: {
+        global: {},
+        aggs: {
+          visible: {
+            filter: { bool: { filter: accessControlFilter() } },
+            aggs: {
+              languages: {
+                terms: { field: 'language', size: LANGUAGE_FACET_SIZE },
+              },
+            },
+          },
+        },
+      },
       publishedYears: {
         date_histogram: {
           field: 'publishedAt',
@@ -1834,6 +1901,7 @@ export async function suggestMediaPalette({
     years: (aggs?.publishedYears?.buckets ?? [])
       .map((b) => ({ year: b.key_as_string, count: b.doc_count }))
       .slice(0, perGroup),
+    languages: toBuckets(aggs?.allLanguages?.visible?.languages),
   };
 }
 
@@ -1842,6 +1910,8 @@ export type BuildMediaLexicalArgs = {
   quotes?: string[];
   channelIds?: string[] | null;
   publishedAt?: PublishedAtRange | null;
+  /** ISO 639-1 spoken-language codes to restrict to. */
+  languages?: string[] | null;
   from?: number;
   size?: number;
   sort?: unknown;
@@ -1860,13 +1930,14 @@ export function buildMediaLexicalRequest({
   quotes = [],
   channelIds,
   publishedAt,
+  languages,
   from = 0,
   size = 1,
   sort,
   source = false,
 }: BuildMediaLexicalArgs): OsMsearchItem & { index: string } {
   const trimmed = lexicalText.trim();
-  const filter = buildFilter(channelIds, publishedAt);
+  const filter = buildFilter({ channelIds, publishedAt, languages });
 
   const should: OsQuery[] = [
     {
@@ -2019,6 +2090,13 @@ export const MediaSearchResponseSchema = z.object({
             })
             .optional(),
           bibleRefs: z
+            .object({
+              buckets: z.array(
+                z.object({ key: z.string(), doc_count: z.number() }),
+              ),
+            })
+            .optional(),
+          languages: z
             .object({
               buckets: z.array(
                 z.object({ key: z.string(), doc_count: z.number() }),

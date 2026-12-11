@@ -36,6 +36,12 @@ export {
   getSearchDiskUsedPercent,
 } from './backfill-scripture-refs';
 export {
+  type BackfillTranscriptLanguageBatchParams,
+  type BackfillTranscriptLanguageBatchResult,
+  backfillTranscriptLanguageBatch,
+  getBackfillTranscriptLanguageCount,
+} from './backfill-transcript-language';
+export {
   type BackfillSizesCursor,
   backfillUploadStateSizesBatch,
   getBackfillSizesCount,

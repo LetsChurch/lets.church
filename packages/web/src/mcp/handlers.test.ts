@@ -270,3 +270,93 @@ describe('search snippets', () => {
     expect(handlers.snippetToPlainText('&bogus; &#0;')).toBe('&bogus; &#0;');
   });
 });
+
+describe('search_sermons languages', () => {
+  const emptyResult = {
+    items: [],
+    mediaCount: 0,
+    channels: [],
+    facetedChannels: [],
+    facetedSpeakers: [],
+    facetedVerses: [],
+    facetedYears: [],
+    facetedLanguages: [
+      { code: 'en', label: 'English', count: 7 },
+      { code: 'sv', label: 'Swedish', count: 3 },
+    ],
+    nextCursor: null,
+    searchLogId: null,
+  };
+
+  it('filters by language alone and returns language refinements', async () => {
+    const hybridSearch = vi.fn(async () => emptyResult);
+    const caller = fakeCaller({
+      search: { hybridSearch, suggest: vi.fn() },
+    });
+
+    const result = await handlers.searchSermons(caller, {
+      query: '',
+      languages: ['sv'],
+      sort: 'relevance',
+      limit: 10,
+      offset: 0,
+    });
+
+    expect(hybridSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ q: '', languages: ['sv'] }),
+    );
+    expect(result.refine.languages).toEqual([
+      { value: 'en', label: 'English', count: 7 },
+      { value: 'sv', label: 'Swedish', count: 3 },
+    ]);
+    // A language filter alone counts as a filter; it has no did-you-mean.
+    expect(result.unmatchedFilters).toEqual([]);
+  });
+});
+
+describe('find_filter_values languages', () => {
+  const suggest = vi.fn(async () => ({
+    titles: [],
+    facetGroups: [
+      {
+        kind: 'languages',
+        title: 'Language',
+        rows: [{ value: 'sv', label: 'Swedish', count: 3, avatarUrl: null }],
+      },
+      {
+        kind: 'speakers',
+        title: 'Speakers',
+        rows: [{ value: 'A', label: 'A', count: 1, avatarUrl: null }],
+      },
+    ],
+  }));
+
+  it('returns language buckets from the palette', async () => {
+    const caller = fakeCaller({ search: { suggest } });
+    const values = await handlers.findFilterValues(caller, {
+      query: 'swedish',
+      limit: 6,
+    });
+    expect(values.languages).toEqual([
+      { value: 'sv', label: 'Swedish', count: 3 },
+    ]);
+  });
+
+  it('honors the language kind', async () => {
+    const caller = fakeCaller({ search: { suggest } });
+    const onlyLanguage = await handlers.findFilterValues(caller, {
+      query: 'swedish',
+      kinds: ['language'],
+      limit: 6,
+    });
+    expect(onlyLanguage.languages).toHaveLength(1);
+    expect(onlyLanguage.speakers).toEqual([]);
+
+    const noLanguage = await handlers.findFilterValues(caller, {
+      query: 'swedish',
+      kinds: ['speaker'],
+      limit: 6,
+    });
+    expect(noLanguage.languages).toEqual([]);
+  });
+});

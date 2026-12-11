@@ -134,6 +134,11 @@ const targetMappings: Record<
       // Doc-level rollup of OSIS book ids cited (e.g. "Rom", "John") — the
       // coarser book facet + filter. Additive; populated via re-index.
       bibleBooks: { type: 'keyword' },
+      // ISO 639-1 code of the spoken language Whisper detected
+      // (`upload_record.transcript_language`, lowercased). Powers the language
+      // facet + filter. Absent for uploads without a transcript. Additive;
+      // populated via re-index.
+      language: { type: 'keyword' },
       // Video-level semantic vectors (cosine for RRF fusion + related-videos).
       // searchSummary text is intentionally NOT indexed — it exists only to
       // produce searchSummaryEmbedding, so users never see synthetic prose.

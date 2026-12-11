@@ -18,6 +18,7 @@ import {
   parseVerseRef,
 } from '@/util/bible-url';
 import { cn } from '@/util/cn';
+import { languageName } from '@/util/transcript-translation';
 
 import { LcTooltip } from './lc-tooltip';
 import { MobileDrawer } from './mobile-drawer';
@@ -48,6 +49,15 @@ type Year = {
 // result count (from the doc-level `speakers` terms agg).
 type Speaker = {
   name: string;
+  count: number;
+};
+
+// A language facet row: the ISO 639-1 code (filter value), its English name
+// (labeled server-side) and its result count (from the doc-level `language`
+// terms agg).
+type Language = {
+  code: string;
+  label: string;
   count: number;
 };
 
@@ -325,6 +335,7 @@ export function SearchFacets({
   availableSpeakers = [],
   availableVerses = [],
   availableYears = [],
+  availableLanguages = [],
   bordered = true,
   channelsLoading = false,
   recommendedChannelSlugs = [],
@@ -338,6 +349,8 @@ export function SearchFacets({
   availableVerses?: ReadonlyArray<Verse>;
   /** Year facet rows (year + count), newest-first. */
   availableYears?: ReadonlyArray<Year>;
+  /** Language facet rows (ISO 639-1 code + count), most-frequent first. */
+  availableLanguages?: ReadonlyArray<Language>;
   bordered?: boolean;
   /** Show placeholder rows in the Channels/Verses sections while results load. */
   channelsLoading?: boolean;
@@ -360,6 +373,7 @@ export function SearchFacets({
     setBibleRefs,
     setBibleBooks,
     setSpeakers,
+    setLanguages,
     clearFilters,
     hasActiveFilters,
   } = useSearchFilters();
@@ -368,6 +382,7 @@ export function SearchFacets({
   const selectedVerses = filters.bibleRefs ?? [];
   const selectedBooks = filters.bibleBooks ?? [];
   const selectedSpeakers = filters.speakers ?? [];
+  const selectedLanguages = filters.languages ?? [];
   const dateRange = filters.dateRange ?? 'all-time';
   const dateStart = filters.dateStart ?? '';
   const dateEnd = filters.dateEnd ?? '';
@@ -406,6 +421,13 @@ export function SearchFacets({
     setSpeakers(next.length > 0 ? next : undefined);
   };
 
+  const toggleLanguage = (code: string) => {
+    const next = selectedLanguages.includes(code)
+      ? selectedLanguages.filter((l) => l !== code)
+      : [...selectedLanguages, code];
+    setLanguages(next.length > 0 ? next : undefined);
+  };
+
   // Keep selected channels visible even if they drop out of the faceted set
   // (e.g. a pre-filled channel whose scoped results don't surface it back).
   const channels = [...availableChannels].sort((a, b) =>
@@ -421,6 +443,19 @@ export function SearchFacets({
       .filter((name) => !speakerNames.has(name))
       .map((name) => ({ name, count: 0 })),
   ];
+
+  // Languages come pre-ordered by count. A single language isn't a choice, so
+  // the section shows only when the results span two or more — unless one is
+  // selected, which stays visible (count 0 if it dropped out) to be toggled off.
+  const languageCodes = new Set(availableLanguages.map((l) => l.code));
+  const languages: ReadonlyArray<Language> = [
+    ...availableLanguages,
+    ...selectedLanguages
+      .filter((code) => !languageCodes.has(code))
+      .map((code) => ({ code, label: languageName(code), count: 0 })),
+  ];
+  const showLanguages =
+    availableLanguages.length >= 2 || selectedLanguages.length > 0;
 
   // Verses come pre-ordered by count (most-cited first). Keep any selected
   // verse visible even if a combined filter pushed it out of the faceted set,
@@ -595,6 +630,23 @@ export function SearchFacets({
                 className="h-5 animate-pulse rounded bg-zinc-200 dark:bg-zinc-800"
                 style={{ width: `${70 - i * 12}%` }}
               />
+            ))}
+          </div>
+        </Section>
+      ) : null}
+
+      {showLanguages ? (
+        <Section title="Language">
+          <div className="max-h-72 w-full overflow-y-auto">
+            {languages.map((language) => (
+              <FacetOption
+                key={language.code}
+                onClick={() => toggleLanguage(language.code)}
+                selected={selectedLanguages.includes(language.code)}
+                count={language.count}
+              >
+                {language.label}
+              </FacetOption>
             ))}
           </div>
         </Section>
@@ -776,6 +828,7 @@ export function MobileFacets({
   availableSpeakers = [],
   availableVerses = [],
   availableYears = [],
+  availableLanguages = [],
   channelsLoading = false,
   recommendedChannelSlugs = [],
   recommendedSpeakers = [],
@@ -785,6 +838,7 @@ export function MobileFacets({
   availableSpeakers?: ReadonlyArray<Speaker>;
   availableVerses?: ReadonlyArray<Verse>;
   availableYears?: ReadonlyArray<Year>;
+  availableLanguages?: ReadonlyArray<Language>;
   channelsLoading?: boolean;
   recommendedChannelSlugs?: ReadonlyArray<string>;
   recommendedSpeakers?: ReadonlyArray<string>;
@@ -852,6 +906,7 @@ export function MobileFacets({
                   availableSpeakers={availableSpeakers}
                   availableVerses={availableVerses}
                   availableYears={availableYears}
+                  availableLanguages={availableLanguages}
                   bordered={false}
                   channelsLoading={channelsLoading}
                   recommendedChannelSlugs={recommendedChannelSlugs}

@@ -929,6 +929,7 @@ export type AnswerFilters = {
   speakers?: ReadonlyArray<string>;
   bibleRefs?: ReadonlyArray<string>;
   bibleBooks?: ReadonlyArray<string>;
+  languages?: ReadonlyArray<string>;
   dateRange?: string;
   dateStart?: string;
   dateEnd?: string;
@@ -957,6 +958,7 @@ function answerInputFilters(filters: AnswerFilters): AnswerInputFilters {
     speakers: copy(filters.speakers),
     bibleRefs: copy(filters.bibleRefs),
     bibleBooks: copy(filters.bibleBooks),
+    languages: copy(filters.languages),
     dateRange:
       filters.dateRange && ANSWER_DATE_RANGES.has(filters.dateRange)
         ? (filters.dateRange as AnswerDateRange)

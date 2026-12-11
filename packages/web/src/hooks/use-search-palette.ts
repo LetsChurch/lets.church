@@ -9,7 +9,7 @@ import { useTRPC } from '@/trpc/react';
  * `kind` selects which `/search` param to set. The client renders these as-is.
  */
 export type PaletteFacetGroup = {
-  kind: 'channels' | 'speakers' | 'scripture' | 'verses' | 'year';
+  kind: 'channels' | 'speakers' | 'scripture' | 'verses' | 'year' | 'languages';
   title: string;
   rows: Array<{
     value: string;

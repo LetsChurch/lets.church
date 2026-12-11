@@ -30,6 +30,7 @@ import { enforceSearchRateLimit } from '@/util/search-rate-limit';
 import { SEARCH_RATE_LIMIT_MESSAGE } from '@/util/search-rate-limit-error';
 import { imageUrl } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
+import { languageName } from '@/util/transcript-translation';
 import { getVerseParagraphsByUpload } from '@/util/verse-paragraphs';
 
 import { hydrateUploads } from '../search/hydrate';
@@ -67,6 +68,12 @@ const boundedChannelSlugSchema = z
   .string()
   .max(SEARCH_FACET_CHANNEL_SLUG_MAX_LENGTH);
 const boundedSpeakerSchema = z.string().max(SEARCH_FACET_SPEAKER_MAX_LENGTH);
+// ISO 639-1 codes ("sv"). The index stores them lowercased, so normalize before
+// filtering; an unknown code just matches nothing.
+const languageCodeSchema = z
+  .string()
+  .max(16)
+  .transform((code) => code.toLowerCase());
 const suggestionContextItemSchema = z
   .string()
   .max(SEARCH_SUGGEST_CONTEXT_ITEM_MAX_LENGTH);
@@ -172,6 +179,12 @@ export const hybridSearchSchema = z
       .max(SEARCH_FILTER_MAX_ITEMS)
       .optional()
       .nullable(),
+    // ISO 639-1 spoken-language codes from the language facet. OR semantics.
+    languages: z
+      .array(languageCodeSchema)
+      .max(SEARCH_FILTER_MAX_ITEMS)
+      .optional()
+      .nullable(),
     // Manual date-range filter from the UI (computed to a publishedAt range
     // server-side by dateRangeToPublishedAt). Explicit dateGte/dateLte win.
     dateRange: z
@@ -228,6 +241,37 @@ export const suggestQueriesSchema = z.object({
     })
     .optional(),
 });
+
+/**
+ * Whether the typed text names a language: it is the code ("sv"), a prefix of
+ * the English name being typed ("swe"), or contains the name as a whole word
+ * ("sermons in swedish"). Whole words only, so "in" doesn't match "Finnish".
+ */
+export function queryNamesLanguage(
+  query: string,
+  code: string,
+  label: string,
+): boolean {
+  const q = query.trim().toLowerCase();
+  const name = label.toLowerCase();
+  if (!q) return false;
+  if (q === code.toLowerCase()) return true;
+  if (q.length >= 3 && name.startsWith(q)) return true;
+  return q.split(/[^\p{L}]+/u).includes(name);
+}
+
+// Language facet rows: the ISO 639-1 code (the filter value), its English name
+// and doc_count, most first. Labeled here so the server and the browser (whose
+// Intl data can name a language differently) render the same text.
+function toLanguageFacet(
+  buckets: ReadonlyArray<{ key: string; doc_count: number }> | undefined,
+): Array<{ code: string; label: string; count: number }> {
+  return (buckets ?? []).map((b) => ({
+    code: b.key,
+    label: languageName(b.key),
+    count: b.doc_count,
+  }));
+}
 
 // Map the UI's coarse date-range bucket to an absolute publishedAt range.
 function dateRangeToPublishedAt(
@@ -363,7 +407,7 @@ function rankFacetsByQuery<T>(
 // array as-is and only attaches the per-kind click handler (the one thing it can't
 // receive over the wire); no client-side scoring.
 type SuggestFacetGroup = {
-  kind: 'channels' | 'speakers' | 'scripture' | 'verses' | 'year';
+  kind: 'channels' | 'speakers' | 'scripture' | 'verses' | 'year' | 'languages';
   title: string;
   rows: Array<{
     value: string;
@@ -460,6 +504,7 @@ export const searchProcedures = {
         bibleRefs: inputBibleRefs,
         bibleBooks: inputBibleBooks,
         speakers: inputSpeakers,
+        languages: inputLanguages,
         sort,
         limit,
         cursor,
@@ -509,6 +554,8 @@ export const searchProcedures = {
         inputBibleBooks && inputBibleBooks.length > 0 ? inputBibleBooks : null;
       const speakers =
         inputSpeakers && inputSpeakers.length > 0 ? inputSpeakers : null;
+      const languages =
+        inputLanguages && inputLanguages.length > 0 ? inputLanguages : null;
 
       // Explicit parser bounds win; otherwise fall back to the UI date bucket.
       const publishedAt =
@@ -542,6 +589,7 @@ export const searchProcedures = {
           bibleRefs ||
           bibleBooks ||
           speakers ||
+          languages ||
           (publishedAt && (publishedAt.gte || publishedAt.lte)),
         );
         if (!hasFilter) {
@@ -554,6 +602,7 @@ export const searchProcedures = {
             facetedSpeakers: [],
             facetedVerses: [],
             facetedYears: [],
+            facetedLanguages: [],
             nextCursor: null,
             searchLogId: null,
           };
@@ -566,6 +615,7 @@ export const searchProcedures = {
             bibleRefs,
             bibleBooks,
             speakers,
+            languages,
             from: cursor,
             size: limit,
             sort: hybridSort ?? [{ publishedAt: 'desc' }],
@@ -578,6 +628,7 @@ export const searchProcedures = {
                 bibleRefs,
                 bibleBooks,
                 speakers,
+                languages,
                 // Unused for a filter-only facet body; satisfies the arg type.
                 queryVector: [],
               }).catch(() => null)
@@ -620,6 +671,7 @@ export const searchProcedures = {
             year: b.year,
             count: b.doc_count,
           })),
+          facetedLanguages: toLanguageFacet(facets?.languages),
           nextCursor,
           searchLogId: null,
         };
@@ -661,6 +713,7 @@ export const searchProcedures = {
           bibleRefs,
           bibleBooks,
           speakers,
+          languages,
           from: cursor,
           size: limit,
           sort: hybridSort,
@@ -690,6 +743,7 @@ export const searchProcedures = {
               bibleRefs,
               bibleBooks,
               speakers,
+              languages,
             }).catch(() => null)
           : Promise.resolve(null),
         osMsearch(msearchChannels(q, 0, 10)),
@@ -769,6 +823,7 @@ export const searchProcedures = {
                 bibleRefs: bibleRefs ?? [],
                 bibleBooks: bibleBooks ?? [],
                 speakers: speakers ?? [],
+                languages: languages ?? [],
                 limit,
                 cursor,
                 // The structured LLM parse (questions, speakers, keywords,
@@ -807,6 +862,7 @@ export const searchProcedures = {
         facetedSpeakers,
         facetedVerses,
         facetedYears,
+        facetedLanguages: toLanguageFacet(facets?.languages),
         nextCursor,
         searchLogId,
       };
@@ -1065,11 +1121,36 @@ export const searchProcedures = {
                 avatarUrl: null,
               })),
           },
+          {
+            kind: 'languages',
+            title: 'Language',
+            // Library-wide language buckets, kept only when the typed text
+            // names the language ("swedish") or is its code ("sv").
+            rows: rankFacetsByQuery(
+              palette.languages
+                .map((b) => ({
+                  code: b.key,
+                  label: languageName(b.key),
+                  count: b.count,
+                }))
+                .filter((l) => queryNamesLanguage(trimmed, l.code, l.label)),
+              trimmed,
+              (l) => l.label,
+            )
+              .slice(0, cap)
+              .map((l) => ({
+                value: l.code,
+                label: l.label,
+                count: l.count,
+                avatarUrl: null,
+              })),
+          },
         ];
         // Order the groups by their best (already top-ranked) row's match to the
         // query, so the most relevant group leads (Verses for "matthew 10:8",
         // Channels for an exact channel name). Stable: equal-scored groups keep
-        // the default Channels → Speakers → Scripture → Verses → Year order.
+        // the default Channels → Speakers → Scripture → Verses → Year → Language
+        // order.
         const facetGroups = groups
           .filter((g) => g.rows.length > 0)
           .sort(

@@ -29,8 +29,14 @@ export const grepTranscriptTool = tool({
       .array(z.string())
       .optional()
       .describe('Restrict to these ministries/churches (resolved by name).'),
+    languages: z
+      .array(z.string().max(16))
+      .optional()
+      .describe(
+        'Spoken-language ISO 639-1 codes to restrict to, e.g. ["sv"]. Omit for all languages.',
+      ),
   }),
-  execute: async ({ phrase, channelNames }) => {
+  execute: async ({ phrase, channelNames, languages }) => {
     // An empty resolved set means "a channel was named but matched nothing
     // public" → grepParagraphs returns no results rather than broadening. Null
     // (no channel filter) searches the whole library.
@@ -44,7 +50,14 @@ export const grepTranscriptTool = tool({
       // Exact case-insensitive substring over the `paragraphs.text.wildcard`
       // multi-field in OpenSearch (access control applied inside), replacing the
       // old Postgres ILIKE + pg_trgm path — same data, one store.
-      rows = await grepParagraphs({ phrase, channelIds });
+      rows = await grepParagraphs({
+        phrase,
+        channelIds,
+        languages:
+          languages && languages.length > 0
+            ? languages.map((code) => code.toLowerCase())
+            : null,
+      });
     } catch (err) {
       moduleLogger.warn(
         {

@@ -83,6 +83,11 @@ export const Route = createFileRoute('/_main/search')({
     bibleBooks: z.array(z.string()).optional(),
     // Resolved speaker names from the speaker facet. OR semantics.
     speakers: z.array(z.string()).optional(),
+    // ISO 639-1 spoken-language codes from the language facet. OR semantics.
+    // Lowercased to match the index (and the facet rows' codes).
+    languages: z
+      .array(z.string().transform((code) => code.toLowerCase()))
+      .optional(),
     sort: z.enum(['relevance', 'date-asc', 'date-desc']).optional(),
     dateRange: z
       .enum(['all-time', 'today', 'this-week', 'this-month', 'this-year'])
@@ -99,6 +104,7 @@ export const Route = createFileRoute('/_main/search')({
     bibleRefs: search.bibleRefs,
     bibleBooks: search.bibleBooks,
     speakers: search.speakers,
+    languages: search.languages,
     sort: search.sort,
     dateRange: search.dateRange,
     dateStart: search.dateStart,
@@ -113,6 +119,7 @@ export const Route = createFileRoute('/_main/search')({
       (deps.bibleRefs?.length ?? 0) > 0 ||
       (deps.bibleBooks?.length ?? 0) > 0 ||
       (deps.speakers?.length ?? 0) > 0 ||
+      (deps.languages?.length ?? 0) > 0 ||
       (deps.dateRange != null && deps.dateRange !== 'all-time') ||
       deps.dateStart != null ||
       deps.dateEnd != null;
@@ -125,6 +132,7 @@ export const Route = createFileRoute('/_main/search')({
             bibleRefs: deps.bibleRefs,
             bibleBooks: deps.bibleBooks,
             speakers: deps.speakers,
+            languages: deps.languages,
             limit: 20,
             sort: deps.sort,
             dateRange: deps.dateRange,
@@ -308,6 +316,7 @@ function RouteComponent() {
     (search.bibleRefs?.length ?? 0) > 0 ||
     (search.bibleBooks?.length ?? 0) > 0 ||
     (search.speakers?.length ?? 0) > 0 ||
+    (search.languages?.length ?? 0) > 0 ||
     (search.dateRange != null && search.dateRange !== 'all-time') ||
     search.dateStart != null ||
     search.dateEnd != null;
@@ -357,6 +366,11 @@ const emptyVerses: ReadonlyArray<{
 }> = [];
 const emptyYears: ReadonlyArray<{ year: string; count: number }> = [];
 const emptySpeakers: ReadonlyArray<{ name: string; count: number }> = [];
+const emptyLanguages: ReadonlyArray<{
+  code: string;
+  label: string;
+  count: number;
+}> = [];
 
 // Placeholder result rows shown while the first page of results loads, so a
 // fresh search transitions instantly instead of freezing on the old page.
@@ -459,6 +473,7 @@ function SearchResults({ q }: { q: string }) {
     bibleRefs,
     bibleBooks,
     speakers,
+    languages,
     sort,
     dateRange,
     dateStart,
@@ -474,6 +489,7 @@ function SearchResults({ q }: { q: string }) {
     (bibleRefs?.length ?? 0) > 0 ||
     (bibleBooks?.length ?? 0) > 0 ||
     (speakers?.length ?? 0) > 0 ||
+    (languages?.length ?? 0) > 0 ||
     (dateRange != null && dateRange !== 'all-time') ||
     dateStart != null ||
     dateEnd != null;
@@ -511,6 +527,7 @@ function SearchResults({ q }: { q: string }) {
         bibleRefs,
         bibleBooks,
         speakers,
+        languages,
         limit: 20,
         sort,
         dateRange,
@@ -561,6 +578,7 @@ function SearchResults({ q }: { q: string }) {
         bibleRefs,
         bibleBooks,
         speakers,
+        languages,
         limit: 20,
         sort,
         dateRange,
@@ -607,6 +625,7 @@ function SearchResults({ q }: { q: string }) {
   const facetedSpeakers = firstPage?.facetedSpeakers ?? emptySpeakers;
   const facetedVerses = firstPage?.facetedVerses ?? emptyVerses;
   const facetedYears = firstPage?.facetedYears ?? emptyYears;
+  const facetedLanguages = firstPage?.facetedLanguages ?? emptyLanguages;
 
   // Skeleton only while loading a *new query* — never on a filter change (where
   // `keepPreviousData` keeps the old results/facets up). `settledQRef` records
@@ -813,6 +832,7 @@ function SearchResults({ q }: { q: string }) {
               availableSpeakers={facetedSpeakers}
               availableVerses={facetedVerses}
               availableYears={facetedYears}
+              availableLanguages={facetedLanguages}
               channelsLoading={loadingResults}
               recommendedChannelSlugs={recommendedChannelSlugs}
               recommendedSpeakers={recommendedSpeakers}
@@ -848,6 +868,7 @@ function SearchResults({ q }: { q: string }) {
               filters={{
                 channelSlugs,
                 speakers,
+                languages,
                 bibleRefs,
                 bibleBooks,
                 dateRange,
@@ -933,6 +954,7 @@ function SearchResults({ q }: { q: string }) {
             availableSpeakers={facetedSpeakers}
             availableVerses={facetedVerses}
             availableYears={facetedYears}
+            availableLanguages={facetedLanguages}
             channelsLoading={loadingResults}
             recommendedChannelSlugs={recommendedChannelSlugs}
             recommendedSpeakers={recommendedSpeakers}

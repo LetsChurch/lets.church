@@ -15,6 +15,11 @@ export {
   getBackfillScriptureRefsProgressQuery,
 } from './backfill-scripture-refs';
 export {
+  type BackfillTranscriptLanguageWorkflowParams,
+  backfillTranscriptLanguageWorkflow,
+  getBackfillTranscriptLanguageProgressQuery,
+} from './backfill-transcript-language';
+export {
   type BackfillUploadStateSizesWorkflowParams,
   backfillUploadStateSizesWorkflow,
   getBackfillSizesProgressQuery,

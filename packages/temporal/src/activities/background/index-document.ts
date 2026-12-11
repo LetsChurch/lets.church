@@ -190,6 +190,7 @@ async function getDocument(
           summaryEmbedding: UploadRecord.summaryEmbedding,
           searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
           probe: UploadRecord.probe,
+          transcriptLanguage: UploadRecord.transcriptLanguage,
         })
         .from(UploadRecord)
         .where(eq(UploadRecord.id, documentId))
@@ -452,6 +453,11 @@ async function getDocument(
           bibleRefs,
           // Distinct OSIS books cited — the book facet + filter source.
           bibleBooks,
+          // Spoken language Whisper detected (ISO 639-1) — the language facet +
+          // filter source. Left out when there's no transcript.
+          ...(upRecRow.transcriptLanguage
+            ? { language: upRecRow.transcriptLanguage.toLowerCase() }
+            : {}),
           ...summaryFields,
           paragraphs: paragraphs.map((p) => {
             const resolved = speakerByLabel.get(effectiveLabel(p) ?? '');

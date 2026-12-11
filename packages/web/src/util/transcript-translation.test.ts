@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 
-import { translateParagraph } from './transcript-translation';
+import { languageName, translateParagraph } from './transcript-translation';
 
 const paragraph = {
   text: 'Vi läser Johannes 3:16 idag.',
@@ -100,4 +100,9 @@ test('finds an annotation re-inserted under a new id by its original range', () 
   expect(shown.annotations).toEqual([
     { ...annotations[1], id: 'bible-reinserted', startWord: 3, endWord: 5 },
   ]);
+});
+
+test('languageName names a code in English, falling back to the code', () => {
+  expect(languageName('sv')).toBe('Swedish');
+  expect(languageName('not a code')).toBe('not a code');
 });

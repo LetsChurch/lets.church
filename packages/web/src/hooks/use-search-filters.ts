@@ -14,6 +14,8 @@ type SearchFilters = {
   bibleBooks?: string[];
   // Resolved speaker names from the speaker facet. OR semantics.
   speakers?: string[];
+  // ISO 639-1 spoken-language codes from the language facet. OR semantics.
+  languages?: string[];
 };
 
 export function useSearchFilters() {
@@ -29,6 +31,7 @@ export function useSearchFilters() {
     bibleRefs: searchParams.bibleRefs,
     bibleBooks: searchParams.bibleBooks,
     speakers: searchParams.speakers,
+    languages: searchParams.languages,
   };
 
   const hasCustomDates = Boolean(filters.dateStart || filters.dateEnd);
@@ -41,7 +44,8 @@ export function useSearchFilters() {
     (filters.channelSlugs && filters.channelSlugs.length > 0) ||
     (filters.bibleRefs && filters.bibleRefs.length > 0) ||
     (filters.bibleBooks && filters.bibleBooks.length > 0) ||
-    (filters.speakers && filters.speakers.length > 0);
+    (filters.speakers && filters.speakers.length > 0) ||
+    (filters.languages && filters.languages.length > 0);
 
   const setSort = (
     sort: 'relevance' | 'date-asc' | 'date-desc' | undefined,
@@ -117,6 +121,12 @@ export function useSearchFilters() {
     });
   };
 
+  const setLanguages = (languages: string[] | undefined) => {
+    navigate({
+      search: (prev: Record<string, unknown>) => ({ ...prev, languages }),
+    });
+  };
+
   const clearFilters = () => {
     navigate({
       search: (prev: Record<string, unknown>) => ({
@@ -129,6 +139,7 @@ export function useSearchFilters() {
         bibleRefs: undefined,
         bibleBooks: undefined,
         speakers: undefined,
+        languages: undefined,
       }),
     });
   };
@@ -144,6 +155,7 @@ export function useSearchFilters() {
     setBibleRefs,
     setBibleBooks,
     setSpeakers,
+    setLanguages,
     clearFilters,
     hasActiveFilters,
   };

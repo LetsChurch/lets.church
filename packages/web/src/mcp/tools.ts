@@ -101,6 +101,7 @@ export const FilterKind = z.enum([
   'book',
   'verse',
   'year',
+  'language',
 ]);
 
 export const findFilterValuesInput = z.object({
@@ -124,6 +125,13 @@ export const findFilterValuesOutput = z.object({
   books: z.array(FacetCount),
   verses: z.array(FacetCount),
   years: z.array(FacetCount),
+  languages: z
+    .array(FacetCount)
+    .describe(
+      'Spoken languages whose English name or ISO 639-1 code matches the ' +
+        'query (e.g. "swedish" → sv): code (value), name (label) and the ' +
+        'number of sermons in the library.',
+    ),
 });
 
 export const findFilterValuesTool = {
@@ -131,7 +139,8 @@ export const findFilterValuesTool = {
   title: 'Find exact filter values',
   description:
     'Resolve a fuzzy name to the exact speaker names, channel slugs, Bible ' +
-    'books/verses and years that `search_sermons` filters accept, each with ' +
+    'books/verses, years and spoken languages that `search_sermons` filters ' +
+    'accept, each with ' +
     'the number of sermons it matches. Call this before filtering by speaker ' +
     'or channel — those filters are exact-match and a guessed spelling ' +
     'returns nothing.',
@@ -182,6 +191,15 @@ export const searchSermonsInput = z.object({
     .max(SEARCH_FILTER_MAX_ITEMS)
     .optional()
     .describe('Sermons that cite any passage in these books.'),
+  languages: z
+    .array(z.string().regex(/^[a-zA-Z]{2,3}$/))
+    .max(SEARCH_FILTER_MAX_ITEMS)
+    .optional()
+    .describe(
+      'Spoken-language ISO 639-1 codes, e.g. ["en"] or ["sv", "es"]. OR ' +
+        'semantics. Sermons without a transcript have no language and are ' +
+        'excluded. Default: all languages.',
+    ),
   publishedAfter: IsoDate.optional(),
   publishedBefore: IsoDate.optional(),
   sort: z.enum(['relevance', 'newest', 'oldest']).default('relevance'),
@@ -217,6 +235,7 @@ export const searchSermonsOutput = z.object({
     ),
     verses: z.array(FacetCount),
     years: z.array(FacetCount),
+    languages: z.array(FacetCount),
   }),
   /**
    * Filter values that matched nothing, with near matches from the same lookup
@@ -237,7 +256,7 @@ export const searchSermonsTool = {
   description:
     "Search Let's Church sermons and teaching by meaning and keywords across " +
     'titles, summaries and full transcripts. Filter by speaker, channel, ' +
-    'Bible verse/book and publish date. Each result includes the matching ' +
+    'Bible verse/book, publish date and spoken language. Each result includes the matching ' +
     'transcript passages with timestamped links — cite those links when ' +
     'quoting. Use `refine` to narrow, and `get_transcript` to read more ' +
     'around a passage.',

@@ -128,6 +128,8 @@ export type AgentMediaSearchInput = {
   bibleRefs?: string[];
   /** OSIS book ids ("Rom"); restricts to docs citing that book. */
   bibleBooks?: string[];
+  /** ISO 639-1 spoken-language codes ("sv"); restricts to docs in one of them. */
+  languages?: string[];
   /** Internal upload UUIDs to restrict retrieval to (per-video "ask"). */
   uploadIds?: string[] | null;
   dateGte?: string;
@@ -168,6 +170,7 @@ export async function runAgentMediaSearch({
   speakerNames,
   bibleRefs,
   bibleBooks,
+  languages,
   uploadIds,
   dateGte,
   dateLte,
@@ -225,6 +228,7 @@ export async function runAgentMediaSearch({
     publishedAt,
     bibleRefs: bibleRefs && bibleRefs.length > 0 ? bibleRefs : null,
     bibleBooks: bibleBooks && bibleBooks.length > 0 ? bibleBooks : null,
+    languages: languages && languages.length > 0 ? languages : null,
     uploadIds: uploadIds && uploadIds.length > 0 ? uploadIds : null,
     paragraphSpeakers:
       speakerNames && speakerNames.length > 0 ? speakerNames : null,
@@ -406,6 +410,12 @@ export const searchMediaTool = tool({
       .describe(
         'Restrict to paragraphs SPOKEN BY these people — use for "what did <person> say about …" or to focus on one speaker. Only paragraphs attributed to a matching speaker are returned. Partial names work ("Conley" matches "Conley Owens"). If it returns nothing, the person likely isn\'t labeled in the library yet — retry without this and match the name in the query text instead.',
       ),
+    languages: z
+      .array(z.string().max(16))
+      .optional()
+      .describe(
+        'Spoken-language ISO 639-1 codes to restrict to, e.g. ["sv"]. Omit for all languages.',
+      ),
     dateGte: z
       .string()
       .optional()
@@ -421,6 +431,7 @@ export const searchMediaTool = tool({
     quotes,
     channelNames,
     speakerNames,
+    languages,
     dateGte,
     dateLte,
     limit = 8,
@@ -430,6 +441,7 @@ export const searchMediaTool = tool({
       quotes,
       channelNames,
       speakerNames,
+      languages: languages?.map((code) => code.toLowerCase()),
       dateGte,
       dateLte,
       limit,

@@ -170,7 +170,8 @@ type SearchProps = {
 } & VariantProps<typeof searchBarFormVariants>;
 
 // The `/search` param a facet row sets, by group kind. `value` is the param
-// payload the server put on the row (channel slug / speaker / book / ref / year).
+// payload the server put on the row (channel slug / speaker / book / ref / year /
+// language code).
 function facetSearchParam(
   kind: PaletteFacetGroup['kind'],
   value: string,
@@ -186,6 +187,10 @@ function facetSearchParam(
       return { bibleRefs: [value] };
     case 'year':
       return { dateStart: `${value}-01-01`, dateEnd: `${value}-12-31` };
+    case 'languages':
+      // The typed text named the language ("swedish"); no sermon says that,
+      // so browse the language instead of searching for the word.
+      return { q: undefined, languages: [value] };
   }
 }
 

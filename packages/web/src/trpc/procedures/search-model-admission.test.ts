@@ -7,6 +7,7 @@ import type { Context } from '@/trpc/context';
 import { router } from '../trpc';
 import {
   hybridSearchSchema,
+  queryNamesLanguage,
   SEARCH_FACET_CHANNEL_MAX_ITEMS,
   SEARCH_FACET_CHANNEL_NAME_MAX_LENGTH,
   SEARCH_FACET_SPEAKER_MAX_ITEMS,
@@ -448,5 +449,47 @@ describe('public search input bounds', () => {
         ),
       }).success,
     ).toBe(false);
+  });
+
+  it('lowercases language codes and bounds the language facet', () => {
+    const parsed = hybridSearchSchema.parse({
+      q: 'grace',
+      languages: ['SV', 'es'],
+    });
+    expect(parsed.languages).toEqual(['sv', 'es']);
+    expect(
+      hybridSearchSchema.safeParse({
+        q: 'grace',
+        languages: Array.from(
+          { length: SEARCH_FILTER_MAX_ITEMS + 1 },
+          () => 'en',
+        ),
+      }).success,
+    ).toBe(false);
+    expect(
+      hybridSearchSchema.safeParse({ q: 'grace', languages: ['x'.repeat(17)] })
+        .success,
+    ).toBe(false);
+  });
+});
+
+describe('queryNamesLanguage', () => {
+  it.each([
+    ['sv', true],
+    ['SV', true],
+    ['swe', true],
+    ['Swedish', true],
+    ['sermons in swedish', true],
+    ['sw', false],
+    ['sweden', false],
+    ['grace', false],
+  ])('%s → %s for Swedish', (query, expected) => {
+    expect(queryNamesLanguage(query, 'sv', 'Swedish')).toBe(expected);
+  });
+
+  it('matches whole words only', () => {
+    expect(queryNamesLanguage('sermons in english', 'fi', 'Finnish')).toBe(
+      false,
+    );
   });
 });

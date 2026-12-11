@@ -8,6 +8,7 @@ import type { OsMsearchItem } from './client';
 import {
   type BuildMediaSearchArgs,
   buildMediaFacetBody,
+  buildMediaHybridBody,
   MEDIA_INDEX,
   type MediaFacetKey,
   runMediaFacets,
@@ -33,6 +34,9 @@ function facetResponse(index: number) {
         publishedYears: {
           buckets: [{ key_as_string: `200${index}`, doc_count: index + 40 }],
         },
+        languages: {
+          buckets: [{ key: `lang-${index}`, doc_count: index + 50 }],
+        },
       },
     },
   };
@@ -55,11 +59,13 @@ function expectedFacetBodies(args: BuildMediaSearchArgs, minScore?: number) {
   const hasDate = Boolean(
     args.publishedAt && (args.publishedAt.gte || args.publishedAt.lte),
   );
+  const hasLanguage = Boolean(args.languages && args.languages.length > 0);
   const fullFacets: MediaFacetKey[] = [
     ...(hasChannel ? [] : (['channels'] as const)),
     ...(hasSpeaker ? [] : (['speakers'] as const)),
     ...(hasScripture ? [] : (['verses'] as const)),
     ...(hasDate ? [] : (['years'] as const)),
+    ...(hasLanguage ? [] : (['languages'] as const)),
   ];
   const bodies = [
     buildMediaFacetBody({ ...base, facets: fullFacets }, minScore),
@@ -101,6 +107,14 @@ function expectedFacetBodies(args: BuildMediaSearchArgs, minScore?: number) {
       ),
     );
   }
+  if (hasLanguage) {
+    bodies.push(
+      buildMediaFacetBody(
+        { ...base, languages: null, facets: ['languages'] },
+        minScore,
+      ),
+    );
+  }
   return bodies;
 }
 
@@ -113,32 +127,37 @@ describe('runMediaFacets', () => {
     {
       name: 'no active dimensions',
       args: {},
-      indexes: { channel: 0, speaker: 0, scripture: 0, year: 0 },
+      indexes: { channel: 0, speaker: 0, scripture: 0, year: 0, language: 0 },
     },
     {
       name: 'channel only',
       args: { channelIds: ['channel-id'] },
-      indexes: { channel: 1, speaker: 0, scripture: 0, year: 0 },
+      indexes: { channel: 1, speaker: 0, scripture: 0, year: 0, language: 0 },
     },
     {
       name: 'speaker only',
       args: { speakers: ['Speaker'] },
-      indexes: { channel: 0, speaker: 1, scripture: 0, year: 0 },
+      indexes: { channel: 0, speaker: 1, scripture: 0, year: 0, language: 0 },
     },
     {
       name: 'scripture only',
       args: { bibleRefs: ['John.3.16'] },
-      indexes: { channel: 0, speaker: 0, scripture: 1, year: 0 },
+      indexes: { channel: 0, speaker: 0, scripture: 1, year: 0, language: 0 },
     },
     {
       name: 'year only',
       args: { publishedAt: { gte: '2020-01-01' } },
-      indexes: { channel: 0, speaker: 0, scripture: 0, year: 1 },
+      indexes: { channel: 0, speaker: 0, scripture: 0, year: 1, language: 0 },
+    },
+    {
+      name: 'language only',
+      args: { languages: ['sv'] },
+      indexes: { channel: 0, speaker: 0, scripture: 0, year: 0, language: 1 },
     },
     {
       name: 'two active dimensions',
       args: { channelIds: ['channel-id'], speakers: ['Speaker'] },
-      indexes: { channel: 1, speaker: 2, scripture: 0, year: 0 },
+      indexes: { channel: 1, speaker: 2, scripture: 0, year: 0, language: 0 },
     },
     {
       name: 'three active dimensions',
@@ -147,7 +166,7 @@ describe('runMediaFacets', () => {
         speakers: ['Speaker'],
         bibleRefs: ['John.3.16'],
       },
-      indexes: { channel: 1, speaker: 2, scripture: 3, year: 0 },
+      indexes: { channel: 1, speaker: 2, scripture: 3, year: 0, language: 0 },
     },
     {
       name: 'all active dimensions',
@@ -157,8 +176,9 @@ describe('runMediaFacets', () => {
         bibleRefs: ['John.3.16'],
         bibleBooks: ['John'],
         publishedAt: { gte: '2020-01-01', lte: '2020-12-31' },
+        languages: ['sv', 'es'],
       },
-      indexes: { channel: 1, speaker: 2, scripture: 3, year: 4 },
+      indexes: { channel: 1, speaker: 2, scripture: 3, year: 4, language: 5 },
     },
   ])('batches and maps $name', async ({ args: partialArgs, indexes }) => {
     const args: BuildMediaSearchArgs = { ...baseArgs, ...partialArgs };
@@ -195,6 +215,12 @@ describe('runMediaFacets', () => {
         {
           year: `200${indexes.year}`,
           doc_count: indexes.year + 40,
+        },
+      ],
+      languages: [
+        {
+          key: `lang-${indexes.language}`,
+          doc_count: indexes.language + 50,
         },
       ],
     });
@@ -299,6 +325,49 @@ describe('runMediaFacets', () => {
       speakers: [],
       verses: [],
       years: [],
+      languages: [],
+    });
+  });
+});
+
+describe('language filter and facet', () => {
+  function filtersOf(body: OsMsearchItem): unknown[] {
+    return (body as { query: { bool: { filter: unknown[] } } }).query.bool
+      .filter;
+  }
+
+  it('adds an OR terms filter on `language` to the result query', () => {
+    const body = buildMediaHybridBody({
+      lexicalText: 'grace',
+      languages: ['sv', 'es'],
+    });
+    expect(filtersOf(body)).toContainEqual({
+      terms: { language: ['sv', 'es'] },
+    });
+  });
+
+  it.each([{ languages: [] }, { languages: null }, {}])(
+    'adds no language filter for %j',
+    (args) => {
+      const body = buildMediaHybridBody({ lexicalText: 'grace', ...args });
+      expect(JSON.stringify(filtersOf(body))).not.toContain('"language"');
+    },
+  );
+
+  it('filters the facet body and aggregates `language` under the sampler', () => {
+    const body = buildMediaFacetBody({
+      lexicalText: 'grace',
+      languages: ['sv'],
+      facets: ['languages'],
+    }) as {
+      query: { bool: { filter: unknown[] } };
+      aggs: { sample: { aggs: Record<string, unknown> } };
+    };
+    expect(body.query.bool.filter).toContainEqual({
+      terms: { language: ['sv'] },
+    });
+    expect(body.aggs.sample.aggs).toEqual({
+      languages: { terms: { field: 'language', size: 100 } },
     });
   });
 });

@@ -58,6 +58,26 @@ rare words, and deliberately off-topic queries — not just one happy path.
     multi-word match are joined into one highlight rather than rendered as
     separate, overlapping boxes.
 
+## Filters and facets
+
+- **Language: all languages by default.** No language filter applies until the
+  visitor picks one; the browser language is not a default. The `language`
+  keyword on `lc_media_v1` is the ISO 639-1 code Whisper detected
+  (`upload_record.transcript_language`, lowercased), so an upload without a
+  transcript has no language and never matches a language filter. Selecting
+  languages is OR within the facet and AND with the other facets, like
+  speakers. The facet is scoped leave-one-out like the others, labels codes
+  with their English names (`Intl.DisplayNames`, falling back to the code), and
+  stays hidden when the results span fewer than two languages, since a single
+  language isn't a choice. Labels come from the server, so SSR and hydration
+  agree. The search-bar palette and MCP `find_filter_values` offer a language
+  when the typed text names it ("swedish", "swe", "sermons in swedish") or is
+  its code ("sv"), with library-wide counts: no document text names its own
+  language, so a query-scoped bucket couldn't be found by name. MCP
+  `search_sermons` takes `languages` as ISO 639-1 codes. A language filter also
+  scopes the AI answer: its retrieval, relevance probe and follow-up
+  `searchMedia` calls.
+
 ## Constraints
 
 - **Stay on free / non-enterprise tiers.** Relevance features must work without a

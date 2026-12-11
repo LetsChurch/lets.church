@@ -72,6 +72,15 @@ export const searchAnswerInputSchema = z.object({
       speakers: z.array(z.string().max(256)).max(32).nullish(),
       bibleRefs: z.array(z.string().max(32)).max(64).nullish(),
       bibleBooks: z.array(z.string().max(16)).max(66).nullish(),
+      languages: z
+        .array(
+          z
+            .string()
+            .max(16)
+            .transform((code) => code.toLowerCase()),
+        )
+        .max(32)
+        .nullish(),
       dateRange: z
         .enum(['all-time', 'today', 'this-week', 'this-month', 'this-year'])
         .nullish(),
@@ -278,6 +287,8 @@ export async function runSearchAnswer(
     s: [...(filters?.speakers ?? [])].sort(),
     r: [...(filters?.bibleRefs ?? [])].sort(),
     b: [...(filters?.bibleBooks ?? [])].sort(),
+    // Only when set, so unscoped answers keep their existing cache keys.
+    ...(filters?.languages?.length ? { l: [...filters.languages].sort() } : {}),
     dr: filters?.dateRange ?? null,
     ds: filters?.dateStart ?? null,
     de: filters?.dateEnd ?? null,
@@ -344,6 +355,18 @@ export async function runSearchAnswer(
       ? await resolveChannelSlugs(filters.channelSlugs).catch(() => [])
       : [];
   const scopedChannelIds = scopedChannels.map((c) => c.id);
+  // Spoken-language scope: retrieval, the relevance probe and (via the scope
+  // note) the agent's follow-up searches all stay within it. Retrieval uses the
+  // codes as given, like the results list, so a malformed one matches nothing
+  // rather than dropping the scope; only well-formed codes go into the prompt.
+  const requestedLanguages = filters?.languages ?? [];
+  const scopedLanguages = requestedLanguages.filter((code) =>
+    /^[a-z]{2,3}$/.test(code),
+  );
+  const languageScopeNote =
+    scopedLanguages.length > 0
+      ? `\n\nScope: only sermons spoken in these languages (ISO 639-1): ${scopedLanguages.join(', ')}. Pass languages: ${JSON.stringify(scopedLanguages)} to every searchMedia, aggregateMedia, recallWindows and grepTranscript call.`
+      : '';
   const scopedChannelNames = scopedChannels.map((c) => c.name);
 
   // For a single-video ask, load the title + summary to feed the agent as
@@ -547,6 +570,7 @@ export async function runSearchAnswer(
         speakerNames: filters?.speakers ?? undefined,
         bibleRefs: filters?.bibleRefs ?? undefined,
         bibleBooks: filters?.bibleBooks ?? undefined,
+        languages: requestedLanguages,
         uploadIds: internalUploadId ? [internalUploadId] : undefined,
         dateGte: dateBounds?.gte,
         dateLte: dateBounds?.lte,
@@ -635,6 +659,9 @@ export async function runSearchAnswer(
         const score = await runMediaKnnProbe({
           queryVector,
           uploadIds: internalUploadId ? [internalUploadId] : undefined,
+          // The closest video must be in a selected language, or an English
+          // match could pass the floor for a Swedish-only search.
+          languages: requestedLanguages.length > 0 ? requestedLanguages : null,
         });
         topCosine = score == null ? null : 2 * score - 1;
         moduleLogger.info(
@@ -689,11 +716,11 @@ export async function runSearchAnswer(
         'Running detective (dig) loop',
       );
       const digScopeNote =
-        scopedChannelNames.length > 0
+        (scopedChannelNames.length > 0
           ? `\n\nScope: limit any search to the channel(s): ${scopedChannelNames.join(
               ', ',
             )} (pass channelNames: ${JSON.stringify(scopedChannelNames)}).`
-          : '';
+          : '') + languageScopeNote;
       // Two dig flavors. RECOLLECTION: forceful find-the-moment + correct
       // wrong labels (a genuine question run through this produces forced
       // corrections / false "no story" declines — hence the split).
@@ -1113,9 +1140,9 @@ Cite every claim with the tool-provided [upload:...] tokens. If the library genu
     // scope instead of pulling in other channels' content. The injected
     // sources are already scoped; this only constrains re-searches.
     const scopeNote =
-      scopedChannelNames.length > 0
+      (scopedChannelNames.length > 0
         ? `\n\nScope: these results are limited to the channel(s): ${scopedChannelNames.join(', ')}. If you search again, pass channelNames: ${JSON.stringify(scopedChannelNames)} so follow-ups stay within the same channel scope.`
-        : '';
+        : '') + languageScopeNote;
 
     // Single-video ask: give the agent the video's identity + summary as
     // extra grounding, and forbid pulling in other videos (the searchMedia

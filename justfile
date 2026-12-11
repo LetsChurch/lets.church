@@ -337,6 +337,14 @@ eval-scripture-refs *args:
 backfill-scripture-refs:
   just temporal workflow start --task-queue background --type backfillScriptureRefsWorkflow --workflow-id backfill-scripture-refs --input '{}'
 
+# Give every transcribed upload's media doc its language field: record the
+# spoken language (from transcript.json) for uploads transcribed before
+# upload_record.transcript_language existed, then reindex every transcribed
+# upload (warm). Two shards, pausing at 80% OpenSearch disk. Progress: `just temporal workflow query --workflow-id
+# backfill-transcript-language --type getBackfillTranscriptLanguageProgress`.
+backfill-transcript-language:
+  just temporal workflow start --task-queue background --type backfillTranscriptLanguageWorkflow --workflow-id backfill-transcript-language --input '{}'
+
 # Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
 # upload that doesn't have one yet, at the lowest priority so new uploads'
 # transcodes always go first. Idempotent and resumable.
