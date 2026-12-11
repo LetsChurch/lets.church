@@ -5,6 +5,7 @@ import { eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
 import { uploadRecordLocation } from '../../storage/locate';
+import { retrySerializable } from '../../util/db-retry';
 import logger from '../../util/logger';
 import {
   splitOversizedParagraphs,
@@ -119,56 +120,58 @@ export default async function storeTranscriptParagraphs(
     };
   });
 
-  const changed = await db.transaction(
-    async (tx) => {
-      const existing = await tx
-        .select({
-          order: TranscriptParagraph.order,
-          start: TranscriptParagraph.start,
-          end: TranscriptParagraph.end,
-          speaker: TranscriptParagraph.speaker,
-          speakerEmbedding: TranscriptParagraph.speakerEmbedding,
-          text: TranscriptParagraph.text,
-          words: TranscriptParagraph.words,
-        })
-        .from(TranscriptParagraph)
-        .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))
-        .orderBy(TranscriptParagraph.order);
+  const changed = await retrySerializable(() =>
+    db.transaction(
+      async (tx) => {
+        const existing = await tx
+          .select({
+            order: TranscriptParagraph.order,
+            start: TranscriptParagraph.start,
+            end: TranscriptParagraph.end,
+            speaker: TranscriptParagraph.speaker,
+            speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+            text: TranscriptParagraph.text,
+            words: TranscriptParagraph.words,
+          })
+          .from(TranscriptParagraph)
+          .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))
+          .orderBy(TranscriptParagraph.order);
 
-      if (
-        fingerprintTranscriptSource(existing) ===
-        fingerprintTranscriptSource(rows)
-      ) {
-        return false;
-      }
+        if (
+          fingerprintTranscriptSource(existing) ===
+          fingerprintTranscriptSource(rows)
+        ) {
+          return false;
+        }
 
-      await tx
-        .delete(TranscriptParagraph)
-        .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId));
-      if (rows.length > 0) {
-        await tx.insert(TranscriptParagraph).values(rows);
-      }
-      // Paragraph deletion cascades annotations. Clear every summary field as
-      // part of the same source-version transition so a no-outline transcript
-      // cannot retain a stale summary that the submission stage would skip.
-      await tx
-        .update(UploadRecord)
-        .set({
-          summary: null,
-          searchSummary: null,
-          sections: [],
-          summarizedAt: null,
-          summaryEmbedding: null,
-          searchSummaryEmbedding: null,
-        })
-        .where(eq(UploadRecord.id, uploadRecordId));
-      // Committed with the new paragraphs, so a retry that finds them
-      // unchanged can't skip it (the delete after the commit covers a guide
-      // saved concurrently).
-      await invalidateStudyGuide(tx, uploadRecordId);
-      return true;
-    },
-    { isolationLevel: 'serializable' },
+        await tx
+          .delete(TranscriptParagraph)
+          .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId));
+        if (rows.length > 0) {
+          await tx.insert(TranscriptParagraph).values(rows);
+        }
+        // Paragraph deletion cascades annotations. Clear every summary field as
+        // part of the same source-version transition so a no-outline transcript
+        // cannot retain a stale summary that the submission stage would skip.
+        await tx
+          .update(UploadRecord)
+          .set({
+            summary: null,
+            searchSummary: null,
+            sections: [],
+            summarizedAt: null,
+            summaryEmbedding: null,
+            searchSummaryEmbedding: null,
+          })
+          .where(eq(UploadRecord.id, uploadRecordId));
+        // Committed with the new paragraphs, so a retry that finds them
+        // unchanged can't skip it (the delete after the commit covers a guide
+        // saved concurrently).
+        await invalidateStudyGuide(tx, uploadRecordId);
+        return true;
+      },
+      { isolationLevel: 'serializable' },
+    ),
   );
 
   // Recorded even when the paragraphs are unchanged, so uploads transcribed

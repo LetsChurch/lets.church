@@ -13,6 +13,7 @@ import {
   STORAGE_QUEUE,
 } from '@letschurch/temporal/queues';
 import { ensureSchedules } from '@letschurch/temporal/schedules';
+import { compactActivityErrors } from '@letschurch/temporal/util/activity-error';
 import {
   ANNOTATE_MODEL,
   EMBED_MODEL,
@@ -68,6 +69,7 @@ const backgroundWorker = await Worker.create({
   identity: `background-worker ${IDENTITY}`,
   connection,
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   // TODO: prebundle
   workflowsPath,
   activities,
@@ -84,6 +86,7 @@ const glacierWorker = await Worker.create({
   identity: `glacier-worker ${IDENTITY}`,
   connection,
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   activities: { backupToGlacier: activities.backupToGlacier },
   taskQueue: GLACIER_QUEUE,
   shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME as `${number}`, // TODO: fix this
@@ -96,6 +99,7 @@ const storageWorker = await Worker.create({
   identity: `storage-worker ${IDENTITY}`,
   connection,
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   activities: {
     copyPrefixBetweenLocations: activities.copyPrefixBetweenLocations,
     moveOwnerImages: activities.moveOwnerImages,

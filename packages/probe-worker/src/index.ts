@@ -1,5 +1,6 @@
 import * as activities from '@letschurch/temporal/activities/probe';
 import { PROBE_QUEUE } from '@letschurch/temporal/queues';
+import { compactActivityErrors } from '@letschurch/temporal/util/activity-error';
 import { initSentry } from '@letschurch/temporal/util/sentry';
 import { waitOnTemporal } from '@letschurch/temporal/util/temporal';
 import { msUnitSchema } from '@letschurch/temporal/util/zod';
@@ -37,6 +38,7 @@ const worker = await Worker.create({
   identity: `probe-worker ${IDENTITY}`,
   connection: await NativeConnection.connect({ address: TEMPORAL_ADDRESS }),
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   activities,
   taskQueue: PROBE_QUEUE,
   shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME,

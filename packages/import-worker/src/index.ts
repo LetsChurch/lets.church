@@ -1,5 +1,6 @@
 import * as importActivities from '@letschurch/temporal/activities/import';
 import { IMPORT_QUEUE } from '@letschurch/temporal/queues';
+import { compactActivityErrors } from '@letschurch/temporal/util/activity-error';
 import { initSentry } from '@letschurch/temporal/util/sentry';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { z } from 'zod';
@@ -33,6 +34,7 @@ const importWorker = await Worker.create({
   identity: `import-worker ${IDENTITY}`,
   connection: await NativeConnection.connect({ address: TEMPORAL_ADDRESS }),
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   activities: importActivities,
   taskQueue: IMPORT_QUEUE,
   shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME as `${number}`, // TODO: fix this

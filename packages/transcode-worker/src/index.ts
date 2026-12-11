@@ -1,5 +1,6 @@
 import * as activities from '@letschurch/temporal/activities/transcode';
 import { TRANSCODE_QUEUE } from '@letschurch/temporal/queues';
+import { compactActivityErrors } from '@letschurch/temporal/util/activity-error';
 import {
   AMA_MAX_CONCURRENT,
   AMA_MAX_SESSIONS,
@@ -64,6 +65,7 @@ const worker = await Worker.create({
   identity: `transcode-worker ${IDENTITY}`,
   connection: await NativeConnection.connect({ address: TEMPORAL_ADDRESS }),
   namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
   activities,
   taskQueue: TRANSCODE_QUEUE,
   shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME,
