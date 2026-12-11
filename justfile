@@ -345,6 +345,15 @@ backfill-scripture-refs:
 backfill-transcript-language:
   just temporal workflow start --task-queue background --type backfillTranscriptLanguageWorkflow --workflow-id backfill-transcript-language --input '{}'
 
+# Translate the transcripts of non-English uploads that have no English
+# translation yet (OpenAI Flex), and reindex them so English queries match
+# their paragraphs. Two uploads at a time, at the lowest priority so new
+# uploads go first, pausing at 80% OpenSearch disk. Idempotent; progress via
+# the getBackfillTranscriptTranslationsProgress query. Run it after
+# backfill-transcript-language finishes: it only sees uploads with a language.
+backfill-transcript-translations:
+  just temporal workflow start --task-queue background --type backfillTranscriptTranslationsWorkflow --workflow-id backfill-transcript-translations --priority-key 5 --input '{}'
+
 # Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
 # upload that doesn't have one yet, at the lowest priority so new uploads'
 # transcodes always go first. Idempotent and resumable.

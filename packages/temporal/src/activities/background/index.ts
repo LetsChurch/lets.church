@@ -42,6 +42,11 @@ export {
   getBackfillTranscriptLanguageCount,
 } from './backfill-transcript-language';
 export {
+  getBackfillTranscriptTranslationsCount,
+  isUploadLive,
+  listUploadsNeedingTranslation,
+} from './backfill-transcript-translations';
+export {
   type BackfillSizesCursor,
   backfillUploadStateSizesBatch,
   getBackfillSizesCount,

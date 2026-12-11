@@ -20,6 +20,11 @@ export {
   getBackfillTranscriptLanguageProgressQuery,
 } from './backfill-transcript-language';
 export {
+  type BackfillTranscriptTranslationsWorkflowParams,
+  backfillTranscriptTranslationsWorkflow,
+  getBackfillTranscriptTranslationsProgressQuery,
+} from './backfill-transcript-translations';
+export {
   type BackfillUploadStateSizesWorkflowParams,
   backfillUploadStateSizesWorkflow,
   getBackfillSizesProgressQuery,
