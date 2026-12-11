@@ -25,6 +25,7 @@ import {
   rebalancePauseSignal,
   rebalanceResumeSignal,
 } from '../../refs';
+import { inheritPriority } from '../priority';
 
 const {
   beginRecordMove,
@@ -129,6 +130,7 @@ export async function moveUploadRecordWorkflow({
     args: [{ storageMoveId, graceSeconds }],
     workflowId: `storageMoveCleanup:${storageMoveId}`,
     taskQueue: BACKGROUND_QUEUE,
+    priority: inheritPriority(),
     parentClosePolicy: ParentClosePolicy.ABANDON,
   });
   setCurrentDetails(`Moved to ${targetLocation}`);
@@ -192,6 +194,7 @@ export async function moveOwnerImagesWorkflow({
       args: [{ storageMoveId, graceSeconds, imageObjects: moved }],
       workflowId: `storageMoveCleanup:${storageMoveId}`,
       taskQueue: BACKGROUND_QUEUE,
+      priority: inheritPriority(),
       parentClosePolicy: ParentClosePolicy.ABANDON,
     });
   } catch (err) {
@@ -304,6 +307,7 @@ async function runRebalance(params: RebalanceStorageParams) {
       ],
       workflowId: `storageMove:${childMoveId}`,
       taskQueue: BACKGROUND_QUEUE,
+      priority: inheritPriority(),
     });
     const result = await child.result();
     if (result.ok) {

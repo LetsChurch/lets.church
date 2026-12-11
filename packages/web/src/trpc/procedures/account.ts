@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import { AppUser, AppUserPendingEmail, db } from '@letschurch/db';
 import { PART_SIZE } from '@letschurch/s3';
-import { BACKGROUND_QUEUE } from '@letschurch/temporal/queues';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
 import { getRequest } from '@tanstack/react-start/server';
 import { TRPCError } from '@trpc/server';
@@ -291,6 +291,7 @@ export const accountProcedures = {
               ],
               workflowId: `email-change-verification:${ctx.session.appUserId}:${Date.now()}`,
               taskQueue: BACKGROUND_QUEUE,
+              priority: { priorityKey: PRIORITY_USER },
             });
           } catch (error) {
             moduleLogger.error(

@@ -13,7 +13,7 @@ import { stripIndent } from 'proper-tags';
 import { z } from 'zod';
 
 import { client } from '../../client';
-import { BACKGROUND_QUEUE } from '../../queues';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '../../queues';
 import { emailHtml, sanitizeForHtml } from '../../util/email';
 import logger from '../../util/logger';
 import { uuidTranslator } from '../../util/uuid';
@@ -177,6 +177,7 @@ export default async function sendInvitationEmailActivity(
       ],
       workflowId: `${orgTypeName}-invitation:${invitation.id}:${Date.now()}`,
       taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_USER },
       retry: { maximumAttempts: 5 },
     });
 
@@ -310,6 +311,7 @@ export default async function sendInvitationEmailActivity(
       ],
       workflowId: `channel-invitation:${invitation.id}:${Date.now()}`,
       taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_USER },
       retry: { maximumAttempts: 5 },
     });
 

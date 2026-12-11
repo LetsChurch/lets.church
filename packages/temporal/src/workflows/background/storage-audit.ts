@@ -16,6 +16,7 @@ import {
   type StorageAuditProgress,
 } from '../../refs';
 import type { StorageAuditBucket } from '../../workflow-ids';
+import { inheritPriority } from '../priority';
 
 export { getStorageAuditProgressQuery };
 
@@ -133,6 +134,7 @@ export async function storageAuditWorkflow(
           executeChild(auditBucketShardWorkflow, {
             workflowId: `storageAuditShard:${auditId}:${t.bucket}:${t.shardPrefix}`,
             taskQueue: BACKGROUND_QUEUE,
+            priority: inheritPriority(),
             args: [{ auditId, bucket: t.bucket, shardPrefix: t.shardPrefix }],
             retry: { maximumAttempts: 2 },
           }).then((res) => {

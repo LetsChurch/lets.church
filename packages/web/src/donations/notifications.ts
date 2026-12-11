@@ -1,5 +1,5 @@
 import { db, type Donation } from '@letschurch/db';
-import { BACKGROUND_QUEUE } from '@letschurch/temporal/queues';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { DONATION_EIN } from '@letschurch/util/donations';
@@ -369,6 +369,7 @@ async function startDonationEmail(
   try {
     await startBackground('sendEmailWorkflow', {
       taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_USER },
       ...staticMeta({ summary }),
       workflowId,
       workflowIdReusePolicy: 'REJECT_DUPLICATE',

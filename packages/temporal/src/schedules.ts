@@ -76,6 +76,9 @@ function isNamedError(err: unknown, name: string) {
  */
 export async function ensureSchedules(client: Client) {
   for (const { scheduleId, workflowType, spec } of SCHEDULES) {
+    // No `priority`: the SDK's schedule actions don't take one, so scheduled
+    // runs start at Temporal's default, which is PRIORITY_SYSTEM. Their
+    // children inherit it (inheritPriority()).
     const action = {
       type: 'startWorkflow' as const,
       workflowType,

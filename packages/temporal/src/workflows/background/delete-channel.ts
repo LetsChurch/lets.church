@@ -6,7 +6,7 @@ import {
 } from '@temporalio/workflow';
 
 import type * as activities from '../../activities/background';
-import { BACKGROUND_QUEUE } from '../../queues';
+import { BACKGROUND_QUEUE, PRIORITY_SYSTEM } from '../../queues';
 import {
   type DeleteChannelProgressState,
   getDeleteChannelProgressQuery,
@@ -74,6 +74,10 @@ export async function deleteChannelWorkflow(
         args: [uploadId],
         workflowId: `deleteUpload:${uploadId}:${Date.now()}`,
         taskQueue: BACKGROUND_QUEUE,
+        // Not the channel delete's own priority: a channel can have thousands
+        // of uploads, and that many user-priority deletes would hold up
+        // everyone else's uploads and edits.
+        priority: { priorityKey: PRIORITY_SYSTEM },
         parentClosePolicy: ParentClosePolicy.ABANDON,
         typedSearchAttributes: [{ key: CHANNEL_ID_KEY, value: channelId }],
         retry: { maximumAttempts: 3 },

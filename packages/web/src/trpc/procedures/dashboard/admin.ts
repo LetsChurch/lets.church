@@ -29,6 +29,7 @@ import {
   BACKGROUND_QUEUE,
   PRIORITY_REPROCESS,
   PRIORITY_RETRY,
+  PRIORITY_USER,
 } from '@letschurch/temporal/queues';
 import { UPLOAD_ID_KEY } from '@letschurch/temporal/search-attributes';
 import {
@@ -381,6 +382,7 @@ async function retryAllFailedLlmWorkflows({
           if (kind === 'annotations') {
             await startBackground('annotateTranscriptWorkflow', {
               taskQueue: commonOptions.taskQueue,
+              priority: { priorityKey: PRIORITY_RETRY },
               workflowId: commonOptions.workflowId,
               ...staticMeta({
                 summary:
@@ -398,6 +400,7 @@ async function retryAllFailedLlmWorkflows({
           } else {
             await startBackground('summarizeUploadWorkflow', {
               taskQueue: commonOptions.taskQueue,
+              priority: { priorityKey: PRIORITY_RETRY },
               workflowId: commonOptions.workflowId,
               ...staticMeta({
                 summary: 'Retry failed summary',
@@ -1457,6 +1460,7 @@ export const adminRouter = router({
           'geocodeOrganizationWorkflow',
           {
             taskQueue: BACKGROUND_QUEUE,
+            priority: { priorityKey: PRIORITY_USER },
             workflowId: `geocodeOrganization:${input.organizationId}:${Date.now()}`,
             args: [input.organizationId],
             retry: { maximumAttempts: 5 },
@@ -1519,6 +1523,7 @@ export const adminRouter = router({
       try {
         const workflowHandle = await startBackground('deleteChannelWorkflow', {
           taskQueue: BACKGROUND_QUEUE,
+          priority: { priorityKey: PRIORITY_USER },
           ...staticMeta({ summary: `Delete channel — ${input.channelName}` }),
           workflowId: `deleteChannel:${input.channelId}:${Date.now()}`,
           args: [input.channelId, input.channelName],
@@ -2392,6 +2397,7 @@ export const adminRouter = router({
               ],
               workflowId: `resend-verification:${user.id}:${emailRecord.email}:${Date.now()}`,
               taskQueue: BACKGROUND_QUEUE,
+              priority: { priorityKey: PRIORITY_USER },
             }),
           ),
         );
@@ -4453,6 +4459,7 @@ export const adminRouter = router({
 
         await startBackground('summarizeUploadWorkflow', {
           taskQueue: BACKGROUND_QUEUE,
+          priority: { priorityKey: PRIORITY_USER },
           workflowId,
           ...staticMeta({
             summary: 'Regenerate summary',
@@ -4597,6 +4604,7 @@ export const adminRouter = router({
         await startBackground('annotateTranscriptWorkflow', {
           taskQueue: BACKGROUND_QUEUE,
           workflowId,
+          priority: { priorityKey: PRIORITY_USER },
           ...staticMeta({
             summary: 'Regenerate annotations',
             links: uploadDashboardLinks(upload.channelId, input.uploadRecordId),

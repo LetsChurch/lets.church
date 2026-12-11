@@ -39,6 +39,7 @@ import {
   probeIsVideoFile,
   probePrimaryFrameRate,
 } from '../../util/zod';
+import { inheritPriority } from '../priority';
 import { annotateTranscriptWorkflow } from './annotate-transcript';
 import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
@@ -208,6 +209,7 @@ async function waitForStorageCapacity(
         args: [{ storageMoveId, uploadRecordId: targetId }],
         workflowId: `storageMove:${storageMoveId}`,
         taskQueue: BACKGROUND_QUEUE,
+        priority: inheritPriority(),
       });
       if (!moved.ok) {
         // e.g. the target filled up meanwhile; back off before re-deciding.
@@ -468,9 +470,9 @@ export async function processMediaWorkflow(
           workflowId: `annotateTranscript:on-transcribe:${s3UploadKey}`,
           args: [targetId],
           taskQueue: BACKGROUND_QUEUE,
-          ...(inheritChildPriority
-            ? {}
-            : { priority: { priorityKey: PRIORITY_USER } }),
+          priority: inheritChildPriority
+            ? inheritPriority()
+            : { priorityKey: PRIORITY_USER },
           typedSearchAttributes: childSearchAttrs,
           ...staticMeta({ summary: 'Annotate transcript', links }),
         });
@@ -483,9 +485,9 @@ export async function processMediaWorkflow(
         workflowId: `summarizeUpload:on-transcribe:${s3UploadKey}`,
         args: [targetId, { embedParagraphs: true }],
         taskQueue: BACKGROUND_QUEUE,
-        ...(inheritChildPriority
-          ? {}
-          : { priority: { priorityKey: PRIORITY_USER } }),
+        priority: inheritChildPriority
+          ? inheritPriority()
+          : { priorityKey: PRIORITY_USER },
         typedSearchAttributes: childSearchAttrs,
         ...staticMeta({ summary: 'Summarize', links }),
       });
@@ -547,9 +549,9 @@ export async function processMediaWorkflow(
       workflowId: `media:${s3UploadKey}`,
       args: ['media', targetId],
       taskQueue: BACKGROUND_QUEUE,
-      ...(inheritChildPriority
-        ? {}
-        : { priority: { priorityKey: PRIORITY_USER } }),
+      priority: inheritChildPriority
+        ? inheritPriority()
+        : { priorityKey: PRIORITY_USER },
       typedSearchAttributes: childSearchAttrs,
       ...staticMeta({ summary: 'Index media', links }),
       retry: { maximumAttempts: 2 },

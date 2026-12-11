@@ -13,6 +13,7 @@ import {
   DETERMINISTIC_LLM_FALLBACK_FAILURE,
   isDeterministicLlmFallbackFailure,
 } from '../../util/llm-completion-guards';
+import { inheritPriority } from '../priority';
 import { indexDocumentWorkflow } from './index-document';
 import { annotateTranscriptFlex, translateTranscriptFlex } from './llm-flex';
 
@@ -88,6 +89,7 @@ export async function annotateTranscriptWorkflow(
     workflowId: `media:${uploadRecordId}:${Date.now()}`,
     args: ['media', uploadRecordId],
     taskQueue: BACKGROUND_QUEUE,
+    priority: inheritPriority(),
     // Propagate UploadId so the grandchild media indexer is filterable by
     // upload in the Temporal UI, same as the rest of the tree.
     typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadRecordId }],

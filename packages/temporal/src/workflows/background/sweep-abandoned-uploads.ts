@@ -7,6 +7,7 @@ import {
 import type * as activities from '../../activities/background';
 import { BACKGROUND_QUEUE } from '../../queues';
 import { UPLOAD_ID_KEY } from '../../search-attributes';
+import { inheritPriority } from '../priority';
 import { deleteUploadWorkflow } from './delete-upload';
 
 const { findAbandonedUploads, deleteExpiredIdempotencyRecords } =
@@ -40,6 +41,7 @@ export async function sweepAbandonedUploadsWorkflow(): Promise<{
       // workflow-sandbox safe: it imports a native hash module).
       workflowId: `deleteUpload:${uploadId}:${Date.now()}`,
       taskQueue: BACKGROUND_QUEUE,
+      priority: inheritPriority(),
       parentClosePolicy: ParentClosePolicy.ABANDON,
       typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadId }],
       retry: { maximumAttempts: 5 },

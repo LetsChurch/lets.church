@@ -52,6 +52,7 @@ vi.mock('../../util/logger', () => {
   return { default: logger };
 });
 
+import { PRIORITY_IMPORT } from '../../queues';
 import importMedia from './import-media';
 
 const data = {
@@ -105,11 +106,13 @@ describe('importMedia upload creation retries', () => {
       1,
       { ...data, sourceBytes: 1234 },
       'importMedia:source:item:run-1',
+      { priorityKey: PRIORITY_IMPORT },
     );
     expect(mocks.createUploadRecord).toHaveBeenNthCalledWith(
       2,
       { ...data, sourceBytes: 1234 },
       'importMedia:source:item:run-1',
+      { priorityKey: PRIORITY_IMPORT },
     );
     expect(mocks.updateUploadRecord).toHaveBeenCalledWith(
       'upload-1',
@@ -126,6 +129,7 @@ describe('importMedia upload creation retries', () => {
     expect(mocks.createUploadRecord).toHaveBeenLastCalledWith(
       { ...data, sourceBytes: 1234 },
       'importMedia:source:item:run-2',
+      { priorityKey: PRIORITY_IMPORT },
     );
     expect(mocks.updateUploadRecord).toHaveBeenLastCalledWith(
       'upload-2',

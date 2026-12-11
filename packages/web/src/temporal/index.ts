@@ -16,6 +16,7 @@ import {
   PRIORITY_IMPORT,
   PRIORITY_REPROCESS,
   PRIORITY_USER,
+  type Priority,
   PROBE_QUEUE,
   TRANSCODE_QUEUE,
   TRANSCRIBE_QUEUE,
@@ -171,10 +172,13 @@ export type BackgroundWorkflowName = {
   [K in keyof typeof bg]: (typeof bg)[K] extends Workflow ? K : never;
 }[keyof typeof bg];
 
+// Callers must name a priority (see PRIORITY_* in @letschurch/temporal/queues):
+// Temporal's default would queue the work behind every retry.
 export async function startBackground<K extends BackgroundWorkflowName>(
   name: K,
-  options: WorkflowStartOptions<(typeof bg)[K]>,
+  options: WorkflowStartOptions<(typeof bg)[K]> & { priority: Priority },
 ) {
+  // oxlint-disable-next-line temporal/require-priority -- the options type requires it
   return (await client).workflow.start<(typeof bg)[K]>(name, options);
 }
 
@@ -186,10 +190,11 @@ export async function signalWithStartBackground<
   options: WithWorkflowArgs<
     (typeof bg)[K],
     WorkflowSignalWithStartOptions<SignalArgs>
-  >,
+  > & { priority: Priority },
 ) {
   return (await client).workflow.signalWithStart<(typeof bg)[K], SignalArgs>(
     name,
+    // oxlint-disable-next-line temporal/require-priority -- the options type requires it
     options,
   );
 }
@@ -359,6 +364,7 @@ export async function handleMultipartMediaUpload(
   return startBackground('handleMultipartMediaUploadWorkflow', {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     workflowId: makeMultipartMediaUploadWorkflowId(s3UploadId, s3UploadKey),
     ...staticMeta({
       summary: `Upload (${postProcess})${meta ? ` — @${meta.username}` : ''}`,
@@ -556,6 +562,7 @@ export async function createUploadRecord(
   const res = await startBackground('createUploadRecordWorkflow', {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({
       summary: `Create upload record${data.title ? `: ${data.title}` : ''}`,
     }),
@@ -575,6 +582,7 @@ export async function updateUploadRecord(
     [UploadRecordUpdateData, boolean?]
   >('updateUploadRecordWorkflow', {
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({ summary: 'Update upload record' }),
     workflowId: makeUpdateUploadRecordWorkflowId(uploadRecordId),
     args: [uploadRecordId],
@@ -597,6 +605,7 @@ export async function syncScheduledPublish(
 ) {
   return signalWithStartBackground('scheduledPublishUploadWorkflow', {
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({
       summary: 'Scheduled publish',
       links: uploadDashboardLinks(channelId, uploadRecordId),
@@ -674,6 +683,7 @@ export async function geocodeOrganization(id: string) {
   return startBackground('geocodeOrganizationWorkflow', {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({ summary: 'Geocode organization' }),
     args: [id],
     workflowId: makeGeocodeOrganizationWorkflowId(id),
@@ -688,6 +698,7 @@ export async function postUserRegistration(
   return startBackground('postUserRegistrationWorkflow', {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({ summary: `Post-registration — @${username}` }),
     args,
     workflowId: makePostUserRegistrationWorkflowId(userId),
@@ -717,6 +728,7 @@ export async function deleteUpload(uploadRecordId: string) {
   return startBackground('deleteUploadWorkflow', {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({
       summary: `Delete upload${meta ? ` — ${meta.channelSlug}` : ''}`,
       links: uploadDashboardLinks(meta?.channelId, uploadRecordId),

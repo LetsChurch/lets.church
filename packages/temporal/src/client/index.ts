@@ -4,6 +4,7 @@ import waitOn from 'wait-on';
 import { z } from 'zod';
 
 import type { DocumentKind } from '../activities/background/index-document';
+import { BACKGROUND_QUEUE, type Priority, PRIORITY_USER } from '../queues';
 import { emptySignal } from '../refs';
 import { UPLOAD_ID_KEY } from '../search-attributes';
 import { staticMeta } from '../util/dashboard-links';
@@ -49,8 +50,6 @@ export const client = PLazy.from(async () => {
   });
 });
 
-const BACKGROUND_QUEUE = 'background';
-
 const retryOps: Pick<WorkflowOptions, 'retry'> = {
   retry: { maximumAttempts: 5 },
 };
@@ -84,12 +83,14 @@ export type UploadRecordUpdateData = {
 export async function createUploadRecord(
   data: UploadRecordCreateData,
   creationOperationId: string,
+  priority: Priority,
 ) {
   const res = await (
     await client
   ).workflow.start(createUploadRecordWorkflow, {
     ...retryOps,
     taskQueue: BACKGROUND_QUEUE,
+    priority,
     ...staticMeta({
       summary: `Create upload record${data.title ? `: ${data.title}` : ''}`,
     }),
@@ -109,6 +110,11 @@ export async function updateUploadRecord(
 ) {
   return (await client).workflow.signalWithStart(updateUploadRecordWorkflow, {
     taskQueue: BACKGROUND_QUEUE,
+    // One long-lived run per upload takes every caller's signals (transcode
+    // progress keeps it alive), so a caller's priority would only apply to
+    // whoever started it. It runs one small write at a time; let user edits
+    // through.
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({ summary: 'Update upload record' }),
     workflowId: makeUpdateUploadRecordWorkflowId(uploadRecordId),
     args: [uploadRecordId],
@@ -124,6 +130,8 @@ export async function updateUploadRecord(
 export async function indexDocument(kind: DocumentKind, uploadId: string) {
   return (await client).workflow.signalWithStart(indexDocumentWorkflow, {
     taskQueue: BACKGROUND_QUEUE,
+    // Like updateUploadRecord: one run per document takes every caller.
+    priority: { priorityKey: PRIORITY_USER },
     ...staticMeta({ summary: `Index document (${kind})` }),
     workflowId: makeIndexDocumentWorkflowId(kind, uploadId),
     args: [kind, uploadId],

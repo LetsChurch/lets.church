@@ -16,6 +16,7 @@ import type {
   DonationYearEndStatementRecipient,
 } from '../../activities/background/donation-year-end-statements';
 import { BACKGROUND_QUEUE } from '../../queues';
+import { inheritPriority } from '../priority';
 
 // Retries span about two hours so a database blip on the scheduled day doesn't
 // lose the year's run; if they run out, the admin is told to restart it.
@@ -196,6 +197,7 @@ export async function donationYearEndStatementsWorkflow(
         args: [{ recipient, year }],
         workflowId: makeDonationYearEndStatementWorkflowId(year, recipient),
         taskQueue: BACKGROUND_QUEUE,
+        priority: inheritPriority(),
         // Neither terminating nor cancelling this run may stop a child
         // mid-send; the send is recorded when it finishes either way.
         parentClosePolicy: ParentClosePolicy.ABANDON,

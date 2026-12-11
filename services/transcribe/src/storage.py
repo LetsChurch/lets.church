@@ -13,6 +13,7 @@ import logging
 import boto3
 from botocore.config import Config
 from temporalio.client import Client
+from temporalio.common import Priority
 
 from .locations import BucketConfig
 
@@ -21,6 +22,8 @@ logger = logging.getLogger(__name__)
 BACKGROUND_QUEUE = "background"
 UPDATE_UPLOAD_RECORD_WORKFLOW = "updateUploadRecordWorkflow"
 UPDATE_RECORD_SIGNAL = "updateRecord"
+# PRIORITY_USER in packages/temporal/src/queues.ts.
+PRIORITY_USER = 1
 
 
 def get_s3_client(config: BucketConfig):
@@ -65,4 +68,7 @@ async def update_upload_record(upload_record_id: str, data: dict) -> None:
         task_queue=BACKGROUND_QUEUE,
         start_signal=UPDATE_RECORD_SIGNAL,
         start_signal_args=[data],
+        # Same fixed priority as the TypeScript updateUploadRecord helper: one
+        # long-lived run per upload takes every caller's signals.
+        priority=Priority(priority_key=PRIORITY_USER),
     )

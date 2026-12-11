@@ -10,6 +10,7 @@ import {
 import type * as activities from '../../activities/background';
 import { BACKGROUND_QUEUE } from '../../queues';
 import { getBulkBackupProgressQuery } from '../../refs';
+import { inheritPriority } from '../priority';
 import { backupToGlacierWorkflow } from './backup-to-glacier';
 
 export { getBulkBackupProgressQuery };
@@ -103,6 +104,7 @@ export async function bulkBackupToGlacierWorkflow(
           args: [upload.id],
           workflowId: `backupToGlacier:${upload.id}`,
           taskQueue: BACKGROUND_QUEUE,
+          priority: inheritPriority(),
           parentClosePolicy: ParentClosePolicy.ABANDON,
           retry: { maximumAttempts: 3 },
         });

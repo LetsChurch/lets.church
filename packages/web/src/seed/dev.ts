@@ -68,6 +68,7 @@ import {
   reformedBaptistTagSlug,
   reformedTagSlug,
 } from './tags';
+import { PRIORITY_SYSTEM } from '@letschurch/temporal/queues';
 
 faker.seed(1337);
 
@@ -1624,6 +1625,7 @@ if (process.env.LIVE_PIPELINE === '1') {
       summarizeUploadWorkflow,
       {
         taskQueue: 'background',
+        priority: { priorityKey: PRIORITY_SYSTEM },
         workflowId: makeSummarizeUploadWorkflowId(uploadId),
         args: [uploadId, { embedParagraphs: true }],
         typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadId }],

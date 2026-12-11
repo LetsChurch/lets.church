@@ -21,7 +21,7 @@ import {
 } from '@letschurch/db';
 import { suggestSpeakersByEmbedding } from '@letschurch/opensearch';
 import { getLocation } from '@letschurch/s3/locations';
-import { BACKGROUND_QUEUE } from '@letschurch/temporal/queues';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { TRPCError } from '@trpc/server';
@@ -777,6 +777,7 @@ export const channelRouter = router({
             ],
             workflowId: `channel-approval:${channel.id}:${Date.now()}`,
             taskQueue: BACKGROUND_QUEUE,
+            priority: { priorityKey: PRIORITY_USER },
             retry: { maximumAttempts: 5 },
           });
 

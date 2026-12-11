@@ -14,6 +14,7 @@ import {
   type UploadRecordCreateData,
   updateUploadRecord,
 } from '../../client';
+import { PRIORITY_IMPORT } from '../../queues';
 import { whileHeartbeating } from '../../util/heartbeat';
 import { downloadFromUrl } from '../../util/import';
 import { downloadUrl, THUMBNAIL_DOWNLOAD } from '../../util/import/download';
@@ -112,6 +113,7 @@ async function runImportMedia(
     const created = await createUploadRecord(
       { ...data, sourceBytes: (await stat(mediaPath)).size },
       creationOperationId,
+      { priorityKey: PRIORITY_IMPORT },
     );
     uploadRecordId = created.id;
     storageLocation = created.storageLocation;

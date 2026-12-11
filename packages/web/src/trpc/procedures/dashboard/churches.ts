@@ -9,7 +9,7 @@ import {
   OrganizationTagInstance,
 } from '@letschurch/db';
 import { PART_SIZE } from '@letschurch/s3';
-import { BACKGROUND_QUEUE } from '@letschurch/temporal/queues';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { TRPCError } from '@trpc/server';
@@ -150,6 +150,7 @@ async function sendOrganizationApprovalRequestEmail(
     ],
     workflowId: `organization-approval:${organization.id}`,
     taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
     retry: { maximumAttempts: 5 },
   });
 }

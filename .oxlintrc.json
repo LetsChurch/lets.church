@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["typescript", "oxc"],
+  "jsPlugins": ["./scripts/oxlint/temporal-priority.mjs"],
   "categories": {
     "correctness": "error"
   },
@@ -22,7 +23,9 @@
         "argsIgnorePattern": "^_",
         "destructuredArrayIgnorePattern": "^_"
       }
-    ]
+    ],
+    "temporal/require-priority": "error",
+    "temporal/priority-constant": "error"
   },
   "ignorePatterns": [
     "**/*.gen.*",
