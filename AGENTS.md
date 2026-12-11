@@ -10,6 +10,42 @@ it and follow it; where it conflicts with this file, it wins.
 
 Do not stage or commit changes unless the user explicitly asks.
 
+# Pass CI's verify stage before calling a change done
+
+Every change must pass what the `verify` stage of `.gitlab-ci.yml` runs, for
+every part of the repo it touches. Run the same commands CI runs, and don't
+report a change as done, or commit it, until they pass. If you can't run one,
+say which and why.
+
+- **Node packages** (`check` and `test` jobs): CI runs `pnpm -r run check`
+  (oxfmt, oxlint and tsc in every package) and `pnpm -r run test`. Run
+  `pnpm --filter <package> run check` and `run test` in each package you
+  changed. When you change a package others depend on (`temporal`, `db`, `s3`,
+  `opensearch`, `util`), a shared config (`.oxlintrc.json`, `.oxfmtrc.json`,
+  `tsconfig.json`, `scripts/oxlint/`), or `pnpm-lock.yaml`, run
+  `pnpm -r run check` and `pnpm -r run test` across the workspace. `pnpm -r`
+  skips the workspace root, so for changes under `scripts/` also run the root's
+  `pnpm run check`.
+- **`services/transcribe`** (`check-python` and `test-python` jobs):
+  `uvx ruff format --check services/transcribe`,
+  `uvx ruff check services/transcribe`, the `ty` type check, and the tests.
+  CI type-checks **without** torch and the other ML packages. A local `.venv`
+  that has them hides errors CI reports (an `unused-ignore-comment` on a
+  `ty: ignore` that only torch's types need), so run it the way CI does, in an
+  environment of its own:
+  `cd services/transcribe && UV_PROJECT_ENVIRONMENT="$(mktemp -d)/venv" uv run --locked --only-group dev --only-group typecheck ty check --config-file ty-ci.toml`.
+  Tests: `uv run --no-project --with pytest --with hypothesis pytest`. Tests
+  that need torch must `pytest.importorskip` it, because CI's test job doesn't
+  install it.
+- **`services/download`** (`test-go` job):
+  `cd services/download && GOEXPERIMENT=jsonv2 go test ./...`.
+
+CI installs from the lockfile (`pnpm install --frozen-lockfile`). If a check
+fails locally because a dependency isn't installed, install it and run the
+check again; don't count it as passed. Don't write off any local failure as
+"just my environment" without confirming CI wouldn't hit it. When the `verify`
+stage changes, update this section to match.
+
 # Security
 
 `docs/security.md` is the canonical reference for our application-level
