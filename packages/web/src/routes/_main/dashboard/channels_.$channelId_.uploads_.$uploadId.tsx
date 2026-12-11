@@ -124,6 +124,9 @@ function toTime(value: Date | string | null | undefined): number | null {
   return value ? new Date(value).getTime() : null;
 }
 
+const NO_AUDIO_SPEAKERS_REASON =
+  'This video has no audio track, so there are no speakers to label.';
+
 export const Route = createFileRoute(
   '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId',
 )({
@@ -1647,16 +1650,39 @@ function ChannelUploadPage() {
               </Tooltip>
             </div>
 
-            {/* Label speakers — available to admins once a transcript exists. */}
+            {/* Label speakers — available to admins once a transcript exists.
+                A video with no audio track finishes without one, so the button
+                is disabled with the reason. A disabled button gets no pointer
+                or focus events, so a focusable wrapper triggers the tooltip,
+                and the reason is also in text for screen readers. */}
             {isAdmin && upload.transcribingFinishedAt ? (
-              <Button
-                variant="light"
-                leftSection={<IconUsers size={16} />}
-                fullWidth
-                onClick={() => setShowSpeakerModal(true)}
-              >
-                Label Speakers
-              </Button>
+              upload.hasAudio ? (
+                <Button
+                  variant="light"
+                  leftSection={<IconUsers size={16} />}
+                  fullWidth
+                  onClick={() => setShowSpeakerModal(true)}
+                >
+                  Label Speakers
+                </Button>
+              ) : (
+                <Tooltip label={NO_AUDIO_SPEAKERS_REASON}>
+                  <span
+                    tabIndex={0}
+                    className="focus-visible:ring-brand/45 focus-visible:ring-offset-page block rounded-md outline-none focus-visible:ring-2 focus-visible:ring-offset-2"
+                  >
+                    <Button
+                      variant="light"
+                      leftSection={<IconUsers size={16} />}
+                      fullWidth
+                      disabled
+                    >
+                      Label Speakers
+                    </Button>
+                    <span className="sr-only">{NO_AUDIO_SPEAKERS_REASON}</span>
+                  </span>
+                </Tooltip>
+              )
             ) : null}
 
             {/* Download the original uploaded file — same permission as the
@@ -1786,9 +1812,10 @@ function ChannelUploadPage() {
                       ) : null}
 
                       {/* Summary / annotation regen + LLM eval depend on
-                          paragraphs from transcribe. Server-side guards
-                          also reject legacy uploads with no paragraphs. */}
-                      {upload.transcribingFinishedAt ? (
+                          paragraphs from transcribe, which a video with no
+                          audio track never has. Server-side guards also
+                          reject legacy uploads with no paragraphs. */}
+                      {upload.transcribingFinishedAt && upload.hasAudio ? (
                         <>
                           <LcMenu.Item
                             render={(props) => (

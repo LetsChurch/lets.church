@@ -24,6 +24,7 @@ import { getLocation } from '@letschurch/s3/locations';
 import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
+import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -3010,6 +3011,7 @@ export const channelRouter = router({
           transcodingProgress: true,
           transcribingProgress: true,
           variants: true,
+          probe: true,
           // Site-admin debug bundle (gated below; see `debug`).
           createdAt: true,
           updatedAt: true,
@@ -3093,6 +3095,7 @@ export const channelRouter = router({
         thumbnailCount,
         featuredUpload,
         variants,
+        probe,
         uploadListEntries,
         // Pulled out so they only reach the client inside the site-admin
         // `debug` bundle below, never the default payload.
@@ -3283,6 +3286,9 @@ export const channelRouter = router({
               }
             : null,
           hasActiveWorkflow,
+          // A video with no audio track finishes without a transcript, so
+          // there are no speakers to label. True when the probe can't tell.
+          hasAudio: storedProbeHasAudio(probe) !== false,
           debug,
         },
         channel: {
