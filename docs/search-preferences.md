@@ -77,6 +77,14 @@ rare words, and deliberately off-topic queries — not just one happy path.
   `search_sermons` takes `languages` as ISO 639-1 codes. A language filter also
   scopes the AI answer: its retrieval, relevance probe and follow-up
   `searchMedia` calls.
+- **English queries reach every language.** A non-English upload's paragraphs
+  carry an English translation (`paragraphs.textEn`), and its title,
+  description and summary do too (`titleEn`, `descriptionEn`, `summaryEn`,
+  from `upload_translation`). Every lexical lane queries them at the same
+  boosts as the originals, as a best_fields match, so a translation never adds
+  to the original's score. Its `searchSummary` is written in English, so the
+  summary kNN matches English queries too. Result cards still show the
+  original title.
 
 ## Constraints
 

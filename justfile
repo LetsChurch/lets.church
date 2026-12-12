@@ -354,6 +354,15 @@ backfill-transcript-language:
 backfill-transcript-translations:
   just temporal workflow start --task-queue background --type backfillTranscriptTranslationsWorkflow --workflow-id backfill-transcript-translations --priority-key 5 --input '{}'
 
+# Translate the title, description and summary of every non-English upload
+# that has no English version into English (upload_translation), rewrite its
+# searchSummary in English and re-embed it, then reindex it. Same throttles as
+# backfill-transcript-translations; progress via the
+# getBackfillUploadTranslationsProgress query. Run it after
+# backfill-transcript-language finishes: it only sees uploads with a language.
+backfill-upload-translations:
+  just temporal workflow start --task-queue background --type backfillUploadTranslationsWorkflow --workflow-id backfill-upload-translations --priority-key 5 --input '{}'
+
 # Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
 # upload that doesn't have one yet, at the lowest priority so new uploads'
 # transcodes always go first. Idempotent and resumable.

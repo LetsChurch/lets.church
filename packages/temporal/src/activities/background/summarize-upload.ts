@@ -42,10 +42,11 @@ Voice and openers (apply to BOTH \`summary\` AND each section \`description\`):
 - Do NOT lead with a thematic preview or topic list — sentences whose function is to announce "the main themes are X, Y, and Z" or to "tie threads together" or to enumerate what the summary will cover. Skip that meta-sentence and start with the first concrete sentence the summary actually needs (e.g. the speaker doing something specific, the first claim made, the setting + named subject).
 - Use names when they appear in the metadata or the transcript (speaker, host, guest, channel). Never use "the speaker" if a name is available. Use last names or full names as the source provides; do not invent or guess names. If no name is anywhere in the metadata or transcript, refer to the subject directly without inventing a generic descriptor.
 - Third person, present tense where natural. No headings, bullets, or markdown.
+- Write \`summary\` and the section descriptions in the language of the transcript.
 
 Field guidance:
 - summary: 150-250 words of well-organized prose for the Summary tab on the media page. Cover the main argument(s), key scripture, and takeaways.
-- searchSummary: 100-200 words optimized for semantic search and topic-similarity discovery. Keyword- and entity-dense alternative phrasing: concepts, named people, places, scripture references (book + chapter + verse where stated), central claims. Never shown to users; prioritize concept coverage over prose quality.
+- searchSummary: 100-200 words optimized for semantic search and topic-similarity discovery. Keyword- and entity-dense alternative phrasing: concepts, named people, places, scripture references (book + chapter + verse where stated), central claims. Never shown to users; prioritize concept coverage over prose quality. Always write it in English, whatever the language of the transcript, so English searches find it.
 - sections: ONE entry per section in the Sections list provided in the user message, in the same order. Each entry's \`id\` MUST match the bracketed id from that list verbatim. Each \`description\` is 2-3 sentences specific to what that section actually teaches — name the speaker's claims, scripture references, and concrete subjects. Apply the same voice/opener rules as summary. The section TITLES are fixed (already chosen), do not restate them; describe what's in that span of the transcript.
 - If the Sections list is empty, return \`"sections": []\` and produce summary/searchSummary as usual.
 

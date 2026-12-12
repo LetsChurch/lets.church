@@ -87,7 +87,9 @@ export async function annotateTranscriptWorkflow(
   setCurrentDetails('Indexing media');
   await executeChild(indexDocumentWorkflow, {
     workflowId: `media:${uploadRecordId}:${Date.now()}`,
-    args: ['media', uploadRecordId],
+    // Its summary isn't written yet; the summarize workflow's reindex
+    // translates the metadata once it is.
+    args: ['media', uploadRecordId, { translateMetadata: false }],
     taskQueue: BACKGROUND_QUEUE,
     priority: inheritPriority(),
     // Propagate UploadId so the grandchild media indexer is filterable by

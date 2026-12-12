@@ -66,6 +66,7 @@ const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   annotateTranscript: true,
   summarizeUpload: true,
   translateTranscript: true,
+  translateUploadMetadata: true,
 };
 // Activities whose calls send a whole transcript and can take more than the
 // 5 minutes Node's fetch allows (see llm-fetch): the Flex activities, the

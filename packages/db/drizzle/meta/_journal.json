@@ -337,6 +337,13 @@
       "when": 1796927897801,
       "tag": "0047_add-public-api",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "7",
+      "when": 1797044608792,
+      "tag": "0048_upload_translation",
+      "breakpoints": true
     }
   ]
 }

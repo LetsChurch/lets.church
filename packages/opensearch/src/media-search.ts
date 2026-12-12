@@ -10,11 +10,29 @@ import { MEDIA_INDEX, RRF_PIPELINE, SPEAKER_VECTOR_INDEX } from './indices';
 
 export { MEDIA_INDEX, RRF_PIPELINE, SPEAKER_VECTOR_INDEX };
 
+// Doc-level text fields for BM25. `titleEn`, `descriptionEn` and `summaryEn`
+// hold the English translation of a non-English upload's metadata (absent
+// otherwise), at the same boosts as the originals, so an English query ranks a
+// Swedish sermon by its title and summary, not only its paragraphs. A
+// best_fields multi_match takes the better of the two, never their sum.
+const DOC_LEXICAL_FIELDS = [
+  'title^2',
+  'titleEn^2',
+  'description',
+  'descriptionEn',
+  'summary',
+  'summaryEn',
+  'channelName',
+];
+// Title phrase boosts and the title-overlap probe match either title.
+const TITLE_FIELDS = ['title', 'titleEn'];
+
 // Hybrid search over the unified `lc_media_v1` index. Two stages:
 //
 // STAGE 1 — retrieve a candidate pool with OpenSearch's `hybrid` query + the
 // score-normalization pipeline, fusing two signals:
-//   1. BM25 lexical — title/description/summary/channelName + nested
+//   1. BM25 lexical — title/description/summary/channelName (and their English
+//      translations) + nested
 //      `paragraphs.text` (the latter surfaces matched paragraphs via inner_hits
 //      `para_bm25`, with <mark> highlighting, mirroring lc_transcripts).
 //   2. Document-level kNN over `searchSummaryEmbedding` (whole-video semantic
@@ -651,7 +669,7 @@ export function buildMediaHybridBody({
     {
       multi_match: {
         query: trimmed,
-        fields: ['title^2', 'description', 'summary', 'channelName'],
+        fields: DOC_LEXICAL_FIELDS,
         analyzer: LEXICAL_QUERY_ANALYZER,
         // Require a real term overlap (matches the nested paragraph clause's
         // rule): `multi_match` defaults to OR, so without this a single stray
@@ -720,7 +738,13 @@ export function buildMediaHybridBody({
     const p = phrase.trim();
     if (!p) return;
     lexicalShould.push({
-      match_phrase: { title: { query: p, boost: titleBoost, slop } },
+      multi_match: {
+        query: p,
+        type: 'phrase',
+        fields: TITLE_FIELDS,
+        boost: titleBoost,
+        slop,
+      },
     });
     lexicalShould.push({
       nested: {
@@ -1308,7 +1332,7 @@ export function buildMediaFacetBody(
     {
       multi_match: {
         query: trimmed,
-        fields: ['title^2', 'description', 'summary', 'channelName'],
+        fields: DOC_LEXICAL_FIELDS,
         analyzer: LEXICAL_QUERY_ANALYZER,
         // Require a real term overlap (matches the nested paragraph clause's
         // rule): `multi_match` defaults to OR, so without this a single stray
@@ -1611,7 +1635,13 @@ export async function hasStrongLexicalMatch({
         filter,
         should: [
           // The query overlaps a title (a navigational / title-word match).
-          { match: { title: { query: q, minimum_should_match: '2<70%' } } },
+          {
+            multi_match: {
+              query: q,
+              fields: TITLE_FIELDS,
+              minimum_should_match: '2<70%',
+            },
+          },
           // The whole query appears verbatim in a transcript paragraph.
           {
             nested: {
@@ -1778,7 +1808,7 @@ export type MediaPaletteSuggestions = {
  * right-column FACETS (channels / speakers / books / verses / years /
  * languages). A single
  * `bool_prefix` `multi_match` over the doc-level text fields
- * (`title^2 / description / summary / channelName`) with `accessControlFilter()` —
+ * (`DOC_LEXICAL_FIELDS`, English translations included) with `accessControlFilter()` —
  * no RRF pipeline, no nested-paragraph sub-queries, no leave-one-out (the palette
  * has no active selections yet). Cheap enough per keystroke; a lexical proxy, so
  * facet counts can differ slightly from the full hybrid panel on the results page.
@@ -1825,7 +1855,7 @@ export async function suggestMediaPalette({
             multi_match: {
               query: trimmed,
               type: 'bool_prefix',
-              fields: ['title^2', 'description', 'summary', 'channelName'],
+              fields: DOC_LEXICAL_FIELDS,
             },
           },
         ],
@@ -1943,7 +1973,7 @@ export function buildMediaLexicalRequest({
     {
       multi_match: {
         query: trimmed,
-        fields: ['title^2', 'description', 'summary', 'channelName'],
+        fields: DOC_LEXICAL_FIELDS,
       },
     },
     {
@@ -1962,7 +1992,9 @@ export function buildMediaLexicalRequest({
   for (const quote of quotes) {
     const q = quote.trim();
     if (!q) continue;
-    should.push({ match_phrase: { title: { query: q, boost: 3 } } });
+    should.push({
+      multi_match: { query: q, type: 'phrase', fields: TITLE_FIELDS, boost: 3 },
+    });
     should.push({
       nested: {
         path: 'paragraphs',

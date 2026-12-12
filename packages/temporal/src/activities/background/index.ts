@@ -47,6 +47,10 @@ export {
   listUploadsNeedingTranslation,
 } from './backfill-transcript-translations';
 export {
+  getBackfillUploadTranslationsCount,
+  listUploadsNeedingMetadataTranslation,
+} from './backfill-upload-translations';
+export {
   type BackfillSizesCursor,
   backfillUploadStateSizesBatch,
   getBackfillSizesCount,
@@ -172,6 +176,7 @@ export { default as clearTranscriptParagraphs } from './clear-transcript-paragra
 export { default as subscribeNewsletter } from './subscribe-newsletter';
 export { default as summarizeUpload } from './summarize-upload';
 export { default as translateTranscript } from './translate-transcript';
+export { default as translateUploadMetadata } from './translate-upload-metadata';
 export {
   deleteSearchDocument,
   syncChannelDocuments,

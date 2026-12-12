@@ -121,6 +121,13 @@ const targetMappings: Record<
         fields: { keyword: { type: 'keyword', ignore_above: 256 } },
       },
       summary: { type: 'text' },
+      // English translations of a non-English upload's title, description and
+      // summary (`upload_translation`), queried beside the originals at the
+      // same boosts so English queries find it. Absent for English uploads.
+      // Additive; populated via re-index.
+      titleEn: { type: 'text' },
+      descriptionEn: { type: 'text' },
+      summaryEn: { type: 'text' },
       // Doc-level rollup of resolved speaker names across the upload's
       // paragraphs (from speaker_attribution in index-document.ts). Powers the
       // speaker facet (terms agg) and speaker filter. Empty until the upload's

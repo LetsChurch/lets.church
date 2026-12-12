@@ -2086,6 +2086,44 @@ export const TranscriptParagraphTranslation = pgTable(
   }),
 );
 
+// An upload's title, description and summary in another language (English
+// for now), so search matches a non-English sermon's metadata with an English
+// query. `sourceHash` hashes the original text the translation was made from
+// (see temporal/src/util/upload-metadata-hash.ts): when it no longer matches,
+// the translation is stale.
+export const UploadTranslation = pgTable(
+  'upload_translation',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    uploadRecordId: uuid('upload_record_id').notNull(),
+    // ISO 639-1 target language, e.g. 'en'.
+    language: text('language').notNull(),
+    title: text('title'),
+    description: text('description'),
+    summary: text('summary'),
+    sourceHash: text('source_hash').notNull(),
+    // Hash of upload_record.search_summary once it was put into English in
+    // place (uploads summarized before the summary prompt wrote it in
+    // English). Null until then: the metadata backfill lists those.
+    searchSummaryHash: text('search_summary_hash'),
+    model: text('model').notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (UploadTranslation) => ({
+    upload_translation_upload_record_fkey: foreignKey({
+      name: 'upload_translation_upload_record_fkey',
+      columns: [UploadTranslation.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    upload_translation_upload_record_language_idx: uniqueIndex(
+      'upload_translation_upload_record_language_idx',
+    ).on(UploadTranslation.uploadRecordId, UploadTranslation.language),
+  }),
+);
+
 // Persisted "story window" embeddings. A window concatenates WINDOW_SIZE
 // consecutive paragraphs (see temporal/src/util/windows.ts); its text has no
 // vector of its own, so before this table every reindex re-embedded every

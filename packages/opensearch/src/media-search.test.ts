@@ -9,6 +9,7 @@ import {
   type BuildMediaSearchArgs,
   buildMediaFacetBody,
   buildMediaHybridBody,
+  buildMediaLexicalRequest,
   MEDIA_INDEX,
   type MediaFacetKey,
   runMediaFacets,
@@ -369,5 +370,58 @@ describe('language filter and facet', () => {
     expect(body.aggs.sample.aggs).toEqual({
       languages: { terms: { field: 'language', size: 100 } },
     });
+  });
+});
+
+describe('English translations of metadata', () => {
+  // Every doc-level multi_match and title phrase clause in a body.
+  function clauses(body: unknown): Array<{ fields: string[]; type?: string }> {
+    const found: Array<{ fields: string[]; type?: string }> = [];
+    JSON.stringify(body, (key, value: unknown) => {
+      if (key === 'multi_match') found.push(value as never);
+      return value;
+    });
+    return found.filter(
+      (c) => !c.fields.some((f) => f.startsWith('paragraphs.')),
+    );
+  }
+
+  it.each([
+    ['hybrid', buildMediaHybridBody({ lexicalText: 'grace of god' })],
+    [
+      'facet',
+      buildMediaFacetBody({ lexicalText: 'grace', facets: ['languages'] }),
+    ],
+    [
+      'lexical',
+      buildMediaLexicalRequest({ lexicalText: 'grace', quotes: ['grace'] }),
+    ],
+  ])(
+    "the %s query matches titleEn, descriptionEn and summaryEn at the originals' boosts",
+    (_name, body) => {
+      const docMatches = clauses(body).filter((c) => c.type === undefined);
+      expect(docMatches.length).toBeGreaterThan(0);
+      for (const c of docMatches) {
+        expect(c.fields).toEqual(
+          expect.arrayContaining([
+            'title^2',
+            'titleEn^2',
+            'description',
+            'descriptionEn',
+            'summary',
+            'summaryEn',
+          ]),
+        );
+      }
+    },
+  );
+
+  it('boosts a title phrase in either language', () => {
+    const phrases = clauses(
+      buildMediaHybridBody({ lexicalText: 'grace of god' }),
+    ).filter((c) => c.type === 'phrase');
+    expect(phrases).toContainEqual(
+      expect.objectContaining({ fields: ['title', 'titleEn'] }),
+    );
   });
 });

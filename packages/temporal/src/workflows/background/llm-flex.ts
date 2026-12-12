@@ -7,7 +7,7 @@ import { BACKGROUND_QUEUE } from '../../queues';
 // activity ceiling accommodates the one-hour HTTP timeout plus prompt/DB work;
 // Temporal then retries durably for three days. The capped interval avoids
 // multi-hour gaps while still backing off to modest API load.
-const FLEX_ACTIVITY_OPTIONS = {
+export const FLEX_ACTIVITY_OPTIONS = {
   startToCloseTimeout: '75 minutes',
   scheduleToCloseTimeout: '3 days',
   taskQueue: BACKGROUND_QUEUE,
@@ -33,9 +33,11 @@ export const {
 // logged, so it gets six hours rather than three days: indexing and the
 // summary shouldn't wait days on an optional English version. That's still
 // about a dozen attempts, enough to outlast a Flex 429 spell.
-export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
-  typeof backgroundActivities
->({
+// The metadata backfill's translation shares it.
+export const {
+  translateTranscript: translateTranscriptFlex,
+  translateUploadMetadata: translateUploadMetadataFlex,
+} = proxyActivities<typeof backgroundActivities>({
   ...FLEX_ACTIVITY_OPTIONS,
   scheduleToCloseTimeout: '6 hours',
   heartbeatTimeout: '5 minutes',

@@ -11,6 +11,7 @@ import {
   SpeakerParagraphLabel,
   TranscriptParagraph,
   TranscriptParagraphTranslation,
+  UploadTranslation,
   UploadRecord,
 } from '@letschurch/db';
 import {
@@ -33,6 +34,10 @@ import { withHeartbeat } from '../../util/heartbeat';
 import { EMBED_DIMS } from '../../util/llm';
 import logger from '../../util/logger';
 import { SPEAKER_EMBED_DIMS } from '../../util/speaker-embedding';
+import {
+  metadataSourceHash,
+  TRANSLATION_LANGUAGE,
+} from '../../util/upload-metadata-hash';
 import { buildWindows, embedWindowsCached } from '../../util/windows';
 import { storedProbeHasAudio } from '../../util/zod';
 
@@ -191,12 +196,19 @@ async function getDocument(
           searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
           probe: UploadRecord.probe,
           transcriptLanguage: UploadRecord.transcriptLanguage,
+          deletedAt: UploadRecord.deletedAt,
         })
         .from(UploadRecord)
         .where(eq(UploadRecord.id, documentId))
         .then((r) => r[0]);
 
       invariant(upRecRow, `Upload record ${documentId} not found`);
+      // A reindex that outlived the upload's deletion (one waiting on a
+      // translation, say) must not write its doc back.
+      if (upRecRow.deletedAt) {
+        log.warn('Upload is deleted; skipping lc_media_v1 write');
+        return null;
+      }
 
       // The caller (`indexDocument`) treats a null return as a no-op so
       // reindex jobs over mixed populations don't error.
@@ -205,6 +217,34 @@ async function getDocument(
         log.warn('No summary embedding present; skipping lc_media_v1 write');
         return null;
       }
+
+      // The English title, description and summary of a non-English upload,
+      // searched alongside the originals. One made from text edited since is
+      // left out until it's translated again, and so is one of an upload
+      // re-transcribed as English.
+      const language = upRecRow.transcriptLanguage?.toLowerCase() ?? null;
+      const english =
+        !language || language === TRANSLATION_LANGUAGE
+          ? null
+          : await db
+              .select({
+                title: UploadTranslation.title,
+                description: UploadTranslation.description,
+                summary: UploadTranslation.summary,
+                sourceHash: UploadTranslation.sourceHash,
+              })
+              .from(UploadTranslation)
+              .where(
+                and(
+                  eq(UploadTranslation.uploadRecordId, documentId),
+                  eq(UploadTranslation.language, TRANSLATION_LANGUAGE),
+                ),
+              )
+              .then((r) =>
+                r[0] && r[0].sourceHash === metadataSourceHash(upRecRow)
+                  ? r[0]
+                  : null,
+              );
 
       const channelRow = await db
         .select({
@@ -254,7 +294,10 @@ async function getDocument(
                       TranscriptParagraphTranslation.paragraphId,
                       paragraphs.map((p) => p.id),
                     ),
-                    eq(TranscriptParagraphTranslation.language, 'en'),
+                    eq(
+                      TranscriptParagraphTranslation.language,
+                      TRANSLATION_LANGUAGE,
+                    ),
                   ),
                 )
             ).map((t) => [t.paragraphId, t.text]),
@@ -444,6 +487,13 @@ async function getDocument(
           description: upRecRow.description,
           channelName: channelRow.name,
           summary: upRecRow.summary,
+          ...(english
+            ? {
+                titleEn: english.title,
+                descriptionEn: english.description,
+                summaryEn: english.summary,
+              }
+            : {}),
           // Distinct resolved speaker names across the upload (from
           // speaker_attribution) — the speaker facet + filter source. Empty
           // until the upload's labels are attributed.

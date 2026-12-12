@@ -161,6 +161,28 @@ export const getBackfillTranscriptTranslationsProgressQuery = query<
   'getBackfillTranscriptTranslationsProgress'
 >('getBackfillTranscriptTranslationsProgress');
 
+export type BackfillUploadTranslationsProgress = {
+  processed: number;
+  /** Uploads whose English metadata was saved and reindexed. */
+  translated: number;
+  /** Uploads with nothing to do: already translated, re-transcribed as
+   * English, edited mid-translation, or deleted since they were listed. */
+  skipped: number;
+  /** Uploads whose translation, re-embed or reindex failed for good. */
+  failed: number;
+  total: number;
+  /** OpenSearch disk usage at the last check, in percent (null before it). */
+  diskPercent: number | null;
+  /** Waiting for merges to bring the disk back under `maxDiskPercent`. */
+  paused: boolean;
+};
+
+export const getBackfillUploadTranslationsProgressQuery = query<
+  BackfillUploadTranslationsProgress,
+  [],
+  'getBackfillUploadTranslationsProgress'
+>('getBackfillUploadTranslationsProgress');
+
 export type BackfillSizesProgress = {
   totalUpdated: number;
   totalSkipped: number;

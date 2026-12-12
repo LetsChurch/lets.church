@@ -26,13 +26,14 @@ import {
   type TranslationChunk,
   type TranslationParagraph,
 } from '../../util/translate-transcript';
+import { TRANSLATION_LANGUAGE } from '../../util/upload-metadata-hash';
 import { lockUploadAnnotations } from './annotation-lock';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/translate-transcript',
 });
 
-export const TRANSLATION_LANGUAGE = 'en';
+export { TRANSLATION_LANGUAGE };
 export const TRANSLATE_MODEL = ANNOTATE_MODEL;
 // Chunks are independent calls; a few at once keeps an hour-long sermon to a
 // couple of minutes without leaning on the Flex queue.
