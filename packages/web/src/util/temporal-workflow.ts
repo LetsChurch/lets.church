@@ -112,7 +112,7 @@ async function runningWorkflowIds(workflowIds: string[]): Promise<Set<string>> {
 /**
  * Checks if a workflow is currently running for the given workflow ID
  */
-async function isWorkflowRunning(
+export async function isWorkflowRunning(
   workflowId: string,
   temporalClient: Awaited<typeof client>,
 ): Promise<boolean> {

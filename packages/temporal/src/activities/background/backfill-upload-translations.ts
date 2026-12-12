@@ -1,4 +1,4 @@
-import { db, UploadRecord, UploadTranslation } from '@letschurch/db';
+import { Channel, db, UploadRecord, UploadTranslation } from '@letschurch/db';
 import {
   and,
   asc,
@@ -29,6 +29,10 @@ const TRANSLATE_WINDOW_MS = 7 * HOUR_MS;
 // unit separator, a missing field as empty.
 const metadataSourceHashSql = sql`encode(sha256(convert_to(concat_ws(chr(31), coalesce(${UploadRecord.title}, ''), coalesce(${UploadRecord.description}, ''), coalesce(${UploadRecord.summary}, '')), 'UTF8')), 'hex')`;
 
+// effectiveLanguage (util/upload-language.ts) in Postgres: the editor's
+// override, else the detected language, else the channel's default.
+const effectiveLanguageSql = sql`lower(coalesce(nullif(${UploadRecord.languageOverride}, ''), nullif(${UploadRecord.transcriptLanguage}, ''), nullif((select ${Channel.defaultLanguage} from ${Channel} where ${Channel.id} = ${UploadRecord.channelId}), '')))`;
+
 // Non-English uploads without complete, current English metadata: summarized
 // before it shipped, translated by a reindex that left the search summary
 // alone, or edited and not translated again (the edit's translation failed or
@@ -37,8 +41,8 @@ const needsMetadataTranslation = (now = Date.now()) =>
   and(
     // A deleted upload's search doc is gone; reindexing would bring it back.
     isNull(UploadRecord.deletedAt),
-    isNotNull(UploadRecord.transcriptLanguage),
-    ne(sql`lower(${UploadRecord.transcriptLanguage})`, TRANSLATION_LANGUAGE),
+    isNotNull(effectiveLanguageSql),
+    ne(effectiveLanguageSql, TRANSLATION_LANGUAGE),
     notExists(
       db
         .select({ one: sql`1` })

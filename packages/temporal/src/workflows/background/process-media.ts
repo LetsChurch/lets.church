@@ -124,6 +124,8 @@ type TranscribeActivities = {
     uploadRecordId: string,
     s3UploadKey: string,
     storageLocation?: string,
+    // ISO 639-1 code to force Whisper to; detected when left out.
+    language?: string,
   ): Promise<{
     transcriptKey: string;
     transcriptJsonKey: string;
@@ -144,6 +146,7 @@ function transcribeFor(probeRes: Probe) {
 const {
   getFinalizedUploadKey,
   getStoredProbe,
+  getUploadLanguageOverride,
   storeTranscriptParagraphs,
   clearTranscriptParagraphs,
   updateUploadRecord,
@@ -265,6 +268,7 @@ export async function processMediaWorkflow(
   const skipTranscribeWithoutAudio = patched(
     'skip-transcribe-without-audio-v1',
   );
+  const transcribeLanguageOverride = patched('transcribe-language-override-v1');
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
   // search attributes automatically — see handle-multipart-media-upload.ts
@@ -325,9 +329,23 @@ export async function processMediaWorkflow(
     // A video with no audio track has nothing to transcribe: the transcribe
     // worker's audio extraction fails on every attempt.
     const hasNoAudio = skipTranscribeWithoutAudio && !probeHasAudio(probeRes);
+    // An editor's language override forces Whisper to it. Passed only when
+    // set, so a transcribe worker from before the argument still serves
+    // uploads without one.
+    const language =
+      wantsTranscript && !hasNoAudio && transcribeLanguageOverride
+        ? await getUploadLanguageOverride(targetId)
+        : null;
     const transcribePromise =
       wantsTranscript && !hasNoAudio
-        ? transcribeFor(probeRes)(targetId, s3UploadKey, storageLocation)
+        ? language
+          ? transcribeFor(probeRes)(
+              targetId,
+              s3UploadKey,
+              storageLocation,
+              language,
+            )
+          : transcribeFor(probeRes)(targetId, s3UploadKey, storageLocation)
         : null;
 
     const transcodePromise =

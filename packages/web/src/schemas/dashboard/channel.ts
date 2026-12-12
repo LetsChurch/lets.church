@@ -8,6 +8,7 @@ import {
 import sanitizeFilename from 'sanitize-filename';
 import { z } from 'zod';
 
+import { spokenLanguageSchema } from '../../util/spoken-languages';
 import { IncomingIdSchema } from '../common';
 
 // Common field schemas
@@ -82,6 +83,8 @@ export const channelFormSchema = z.object({
   defaultUploadLicense: z.nativeEnum(UploadLicense).nullable().optional(),
   defaultUploadCommentsEnabled: z.boolean().nullable().optional(),
   defaultUploadDownloadsEnabled: z.boolean().nullable().optional(),
+  // Search's fallback for uploads with no detected or overridden language.
+  defaultLanguage: spokenLanguageSchema.nullable().optional(),
 });
 
 // On create, a blank slug is allowed: the create procedure auto-generates one
@@ -162,6 +165,13 @@ export const updateUploadSchema = uploadFormFields
     uploadId: uploadIdSchema,
   })
   .superRefine(checkSchedule);
+
+/** An upload's spoken language; null to let Whisper detect it. */
+export const setUploadLanguageSchema = z.object({
+  channelId: channelIdSchema,
+  uploadId: uploadIdSchema,
+  language: spokenLanguageSchema.nullable(),
+});
 
 /**
  * Partial update for the upload API's PATCH. Metadata fields and `seriesId`

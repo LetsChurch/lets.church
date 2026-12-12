@@ -84,6 +84,8 @@ export function translateParagraph<
 }
 
 export function languageName(code: string): string {
+  // Whisper's code for Javanese, which isn't ISO 639-1 (`jv`).
+  if (code === 'jw') return 'Javanese';
   try {
     return new Intl.DisplayNames(['en'], { type: 'language' }).of(code) ?? code;
   } catch {

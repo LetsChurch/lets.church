@@ -124,6 +124,7 @@ export {
   type ReprocessBatch,
 } from './get-reprocess-batch';
 export { getStoredProbe } from './get-stored-probe';
+export { default as getUploadLanguageOverride } from './get-upload-language-override';
 export { default as indexDocument } from './index-document';
 export { default as isUploadFinalized } from './is-upload-finalized';
 export { sendOrganizationChannelLinkDigest } from './org-channel-link-suggestions';

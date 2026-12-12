@@ -62,9 +62,11 @@ rare words, and deliberately off-topic queries — not just one happy path.
 
 - **Language: all languages by default.** No language filter applies until the
   visitor picks one; the browser language is not a default. The `language`
-  keyword on `lc_media_v1` is the ISO 639-1 code Whisper detected
-  (`upload_record.transcript_language`, lowercased), so an upload without a
-  transcript has no language and never matches a language filter. Selecting
+  keyword on `lc_media_v1` is an ISO 639-1 code, lowercased: the one an
+  editor set on the upload (`language_override`, which transcription is also
+  forced to), else the one Whisper detected (`transcript_language`), else the
+  channel's default language. An upload with none of these has no language
+  and never matches a language filter. Selecting
   languages is OR within the facet and AND with the other facets, like
   speakers. The facet is scoped leave-one-out like the others, labels codes
   with their English names (`Intl.DisplayNames`, falling back to the code), and

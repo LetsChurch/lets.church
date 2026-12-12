@@ -17,6 +17,23 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 
+def whisper_language_options(language: str | None) -> dict[str, Any]:
+    """faster-whisper's language arguments: forced to `language` when given.
+
+    With no language, Whisper detects it by majority over the first five
+    30-second windows rather than just the first: a sermon often opens with a
+    song, a reading or a greeting in another language. faster-whisper stops at
+    the first window above the threshold, so a threshold of 1 makes it vote; an
+    odd count keeps a two-language split from tying (a tie goes to the opening
+    language). Forcing "en" for everything made it translate non-English
+    sermons into English instead of transcribing them, so a language is only
+    forced when an editor set one for the upload.
+    """
+    if language:
+        return {"language": language}
+    return {"language_detection_segments": 5, "language_detection_threshold": 1.0}
+
+
 def iter_whisper_segments(segments_iter: Iterable[Any]) -> Iterator[dict[str, Any]]:
     """Convert faster-whisper's segment iterator to our internal dict shape.
 

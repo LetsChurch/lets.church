@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
     storageLocation: 'idrive',
   })),
   transcribe: vi.fn(async () => ({ transcriptJsonKey: 'k/transcript.json' })),
+  getUploadLanguageOverride: vi.fn(async (): Promise<string | null> => null),
   transcode: vi.fn(async () => undefined),
   createThumbnails: vi.fn(
     async (): Promise<{ storyboard: { status: string } | null } | undefined> =>
@@ -552,5 +553,54 @@ describe('processMediaWorkflow for a silent replacement whose transcode fails', 
 
     expect(mocks.clearTranscriptParagraphs).not.toHaveBeenCalled();
     expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
+  });
+});
+
+describe('processMediaWorkflow with a language override', () => {
+  const withAudio = probeOf('60', [
+    { codec_type: 'video' },
+    { codec_type: 'audio' },
+  ]);
+
+  beforeEach(() => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(withAudio);
+    mocks.transcribe.mockClear();
+    mocks.getUploadLanguageOverride.mockReset().mockResolvedValue(null);
+  });
+
+  test('forces transcription to the override', async () => {
+    mocks.getUploadLanguageOverride.mockResolvedValue('sv');
+
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.transcribe).toHaveBeenCalledWith(
+      'upload-1',
+      'upload-1/key',
+      'idrive',
+      'sv',
+    );
+  });
+
+  test('leaves the language argument out when there is none', async () => {
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.transcribe.mock.calls.at(-1)).toEqual([
+      'upload-1',
+      'upload-1/key',
+      'idrive',
+    ]);
+  });
+
+  test('a run from before the change neither reads nor passes it', async () => {
+    mocks.getUploadLanguageOverride.mockResolvedValue('sv');
+    mocks.patched.mockImplementation(
+      (id: string) => id !== 'transcribe-language-override-v1',
+    );
+
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.getUploadLanguageOverride).not.toHaveBeenCalled();
+    expect(mocks.transcribe.mock.calls.at(-1)).toHaveLength(3);
   });
 });

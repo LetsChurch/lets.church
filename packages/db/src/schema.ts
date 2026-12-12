@@ -1428,6 +1428,9 @@ export const Channel = pgTable(
     defaultUploadLicense: UploadLicense('default_upload_license'),
     defaultUploadCommentsEnabled: boolean('default_upload_comments_enabled'),
     defaultUploadDownloadsEnabled: boolean('default_upload_downloads_enabled'),
+    // ISO 639-1 code search falls back to for uploads with no detected or
+    // overridden language (no transcript). Never passed to Whisper.
+    defaultLanguage: text('default_language'),
     // Storage locations of the image paths (see @letschurch/s3/locations).
     avatarLocation: text('avatar_location'),
     coverLocation: text('cover_location'),
@@ -1882,6 +1885,10 @@ export const UploadRecord = pgTable(
     // Null until transcribed. Transcripts from before detection was restored
     // (Dec 2026) say 'en' even when the speech wasn't.
     transcriptLanguage: text('transcript_language'),
+    // ISO 639-1 code an editor set because Whisper detected the wrong
+    // language. Transcription is forced to it, and search uses it in place of
+    // transcriptLanguage. Null means detect.
+    languageOverride: text('language_override'),
     deletedAt: timestamp('deleted_at', { precision: 3 }),
     variants: UploadVariant('variants').array().notNull(),
     score: doublePrecision('score').notNull().default(0),

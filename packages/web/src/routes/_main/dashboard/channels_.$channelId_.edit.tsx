@@ -25,6 +25,13 @@ import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { preloadImage } from '@/util/image-preload';
 import { doMultipartUpload } from '@/util/multipart-upload';
+import {
+  isSpokenLanguage,
+  spokenLanguageOptions,
+} from '@/util/spoken-languages';
+
+// The select's value for no default language.
+const NO_LANGUAGE = 'none';
 
 export const Route = createFileRoute(
   '/_main/dashboard/channels_/$channelId_/edit',
@@ -406,6 +413,8 @@ function ChannelEditPage() {
         channel.defaultUploadCommentsEnabled ?? true,
       defaultUploadDownloadsEnabled:
         channel.defaultUploadDownloadsEnabled ?? true,
+      // '' for none, as the select reports it.
+      defaultLanguage: channel.defaultLanguage ?? '',
     },
     onSubmit: async ({ value }) => {
       if (newAvatarFile) {
@@ -492,7 +501,13 @@ function ChannelEditPage() {
         setIsProcessingCover(true);
       }
 
-      updateMutation.mutate({ channelId, ...value });
+      updateMutation.mutate({
+        channelId,
+        ...value,
+        defaultLanguage: isSpokenLanguage(value.defaultLanguage)
+          ? value.defaultLanguage
+          : null,
+      });
     },
   });
 
@@ -876,6 +891,23 @@ function ChannelEditPage() {
                       label="Enable downloads on new uploads"
                       checked={field.state.value ?? true}
                       onChange={(checked) => field.handleChange(checked)}
+                    />
+                  )}
+                </form.AppField>
+
+                <form.AppField name="defaultLanguage">
+                  {(field) => (
+                    <Select
+                      label="Default language"
+                      description="Used for search when an upload's language isn't detected, such as a video with no audio."
+                      data={[
+                        { value: NO_LANGUAGE, label: 'None' },
+                        ...spokenLanguageOptions(),
+                      ]}
+                      value={field.state.value || NO_LANGUAGE}
+                      onChange={(val) =>
+                        field.handleChange(val === NO_LANGUAGE ? '' : val)
+                      }
                     />
                   )}
                 </form.AppField>

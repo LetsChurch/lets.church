@@ -38,7 +38,12 @@ from .audio import convert_to_wav, load_audio
 from .diarization import assign_word_speakers
 from .locations import LEGACY_STORAGE_LOCATION, read_bucket_config
 from .models import get_model_manager
-from .pipeline import build_transcript_json, build_whisper_record, iter_whisper_segments
+from .pipeline import (
+    build_transcript_json,
+    build_whisper_record,
+    iter_whisper_segments,
+    whisper_language_options,
+)
 from .segmentation import process_speaker_segments
 from .storage import get_s3_client, update_upload_record
 from .vtt import segments_to_plaintext, segments_to_vtt
@@ -78,16 +83,20 @@ async def transcribe(
     upload_record_id: str,
     s3_upload_key: str,
     storage_location: str | None = None,
+    language: str | None = None,
 ) -> dict[str, Any]:
     """Transcribe + diarize + wtpsplit-segment one upload; emit VTT, JSON, plaintext.
 
     `storage_location` selects the location whose ingest bucket holds the
     source and whose public bucket receives the transcripts. It is optional only
     so workflows started before multi-location storage (two args) still run.
+    `language` (ISO 639-1) forces Whisper to that language: an editor set it
+    because detection got it wrong. Left out, Whisper detects it.
     """
     location_id = storage_location or LEGACY_STORAGE_LOCATION
     activity.logger.info(
-        f"transcribe start: upload={upload_record_id} key={s3_upload_key} location={location_id}"
+        f"transcribe start: upload={upload_record_id} key={s3_upload_key} "
+        f"location={location_id} language={language or 'detect'}"
     )
 
     work_dir_base = os.environ.get("TRANSCRIBE_WORKING_DIRECTORY", "/data/transcribe")
@@ -147,22 +156,12 @@ async def transcribe(
         # 1. Transcribe with word-level timestamps and VAD filtering.
         activity.heartbeat("transcribing")
         await progress.update(0.15)
-        # No language: whisper detects it, as the old whisper-ctranslate2
-        # pipeline did. Forcing "en" made it translate non-English sermons
-        # (Swedish, Greek, Hebrew) into English instead of transcribing them.
-        # Detect by majority over the first five 30-second windows, not just
-        # the first: a sermon often opens with a song, a reading or a
-        # greeting in another language. faster-whisper stops at the first
-        # window above the threshold, so a threshold of 1 makes it vote; an
-        # odd count keeps a two-language split from tying (a tie goes to the
-        # opening language).
         segments_iter, info = models.whisper.transcribe(
             str(wav_path),
             beam_size=5,
             vad_filter=True,
             word_timestamps=True,
-            language_detection_segments=5,
-            language_detection_threshold=1.0,
+            **whisper_language_options(language),
         )
 
         segments: list[dict[str, Any]] = []

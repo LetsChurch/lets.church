@@ -34,6 +34,7 @@ import { withHeartbeat } from '../../util/heartbeat';
 import { EMBED_DIMS } from '../../util/llm';
 import logger from '../../util/logger';
 import { SPEAKER_EMBED_DIMS } from '../../util/speaker-embedding';
+import { effectiveLanguage } from '../../util/upload-language';
 import {
   metadataSourceHash,
   TRANSLATION_LANGUAGE,
@@ -196,6 +197,7 @@ async function getDocument(
           searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
           probe: UploadRecord.probe,
           transcriptLanguage: UploadRecord.transcriptLanguage,
+          languageOverride: UploadRecord.languageOverride,
           deletedAt: UploadRecord.deletedAt,
         })
         .from(UploadRecord)
@@ -218,11 +220,33 @@ async function getDocument(
         return null;
       }
 
+      const channelRow = await db
+        .select({
+          name: Channel.name,
+          visibility: Channel.visibility,
+          approvedAt: Channel.approvedAt,
+          defaultLanguage: Channel.defaultLanguage,
+        })
+        .from(Channel)
+        .where(eq(Channel.id, upRecRow.channelId))
+        .then((r) => r[0]);
+
+      invariant(
+        channelRow,
+        `Channel not found for upload record ${documentId}`,
+      );
+
+      // The language facet and filter use the editor's override, else the
+      // detected language, else the channel's default.
+      const language = effectiveLanguage({
+        override: upRecRow.languageOverride,
+        detected: upRecRow.transcriptLanguage,
+        channelDefault: channelRow.defaultLanguage,
+      });
       // The English title, description and summary of a non-English upload,
       // searched alongside the originals. One made from text edited since is
       // left out until it's translated again, and so is one of an upload
-      // re-transcribed as English.
-      const language = upRecRow.transcriptLanguage?.toLowerCase() ?? null;
+      // now known to be English.
       const english =
         !language || language === TRANSLATION_LANGUAGE
           ? null
@@ -245,21 +269,6 @@ async function getDocument(
                   ? r[0]
                   : null,
               );
-
-      const channelRow = await db
-        .select({
-          name: Channel.name,
-          visibility: Channel.visibility,
-          approvedAt: Channel.approvedAt,
-        })
-        .from(Channel)
-        .where(eq(Channel.id, upRecRow.channelId))
-        .then((r) => r[0]);
-
-      invariant(
-        channelRow,
-        `Channel not found for upload record ${documentId}`,
-      );
 
       const paragraphs = await db
         .select({
@@ -503,11 +512,9 @@ async function getDocument(
           bibleRefs,
           // Distinct OSIS books cited — the book facet + filter source.
           bibleBooks,
-          // Spoken language Whisper detected (ISO 639-1) — the language facet +
-          // filter source. Left out when there's no transcript.
-          ...(upRecRow.transcriptLanguage
-            ? { language: upRecRow.transcriptLanguage.toLowerCase() }
-            : {}),
+          // Spoken language (ISO 639-1, see `language` above) — the language
+          // facet + filter source. Left out when it isn't known.
+          ...(language ? { language } : {}),
           ...summaryFields,
           paragraphs: paragraphs.map((p) => {
             const resolved = speakerByLabel.get(effectiveLabel(p) ?? '');

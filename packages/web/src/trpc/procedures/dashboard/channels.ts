@@ -22,9 +22,14 @@ import {
 import { suggestSpeakersByEmbedding } from '@letschurch/opensearch';
 import { getLocation } from '@letschurch/s3/locations';
 import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
-import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
+import { UPLOAD_ID_KEY } from '@letschurch/temporal/search-attributes';
+import {
+  staticMeta,
+  uploadDashboardLinks,
+} from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
+import { makeReprocessUploadWorkflowId } from '@letschurch/temporal/workflow-ids';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -99,6 +104,7 @@ import {
   updateChannelSchema,
   mergeUploadRecordPatch,
   patchUploadRecordSchema,
+  setUploadLanguageSchema,
   updatePlaylistSchema,
   updateSpeakerSchema,
   updateUploadSchema,
@@ -149,6 +155,7 @@ import {
   placeMediaUpload,
   recordLocation,
 } from '@/util/storage';
+import { isWorkflowRunning } from '@/util/temporal-workflow';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 import { titleFromFileName } from '@/util/upload-title';
 import { uuidTranslator } from '@/util/uuid';
@@ -342,6 +349,35 @@ async function finalizeUploadMetadataSideEffects({
   }
 
   await reindexUploads([uploadId]);
+}
+
+// Re-transcriptions per user: a few in a row, then one every ten minutes.
+const RETRANSCRIBE_BUCKET = { capacity: 5, refillTokensPerSecond: 1 / 600 };
+
+/**
+ * Whether the upload is being processed: its processMedia run, or a
+ * reprocess-all child, which runs processMedia under its own id (both checked
+ * directly, since visibility lags a fresh start), or any other processMedia
+ * run tagged with it. A language change then would race the new transcript.
+ * A replacement file still uploading doesn't count: that workflow type also
+ * carries thumbnail uploads, which can wait a day for an abandoned upload.
+ */
+async function isUploadProcessing(
+  uploadId: string,
+  processMediaWorkflowId: string | null,
+): Promise<boolean> {
+  const temporalClient = await client;
+  const ids = [
+    ...(processMediaWorkflowId ? [processMediaWorkflowId] : []),
+    makeReprocessUploadWorkflowId(uploadId),
+  ];
+  for (const id of ids) {
+    if (await isWorkflowRunning(id, temporalClient)) return true;
+  }
+  const { count } = await temporalClient.workflow.count(
+    `${UPLOAD_ID_KEY.name} = '${uploadId}' AND ExecutionStatus = 'Running' AND WorkflowType = 'processMediaWorkflow'`,
+  );
+  return count > 0;
 }
 
 const MAX_GENERATED_THUMBNAILS = 1000;
@@ -1097,6 +1133,7 @@ export const channelRouter = router({
         defaultUploadLicense: true,
         defaultUploadCommentsEnabled: true,
         defaultUploadDownloadsEnabled: true,
+        defaultLanguage: true,
       },
       with: {
         memberships: {
@@ -1159,7 +1196,7 @@ export const channelRouter = router({
     .input(updateChannelSchema)
     .mutation(async ({ input }) => {
       const previous = await db.query.Channel.findFirst({
-        columns: { name: true, visibility: true },
+        columns: { name: true, visibility: true, defaultLanguage: true },
         where: (t, { eq }) => eq(t.id, input.channelId),
       });
 
@@ -1187,6 +1224,10 @@ export const channelRouter = router({
             input.defaultUploadCommentsEnabled ?? null,
           defaultUploadDownloadsEnabled:
             input.defaultUploadDownloadsEnabled ?? null,
+          // Left alone when a client doesn't send it.
+          ...(input.defaultLanguage !== undefined
+            ? { defaultLanguage: input.defaultLanguage }
+            : {}),
           updatedAt: new Date(),
         })
         .where(eq(Channel.id, input.channelId))
@@ -1197,6 +1238,7 @@ export const channelRouter = router({
           description: Channel.description,
           visibility: Channel.visibility,
           websiteUrl: Channel.websiteUrl,
+          defaultLanguage: Channel.defaultLanguage,
         });
 
       if (!updatedChannel) {
@@ -1210,6 +1252,25 @@ export const channelRouter = router({
         previous?.visibility !== updatedChannel.visibility
       ) {
         await syncChannelSearch(updatedChannel.id);
+      }
+
+      // Search falls back to the default for uploads with no detected or
+      // overridden language: a transcript-less upload (no audio track), or
+      // one not transcribed yet, which isn't in search until it is.
+      if (previous?.defaultLanguage !== updatedChannel.defaultLanguage) {
+        const fallbackUploads = await db
+          .select({ id: UploadRecord.id })
+          .from(UploadRecord)
+          .where(
+            and(
+              eq(UploadRecord.channelId, updatedChannel.id),
+              isNull(UploadRecord.deletedAt),
+              isNull(UploadRecord.languageOverride),
+              isNull(UploadRecord.transcriptLanguage),
+              isNotNull(UploadRecord.transcribingFinishedAt),
+            ),
+          );
+        await reindexUploads(fallbackUploads.map((u) => u.id));
       }
 
       return { success: true, channel: updatedChannel };
@@ -3010,6 +3071,8 @@ export const channelRouter = router({
           transcribingFinishedAt: true,
           transcodingProgress: true,
           transcribingProgress: true,
+          transcriptLanguage: true,
+          languageOverride: true,
           variants: true,
           probe: true,
           // Site-admin debug bundle (gated below; see `debug`).
@@ -3035,6 +3098,7 @@ export const channelRouter = router({
               name: true,
               defaultThumbnailPath: true,
               defaultThumbnailLocation: true,
+              defaultLanguage: true,
             },
             with: {
               memberships: {
@@ -3473,6 +3537,167 @@ export const channelRouter = router({
         previousScheduledPublishAt: upload.scheduledPublishAt,
         fields: input,
       });
+    }),
+
+  /**
+   * Set the language the upload is spoken in, for when Whisper detected the
+   * wrong one, or clear it (null). A transcribed upload whose transcript is
+   * in another language is transcribed again, forced to the new one; that
+   * run reindexes it at the end. Otherwise only its search doc changes.
+   * Refused while the upload is processing, since a run already transcribing
+   * wouldn't pick it up. Clearing keeps the current transcript and its
+   * language; the next transcription (a new file, a reprocess) detects it.
+   */
+  setUploadLanguage: uploadEditProcedure
+    .input(setUploadLanguageSchema)
+    .mutation(async ({ ctx, input }) => {
+      const upload = await db.query.UploadRecord.findFirst({
+        columns: {
+          id: true,
+          uploadFinalized: true,
+          uploadFinalizedAt: true,
+          finalizedUploadKey: true,
+          transcribingFinishedAt: true,
+          transcriptLanguage: true,
+          languageOverride: true,
+          probe: true,
+        },
+        where: (t, { and, eq, isNull }) =>
+          and(
+            eq(t.id, input.uploadId),
+            eq(t.channelId, input.channelId),
+            isNull(t.deletedAt),
+          ),
+      });
+
+      if (!upload) {
+        throw new TRPCError({
+          code: 'NOT_FOUND',
+          message: 'Upload not found or access denied',
+        });
+      }
+
+      const workflowId = upload.finalizedUploadKey
+        ? makeProcessMediaWorkflowId(upload.finalizedUploadKey)
+        : null;
+      let processing: boolean;
+      try {
+        processing = await isUploadProcessing(upload.id, workflowId);
+      } catch (err) {
+        moduleLogger.error(
+          {
+            uploadId: upload.id,
+            err: err instanceof Error ? err : new Error(String(err)),
+          },
+          'Could not check whether the upload is processing',
+        );
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Could not change the language. Please try again.',
+        });
+      }
+      if (processing) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message:
+            'This upload is still processing. Change its language once processing finishes.',
+        });
+      }
+
+      const retranscribe =
+        input.language !== null &&
+        input.language !== upload.transcriptLanguage?.toLowerCase() &&
+        upload.uploadFinalized &&
+        workflowId !== null &&
+        upload.transcribingFinishedAt !== null &&
+        // The transcript is of the current file. A replacement finalized
+        // since hasn't started processing yet: its own run reads the saved
+        // language, and starting one here would take its workflow id.
+        (upload.uploadFinalizedAt === null ||
+          upload.transcribingFinishedAt > upload.uploadFinalizedAt) &&
+        storedProbeHasAudio(upload.probe) !== false;
+
+      if (retranscribe) {
+        // Each one runs the GPU transcriber over the whole recording.
+        const limit = await consumeTokenBucketWithFallback({
+          key: `upload-retranscribe:${ctx.session.appUserId}`,
+          cost: 1,
+          ...RETRANSCRIBE_BUCKET,
+        });
+        if (!limit.allowed) {
+          throw new TRPCError({
+            code: 'TOO_MANY_REQUESTS',
+            message: `Too many language changes. Try again in ${Math.ceil(limit.retryAfterSeconds)} seconds.`,
+          });
+        }
+      }
+
+      await db
+        .update(UploadRecord)
+        .set({ languageOverride: input.language })
+        .where(eq(UploadRecord.id, upload.id));
+
+      if (!retranscribe || !workflowId) {
+        await reindexUploads([upload.id]);
+        return { retranscribing: false };
+      }
+
+      const links = uploadDashboardLinks(input.channelId, upload.id);
+      try {
+        await startBackground('processMediaWorkflow', {
+          taskQueue: BACKGROUND_QUEUE,
+          workflowId,
+          ...staticMeta({ summary: 'Transcribe in a new language', links }),
+          args: [upload.id, 'transcribe', true, links],
+          priority: { priorityKey: PRIORITY_USER },
+          retry: { maximumAttempts: 2 },
+          // Like every upload's processing run, so searches by upload (and
+          // isUploadProcessing) find it.
+          typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: upload.id }],
+        });
+      } catch (err) {
+        moduleLogger.error(
+          {
+            uploadId: upload.id,
+            err: err instanceof Error ? err : new Error(String(err)),
+          },
+          'Failed to start transcription in the new language',
+        );
+        // Another start won the race (an admin retry, say). It may have read
+        // this language already, so keep it rather than leave the saved
+        // value disagreeing with the transcript being made.
+        if (
+          err instanceof Error &&
+          err.name === 'WorkflowExecutionAlreadyStartedError'
+        ) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message:
+              'This upload is already processing. Check its language once processing finishes.',
+          });
+        }
+        // Nothing started: put the old language back, so the editor can try
+        // again (the same choice would otherwise look saved and change
+        // nothing). Only if it's still this request's, so a concurrent change
+        // isn't undone.
+        await db
+          .update(UploadRecord)
+          .set({ languageOverride: upload.languageOverride })
+          .where(
+            and(
+              eq(UploadRecord.id, upload.id),
+              input.language === null
+                ? isNull(UploadRecord.languageOverride)
+                : eq(UploadRecord.languageOverride, input.language),
+            ),
+          );
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message:
+            'Transcribing in that language failed to start. Please try again.',
+        });
+      }
+      return { retranscribing: true };
     }),
 
   /**

@@ -45,6 +45,7 @@ import { HlsJsVideo } from '@videojs/react/media/hlsjs-video';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useDebounce } from 'use-debounce';
 
+import { UploadLanguage } from '@/components/dashboard/upload-language';
 import { LcMenu, MenuItemButton } from '@/components/lc-menu';
 import { LcModal, ModalHeader } from '@/components/lc-modal';
 import {
@@ -1684,6 +1685,16 @@ function ChannelUploadPage() {
                 </Tooltip>
               )
             ) : null}
+
+            <UploadLanguage
+              channelId={channelId}
+              uploadId={uploadId}
+              transcriptLanguage={upload.transcriptLanguage}
+              languageOverride={upload.languageOverride}
+              channelDefaultLanguage={channel.defaultLanguage}
+              transcribed={upload.transcribingFinishedAt !== null}
+              hasAudio={upload.hasAudio}
+            />
 
             {/* Download the original uploaded file — same permission as the
                 uploads list (admins or members with download permission). */}

@@ -1,4 +1,4 @@
-import { db, UploadRecord, UploadTranslation } from '@letschurch/db';
+import { Channel, db, UploadRecord, UploadTranslation } from '@letschurch/db';
 import { ApplicationFailure, Context } from '@temporalio/activity';
 import { and, eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
@@ -11,6 +11,7 @@ import {
 } from '../../util/llm';
 import logger from '../../util/logger';
 import { languageName } from '../../util/translate-transcript';
+import { effectiveLanguage } from '../../util/upload-language';
 import {
   metadataSourceHash,
   textHash,
@@ -125,7 +126,9 @@ async function translateUploadMetadataActivity(
 
   const upload = await db
     .select({
-      language: UploadRecord.transcriptLanguage,
+      override: UploadRecord.languageOverride,
+      detected: UploadRecord.transcriptLanguage,
+      channelDefault: Channel.defaultLanguage,
       title: UploadRecord.title,
       description: UploadRecord.description,
       summary: UploadRecord.summary,
@@ -133,6 +136,7 @@ async function translateUploadMetadataActivity(
       deletedAt: UploadRecord.deletedAt,
     })
     .from(UploadRecord)
+    .leftJoin(Channel, eq(Channel.id, UploadRecord.channelId))
     .where(eq(UploadRecord.id, uploadRecordId))
     .then((r) => r[0]);
   // Gone or tombstoned: nothing to translate, and retrying won't change that.
@@ -144,10 +148,11 @@ async function translateUploadMetadataActivity(
     };
   }
 
-  const sourceLanguage = upload.language?.toLowerCase() ?? null;
+  const sourceLanguage = effectiveLanguage(upload);
   if (!sourceLanguage || sourceLanguage === TRANSLATION_LANGUAGE) {
-    // A re-transcription can find English where it found another language
-    // before; drop that earlier translation rather than keep indexing it.
+    // A re-transcription or an editor can find English where another
+    // language was known before; drop that earlier translation rather than
+    // keep indexing it.
     await db
       .delete(UploadTranslation)
       .where(
