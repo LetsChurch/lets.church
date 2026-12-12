@@ -28,7 +28,7 @@ import {
 import { versionPlaylistUris } from '../../../util/hls';
 import logger from '../../../util/logger';
 import { compactProcessError } from '../../../util/process-error';
-import type { Probe } from '../../../util/zod';
+import { type Probe, probeHasAudio } from '../../../util/zod';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/transcode/transcode',
@@ -365,38 +365,48 @@ export default async function transcode(
     }
     activityLogger.info('Stale HLS segments cleaned up');
 
-    // Generate and upload peaks
-    activityLogger.info('Generating peaks');
-    const peakFiles = await runAudiowaveform(
-      workingDir,
-      downloadPath,
-      signal,
-      () => Context.current().heartbeat('audiowaveform'),
-    );
+    // Generate and upload peaks. A video with no audio track has no
+    // waveform: ffmpeg's audio extraction fails on every attempt. Drop any
+    // peaks from a file this one replaced, so the old waveform doesn't stay.
+    if (probeHasAudio(probe)) {
+      activityLogger.info('Generating peaks');
+      const peakFiles = await runAudiowaveform(
+        workingDir,
+        downloadPath,
+        signal,
+        () => Context.current().heartbeat('audiowaveform'),
+      );
 
-    activityLogger.info('Queuing upload of peaks');
-    activityLogger.info('Uploading peak json');
-    Context.current().heartbeat(`Uploading peak json`);
-    await publicS3.retryablePutFile({
-      key: `${uploadRecordId}/peaks.json`,
-      contentType: 'application/json',
-      path: peakFiles.json,
-      contentLength: (await stat(peakFiles.json)).size,
-      signal,
-    });
-    Context.current().heartbeat('Uploaded peak json');
-    activityLogger.info('Uploaded peak json');
-    activityLogger.info('Uploading peak dat');
-    Context.current().heartbeat(`Uploading peak dat`);
-    await publicS3.retryablePutFile({
-      key: `${uploadRecordId}/peaks.dat`,
-      contentType: 'application/octet-stream',
-      path: peakFiles.dat,
-      contentLength: (await stat(peakFiles.dat)).size,
-      signal,
-    });
-    Context.current().heartbeat('Uploaded peak dat');
-    activityLogger.info('Uploaded peak dat');
+      activityLogger.info('Queuing upload of peaks');
+      activityLogger.info('Uploading peak json');
+      Context.current().heartbeat(`Uploading peak json`);
+      await publicS3.retryablePutFile({
+        key: `${uploadRecordId}/peaks.json`,
+        contentType: 'application/json',
+        path: peakFiles.json,
+        contentLength: (await stat(peakFiles.json)).size,
+        signal,
+      });
+      Context.current().heartbeat('Uploaded peak json');
+      activityLogger.info('Uploaded peak json');
+      activityLogger.info('Uploading peak dat');
+      Context.current().heartbeat(`Uploading peak dat`);
+      await publicS3.retryablePutFile({
+        key: `${uploadRecordId}/peaks.dat`,
+        contentType: 'application/octet-stream',
+        path: peakFiles.dat,
+        contentLength: (await stat(peakFiles.dat)).size,
+        signal,
+      });
+      Context.current().heartbeat('Uploaded peak dat');
+      activityLogger.info('Uploaded peak dat');
+    } else {
+      activityLogger.info('No audio track: skipping peaks');
+      await publicS3.deleteKeys([
+        `${uploadRecordId}/peaks.json`,
+        `${uploadRecordId}/peaks.dat`,
+      ]);
+    }
 
     // Upload logs
     activityLogger.info('Queueing upload of logs');
