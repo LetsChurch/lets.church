@@ -257,7 +257,7 @@ function DonatePage() {
                         label={`Add ${formatDonationAmount(
                           amounts.feeCoverageCents,
                         )} toward processing costs`}
-                        description="Stripe may charge less for some payment methods. Your full payment counts as a donation."
+                        description="Based on card processing costs. Bank payments cost less, and anything beyond the fee supports the ministry. Your full payment counts as a donation."
                       />
                     );
                   }}
