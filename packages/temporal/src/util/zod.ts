@@ -55,12 +55,24 @@ export const imageMagickJsonSchema = z.array(
   }),
 );
 
-export function probeIsAudioFile(probe: Probe) {
+export function probeIsAudioFile(
+  probe: Probe,
+  {
+    // Phone recordings (e.g. Android's) carry timed-metadata `data` streams
+    // beside the audio; they hold no picture. Off only to replay workflow
+    // runs that started before this was considered.
+    ignoreDataStreams = true,
+  }: { ignoreDataStreams?: boolean } = {},
+) {
   if (probe.format.format_name === 'mp3') {
     return true;
   }
 
-  const streams = probe.streams.filter((s) => s.codec_name !== 'mjpeg');
+  const streams = probe.streams.filter(
+    (s) =>
+      s.codec_name !== 'mjpeg' &&
+      !(ignoreDataStreams && s.codec_type === 'data'),
+  );
 
   return streams.length === 1 && streams.at(0)?.codec_type === 'audio';
 }
@@ -97,8 +109,11 @@ export function storedProbeHasAudio(probe: unknown): boolean | null {
   );
 }
 
-export function probeIsVideoFile(probe: Probe) {
-  return !probeIsAudioFile(probe);
+export function probeIsVideoFile(
+  probe: Probe,
+  options?: { ignoreDataStreams?: boolean },
+) {
+  return !probeIsAudioFile(probe, options);
 }
 
 type VideoStream = Extract<Probe['streams'][number], { codec_type: 'video' }>;

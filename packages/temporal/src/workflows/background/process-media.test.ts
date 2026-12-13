@@ -604,3 +604,41 @@ describe('processMediaWorkflow with a language override', () => {
     expect(mocks.transcribe.mock.calls.at(-1)).toHaveLength(3);
   });
 });
+
+describe('processMediaWorkflow for an audio recording with metadata streams', () => {
+  // Android voice recordings: AAC audio plus timed-metadata `data` streams.
+  const recording = probeOf('2790', [
+    { codec_type: 'audio' },
+    { codec_type: 'data' },
+    { codec_type: 'data' },
+    { codec_type: 'data' },
+  ]);
+
+  beforeEach(() => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(recording);
+    mocks.isUploadDeleted.mockResolvedValue(false);
+    mocks.createThumbnails.mockClear();
+    mocks.transcode.mockClear();
+    mocks.transcribe.mockClear();
+  });
+
+  test('transcodes and transcribes it as audio, without thumbnails', async () => {
+    await expect(processMediaWorkflow('upload-1')).resolves.toBeUndefined();
+
+    // ffmpeg has no picture to take screenshots from.
+    expect(mocks.createThumbnails).not.toHaveBeenCalled();
+    expect(mocks.transcode).toHaveBeenCalledOnce();
+    expect(mocks.transcribe).toHaveBeenCalledOnce();
+  });
+
+  test('a run from before the change still asks for thumbnails', async () => {
+    mocks.patched.mockImplementation(
+      (id: string) => id !== 'audio-file-ignores-data-streams-v1',
+    );
+
+    await processMediaWorkflow('upload-1');
+
+    expect(mocks.createThumbnails).toHaveBeenCalledOnce();
+  });
+});

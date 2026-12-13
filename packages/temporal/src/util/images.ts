@@ -12,10 +12,26 @@ export async function imgJson(cwd: string, inputFileNames: string[]) {
   return json.image;
 }
 
+/** Longest side of each frame in the hovernail strip. */
+export const HOVERNAIL_FRAME_MAX = 1920;
+
+/**
+ * Stack frames into one vertical strip. Each is first shrunk to fit a
+ * HOVERNAIL_FRAME_MAX box (never enlarged): full-size frames from a vertical
+ * 4K video (2160x3840) stack past ImageMagick's 16KP height limit.
+ */
 export function concatThumbs(cwd: string, inputFileNames: Array<string>) {
-  return execa('convert', [...inputFileNames, '-append', 'hovernail.jpg'], {
-    cwd,
-  });
+  return execa(
+    'convert',
+    [
+      ...inputFileNames,
+      '-resize',
+      `${HOVERNAIL_FRAME_MAX}x${HOVERNAIL_FRAME_MAX}>`,
+      '-append',
+      'hovernail.jpg',
+    ],
+    { cwd },
+  );
 }
 
 export function oxiPng(cwd: string, inputFileNames: Array<string>) {

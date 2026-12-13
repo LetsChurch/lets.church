@@ -269,6 +269,9 @@ export async function processMediaWorkflow(
     'skip-transcribe-without-audio-v1',
   );
   const transcribeLanguageOverride = patched('transcribe-language-override-v1');
+  // An audio recording with metadata `data` streams is audio, not video: no
+  // thumbnails or storyboard, which have no picture to take.
+  const ignoreDataStreams = patched('audio-file-ignores-data-streams-v1');
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
   // search attributes automatically — see handle-multipart-media-upload.ts
@@ -320,7 +323,7 @@ export async function processMediaWorkflow(
     if (
       storyboardInThumbnails &&
       (scope === 'everything' || scope === 'transcode') &&
-      probeIsVideoFile(probeRes)
+      probeIsVideoFile(probeRes, { ignoreDataStreams })
     ) {
       await cancelStoryboardWorkflow(targetId);
     }
@@ -359,7 +362,7 @@ export async function processMediaWorkflow(
         : null;
     const thumbnailsPromise =
       (scope === 'everything' || scope === 'transcode') &&
-      probeIsVideoFile(probeRes)
+      probeIsVideoFile(probeRes, { ignoreDataStreams })
         ? storyboardInThumbnails
           ? transcodeActivitiesFor(probeRes).createThumbnails(
               targetId,
@@ -424,7 +427,7 @@ export async function processMediaWorkflow(
       storyboard?.status !== 'skipped' &&
       patched('storyboard-v1') &&
       (scope === 'everything' || scope === 'transcode') &&
-      probeIsVideoFile(probeRes)
+      probeIsVideoFile(probeRes, { ignoreDataStreams })
     ) {
       try {
         // Detached: preview frames mustn't hold up transcript storage, LLM

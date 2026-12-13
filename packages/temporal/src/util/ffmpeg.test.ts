@@ -1237,6 +1237,28 @@ describe('album art', () => {
     expect(probeIsVideoFile(m4a_png)).toBe(true);
   });
 
+  test('probeIsVideoFile ignores metadata data streams beside audio', () => {
+    // An Android voice recording: AAC plus timed-metadata (`mett`) streams.
+    const recording = ffprobeSchema.parse({
+      streams: [
+        { index: 0, codec_name: 'aac', codec_type: 'audio' },
+        { index: 1, codec_type: 'data' },
+        { index: 2, codec_type: 'data' },
+      ],
+      format: {
+        filename: 'recording.m4a',
+        nb_streams: 3,
+        format_name: 'mov,mp4,m4a,3gp,3g2,mj2',
+        duration: '2790.7',
+      },
+    });
+    expect(probeIsVideoFile(recording)).toBe(false);
+    // What a workflow run from before the change still sees on replay.
+    expect(probeIsVideoFile(recording, { ignoreDataStreams: false })).toBe(
+      true,
+    );
+  });
+
   test('attached pictures are skipped whatever their codec', () => {
     // Some muxers store cover art as a single H.264 frame; the
     // attached_pic disposition is what marks it as art.
