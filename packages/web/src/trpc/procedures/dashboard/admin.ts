@@ -132,6 +132,10 @@ import { escapeLikePattern } from '@/util/misc';
 import { sendBackchannelLogout } from '@/util/oidc/backchannel-logout';
 import { sendPasswordResetEmail } from '@/util/password-reset';
 import {
+  processingRetryReset,
+  processingRetryScope,
+} from '@/util/processing-retry';
+import {
   reindexOrganizations,
   removeOrganizationFromSearch,
   syncChannelSearch,
@@ -4171,15 +4175,7 @@ export const adminRouter = router({
         }
 
         // Determine what needs to be processed
-        let scope: 'transcode' | 'transcribe' | 'everything' = 'everything';
-        if (upload.transcodingFinishedAt && !upload.transcribingFinishedAt) {
-          scope = 'transcribe';
-        } else if (
-          !upload.transcodingFinishedAt &&
-          upload.transcribingFinishedAt
-        ) {
-          scope = 'transcode';
-        }
+        const scope = processingRetryScope(upload);
 
         // Start the workflow
         const links = uploadDashboardLinks(
@@ -4806,15 +4802,7 @@ export const adminRouter = router({
 
         try {
           // Determine what needs to be processed
-          let scope: 'transcode' | 'transcribe' | 'everything' = 'everything';
-          if (upload.transcodingFinishedAt && !upload.transcribingFinishedAt) {
-            scope = 'transcribe';
-          } else if (
-            !upload.transcodingFinishedAt &&
-            upload.transcribingFinishedAt
-          ) {
-            scope = 'transcode';
-          }
+          const scope = processingRetryScope(upload);
 
           moduleLogger.info(
             {
@@ -4829,13 +4817,7 @@ export const adminRouter = router({
 
           await db
             .update(UploadRecord)
-            .set({
-              transcodingStartedAt: null,
-              transcodingFinishedAt: null,
-              transcribingStartedAt: null,
-              transcribingFinishedAt: null,
-              updatedAt: new Date(),
-            })
+            .set({ ...processingRetryReset(scope), updatedAt: new Date() })
             .where(eq(UploadRecord.id, upload.id));
 
           moduleLogger.info(
