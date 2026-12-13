@@ -337,32 +337,6 @@ eval-scripture-refs *args:
 backfill-scripture-refs:
   just temporal workflow start --task-queue background --type backfillScriptureRefsWorkflow --workflow-id backfill-scripture-refs --input '{}'
 
-# Give every transcribed upload's media doc its language field: record the
-# spoken language (from transcript.json) for uploads transcribed before
-# upload_record.transcript_language existed, then reindex every transcribed
-# upload (warm). Two shards, pausing at 80% OpenSearch disk. Progress: `just temporal workflow query --workflow-id
-# backfill-transcript-language --type getBackfillTranscriptLanguageProgress`.
-backfill-transcript-language:
-  just temporal workflow start --task-queue background --type backfillTranscriptLanguageWorkflow --workflow-id backfill-transcript-language --input '{}'
-
-# Translate the transcripts of non-English uploads that have no English
-# translation yet (OpenAI Flex), and reindex them so English queries match
-# their paragraphs. Two uploads at a time, at the lowest priority so new
-# uploads go first, pausing at 80% OpenSearch disk. Idempotent; progress via
-# the getBackfillTranscriptTranslationsProgress query. Run it after
-# backfill-transcript-language finishes: it only sees uploads with a language.
-backfill-transcript-translations:
-  just temporal workflow start --task-queue background --type backfillTranscriptTranslationsWorkflow --workflow-id backfill-transcript-translations --priority-key 5 --input '{}'
-
-# Translate the title, description and summary of every non-English upload
-# that has no English version into English (upload_translation), rewrite its
-# searchSummary in English and re-embed it, then reindex it. Same throttles as
-# backfill-transcript-translations; progress via the
-# getBackfillUploadTranslationsProgress query. Run it after
-# backfill-transcript-language finishes: it only sees uploads with a language.
-backfill-upload-translations:
-  just temporal workflow start --task-queue background --type backfillUploadTranslationsWorkflow --workflow-id backfill-upload-translations --priority-key 5 --input '{}'
-
 # Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
 # upload that doesn't have one yet, at the lowest priority so new uploads'
 # transcodes always go first. Idempotent and resumable.

@@ -33,11 +33,9 @@ export const {
 // logged, so it gets six hours rather than three days: indexing and the
 // summary shouldn't wait days on an optional English version. That's still
 // about a dozen attempts, enough to outlast a Flex 429 spell.
-// The metadata backfill's translation shares it.
-export const {
-  translateTranscript: translateTranscriptFlex,
-  translateUploadMetadata: translateUploadMetadataFlex,
-} = proxyActivities<typeof backgroundActivities>({
+export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
+  typeof backgroundActivities
+>({
   ...FLEX_ACTIVITY_OPTIONS,
   scheduleToCloseTimeout: '6 hours',
   heartbeatTimeout: '5 minutes',

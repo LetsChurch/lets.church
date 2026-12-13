@@ -16,9 +16,7 @@ const SEPARATOR = '\u001f';
  * Hash of the original text an upload's translated metadata is made from
  * (`upload_translation.source_hash`), so an edit to any of it shows the
  * translation is stale. A missing field hashes like an empty one: neither has
- * anything to translate. `metadataSourceHashSql` in
- * activities/background/backfill-upload-translations.ts computes the same
- * value in Postgres; keep them in step.
+ * anything to translate.
  */
 export function metadataSourceHash({
   title,
