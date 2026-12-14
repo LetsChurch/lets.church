@@ -1445,6 +1445,51 @@ describe('AMA path for sources without an on-device decoder', () => {
     expect(args[args.indexOf('-c:v') + 1]).toBe('h264_ama');
   });
 
+  function vp9(width: number, height: number, pixFmt?: string) {
+    const probe = mockProbe(width, height, 'vp9');
+    if (pixFmt) {
+      Object.assign(probe.streams[0]!, { pix_fmt: pixFmt });
+    }
+    return probe;
+  }
+
+  test('8-bit 4:2:0 VP9 is decoded on the card', () => {
+    // Verified on the MA35D with a 4K Profile 0 source.
+    const probe = vp9(3840, 2160, 'yuv420p');
+    expect(extraDecodeArgs(probe, 'ama:0')).toEqual([
+      '-hwaccel',
+      'ama',
+      '-hwaccel_device',
+      '/dev/ama_transcoder0',
+      '-c:v',
+      'vp9_ama',
+    ]);
+    expect(ffmpegEncodingArgs(getVariants(probe), probe, 'ama:0')[1]).toBe(
+      '[0:0]scaler_ama=outputs=4:out_res=(3840x2160)(1920x1080)(1280x720)(960x540) [VIDEO_4K][VIDEO_1080P][VIDEO_720P][VIDEO_480P]',
+    );
+  });
+
+  test.each([['yuv420p10le'], [undefined]])(
+    'VP9 in pixel format %s is decoded in software and uploaded',
+    (pixFmt) => {
+      const probe = vp9(3840, 2160, pixFmt);
+      expect(extraDecodeArgs(probe, 'ama:0')).toEqual([
+        '-init_hw_device',
+        'ama=ama0:/dev/ama_transcoder0',
+        '-filter_hw_device',
+        'ama0',
+      ]);
+      expect(
+        ffmpegEncodingArgs(getVariants(probe), probe, 'ama:0')[1],
+      ).toContain('format=yuv420p,hwupload_ama,');
+    },
+  );
+
+  test('VP9 under 144px is enlarged in software even in 8-bit', () => {
+    const probe = vp9(176, 128, 'yuv420p');
+    expect(extraDecodeArgs(probe, 'ama:0')).not.toContain('vp9_ama');
+  });
+
   test('sources under 144px are enlarged in software before upload', () => {
     // Verified on the MA35D: a 176x128 frame fails at upload; scaling to
     // 196x144 first works. Applies even to H.264, which the card could

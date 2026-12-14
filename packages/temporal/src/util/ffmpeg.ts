@@ -548,10 +548,10 @@ export function extraDecodeArgs(probe: Probe, hwAccel: HwAccel) {
     if (decoder) {
       return [...base, '-c:v', decoder];
     }
-    // No on-device decoder (VP9, MPEG-4 Part 2, ...): decode in software and
-    // upload to the card (see ffmpegAmaFilterComplex). `-hwaccel` only creates
-    // a device when a hardware decoder is used, so create one explicitly for
-    // the upload filter.
+    // No on-device decoder (VP8, MPEG-4 Part 2, 10-bit VP9, ...): decode in
+    // software and upload to the card (see ffmpegAmaFilterComplex). `-hwaccel`
+    // only creates a device when a hardware decoder is used, so create one
+    // explicitly for the upload filter.
     const device = `/dev/ama_transcoder${hwAccel.split(':').at(-1)}`;
     return [
       '-init_hw_device',
@@ -569,6 +569,15 @@ const AMA_DECODERS: Record<string, string> = {
   h264: 'h264_ama',
   hevc: 'hevc_ama',
   av1: 'av1_ama',
+  vp9: 'vp9_ama',
+};
+
+// Codecs decoded on the card only in the pixel formats verified there; others
+// are decoded in software and uploaded. vp9_ama was checked on the MA35D with
+// 4K 8-bit 4:2:0 (Profile 0): same output as the software decoder, about a
+// seventeenth of the CPU time. 10-bit Profile 2 is untested.
+const AMA_DECODER_PIX_FMTS: Partial<Record<string, ReadonlySet<string>>> = {
+  vp9: new Set(['yuv420p']),
 };
 
 // Whether the source picture is smaller than the card accepts (any side under
@@ -584,10 +593,15 @@ function belowAmaMinimum(probe: Probe): boolean {
 // every video stream, so H.264 cover art must not pick the decoder for a VP9
 // picture.
 function amaDecoder(probe: Probe): string | undefined {
-  if (belowAmaMinimum(probe)) {
+  const video = primaryVideoStream(probe);
+  if (!video || belowAmaMinimum(probe)) {
     return undefined;
   }
-  return AMA_DECODERS[primaryVideoStream(probe)?.codec_name ?? ''];
+  const pixFmts = AMA_DECODER_PIX_FMTS[video.codec_name];
+  if (pixFmts && !pixFmts.has(video.pix_fmt ?? '')) {
+    return undefined;
+  }
+  return AMA_DECODERS[video.codec_name];
 }
 
 // Filter-graph input for the source's real picture stream. Explicit rather

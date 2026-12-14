@@ -13,6 +13,8 @@ const streamUnionSchema = z
       width: z.number(),
       height: z.number(),
       nb_frames: z.string().optional(),
+      // e.g. "yuv420p", "yuv420p10le"; picks whether the card can decode it.
+      pix_fmt: z.string().optional(),
       // ffprobe rationals like "30000/1001"; used to weight AMA encode cost by
       // frame rate (a 60fps stream is ~2x the encoder load of the same 30fps
       // stream). `avg_frame_rate` can be "0/0" on VFR/odd inputs, hence the
