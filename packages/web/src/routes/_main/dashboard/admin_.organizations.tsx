@@ -11,7 +11,7 @@ import {
   useSuspenseQuery,
 } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useDeferredValue, useState } from 'react';
 
 import { DeleteOrganizationModal } from '@/components/delete-organization-modal';
 import {
@@ -29,7 +29,21 @@ import { notifications } from '@/components/ui/notifications';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useDisclosure } from '@/hooks/use-disclosure';
 import { useTRPC } from '@/trpc/react';
+import { cn } from '@/util/cn';
 import { formatDate } from '@/util/format';
+
+const FILTERS = [
+  'all',
+  'pending',
+  'approved',
+  'churches',
+  'ministries',
+] as const;
+type OrganizationFilter = (typeof FILTERS)[number];
+
+function parseFilter(search: Record<string, unknown>): OrganizationFilter {
+  return FILTERS.find((f) => f === search.filter) ?? 'all';
+}
 
 export const Route = createFileRoute('/_main/dashboard/admin_/organizations')({
   component: OrganizationsAdminPage,
@@ -49,9 +63,17 @@ export const Route = createFileRoute('/_main/dashboard/admin_/organizations')({
       throw redirect({ to: '/dashboard' });
     }
   },
-  loader: async ({ context: { queryClient, trpc } }) => {
+  // No loaderDeps on `filter`: a new deps value makes a new route match, and
+  // the router would hold the old screen until its loader finished, so a tab
+  // click would look ignored. Without deps the tab change commits at once and
+  // the page's useDeferredValue keeps the old results (dimmed) meanwhile.
+  loader: async ({ context: { queryClient, trpc }, location }) => {
+    // Warm the exact key the page reads first (no search text yet).
     await queryClient.ensureQueryData(
-      trpc.dashboard.admin.getAllOrganizations.queryOptions(),
+      trpc.dashboard.admin.getAllOrganizations.queryOptions({
+        filter: parseFilter(location.search),
+        search: undefined,
+      }),
     );
     return {
       backNavigation: {
@@ -62,20 +84,9 @@ export const Route = createFileRoute('/_main/dashboard/admin_/organizations')({
   },
   validateSearch: (
     search: Record<string, unknown>,
-  ): {
-    filter?: 'all' | 'pending' | 'approved' | 'churches' | 'ministries';
-  } => {
-    return {
-      filter:
-        search.filter === 'all' ||
-        search.filter === 'pending' ||
-        search.filter === 'approved' ||
-        search.filter === 'churches' ||
-        search.filter === 'ministries'
-          ? search.filter
-          : 'all',
-    };
-  },
+  ): { filter?: OrganizationFilter } => ({
+    filter: parseFilter(search),
+  }),
 });
 
 function getGeocodingStatus(
@@ -122,10 +133,18 @@ function OrganizationsAdminPage() {
     type: 'CHURCH' | 'MINISTRY';
   } | null>(null);
 
+  // Defer the query input: a new search term or tab is a new query key, and
+  // suspending on it would swap the whole page for the Suspense fallback.
+  // Deferring keeps the current results on screen until the new ones load.
+  const deferredFilter = useDeferredValue(filter);
+  const deferredSearch = useDeferredValue(debouncedSearch);
+  const isStale =
+    deferredFilter !== filter || deferredSearch !== debouncedSearch;
+
   const { data } = useSuspenseQuery(
     trpc.dashboard.admin.getAllOrganizations.queryOptions({
-      filter,
-      search: debouncedSearch || undefined,
+      filter: deferredFilter,
+      search: deferredSearch || undefined,
     }),
   );
 
@@ -322,18 +341,22 @@ function OrganizationsAdminPage() {
             </Tabs.Tab>
           </Tabs.List>
 
-          <Tabs.Panel value={filter} className="pt-4">
+          <Tabs.Panel
+            value={filter}
+            className={cn('pt-4 transition-opacity', isStale && 'opacity-60')}
+            aria-busy={isStale}
+          >
             {organizations.length === 0 ? (
               <Text c="dimmed" ta="center" className="py-8">
-                {debouncedSearch
+                {deferredSearch
                   ? 'No organizations found matching your search.'
-                  : filter === 'pending'
+                  : deferredFilter === 'pending'
                     ? 'No pending organization approvals.'
-                    : filter === 'approved'
+                    : deferredFilter === 'approved'
                       ? 'No approved organizations.'
-                      : filter === 'churches'
+                      : deferredFilter === 'churches'
                         ? 'No churches found.'
-                        : filter === 'ministries'
+                        : deferredFilter === 'ministries'
                           ? 'No ministries found.'
                           : 'No organizations found.'}
               </Text>

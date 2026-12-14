@@ -5,11 +5,12 @@ import {
   useSuspenseQuery,
 } from '@tanstack/react-query';
 import { createFileRoute, redirect } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useState, useTransition } from 'react';
 
 import { Button, Loader, Tabs, Text, Title } from '@/components/ui';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { useTRPC } from '@/trpc/react';
+import { cn } from '@/util/cn';
 
 import { SpeakerAppearances } from './-components/speaker-appearances';
 import {
@@ -61,9 +62,13 @@ function ChannelSpeakerQueuePage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
 
-  // Server-driven pagination over the bounded segment scan. Changing the offset
-  // re-suspends this query; React preserves component state across suspense.
+  // Server-driven pagination over the bounded segment scan. A new offset is a
+  // new query key, so page changes run in a transition: React keeps the current
+  // page on screen while the next loads instead of showing the Suspense
+  // fallback in place of the whole page.
   const [offset, setOffset] = useState(0);
+  const [isPaging, startPaging] = useTransition();
+  const goToOffset = (next: number) => startPaging(() => setOffset(next));
   const { data } = useSuspenseQuery(
     trpc.dashboard.channels.getSpeakerLabelingQueue.queryOptions({
       channelId,
@@ -174,8 +179,8 @@ function ChannelSpeakerQueuePage() {
           <Button
             variant="default"
             size="sm"
-            disabled={page <= 1}
-            onClick={() => setOffset((page - 2) * PAGE_SIZE)}
+            disabled={page <= 1 || isPaging}
+            onClick={() => goToOffset((page - 2) * PAGE_SIZE)}
           >
             Previous
           </Button>
@@ -185,8 +190,8 @@ function ChannelSpeakerQueuePage() {
           <Button
             variant="default"
             size="sm"
-            disabled={page >= pageCount}
-            onClick={() => setOffset(page * PAGE_SIZE)}
+            disabled={page >= pageCount || isPaging}
+            onClick={() => goToOffset(page * PAGE_SIZE)}
           >
             Next
           </Button>
@@ -249,7 +254,11 @@ function ChannelSpeakerQueuePage() {
               : ''}
           </Tabs.Tab>
         </Tabs.List>
-        <Tabs.Panel value="matches">
+        <Tabs.Panel
+          value="matches"
+          className={cn('transition-opacity', isPaging && 'opacity-60')}
+          aria-busy={isPaging}
+        >
           <SpeakerLabelingQueue
             queue={data.queue}
             onAssign={onAssign}
@@ -257,7 +266,11 @@ function ChannelSpeakerQueuePage() {
           />
           {queuePagination}
         </Tabs.Panel>
-        <Tabs.Panel value="groups">
+        <Tabs.Panel
+          value="groups"
+          className={cn('transition-opacity', isPaging && 'opacity-60')}
+          aria-busy={isPaging}
+        >
           <SpeakerClusters
             clusters={data.clusters}
             onCreate={onCreateCluster}

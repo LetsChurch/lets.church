@@ -7,11 +7,12 @@ import {
 import { useMutation, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import { formatDistanceToNow } from 'date-fns';
-import { Fragment, useState } from 'react';
+import { Fragment, useState, useTransition } from 'react';
 
 import { ActionIcon, Badge, Button, Table, Text, Title } from '@/components/ui';
 import { notifications } from '@/components/ui/notifications';
 import { useTRPC } from '@/trpc/react';
+import { cn } from '@/util/cn';
 
 // The search_log_entry `params` jsonb. hybridSearch creates the row; searchMeta
 // merges the structured LLM parse under `parsed`, and the answer route appends
@@ -221,6 +222,10 @@ function SearchDetail({ params }: { params: SearchLogParams }) {
 function SearchLogsPage() {
   const trpc = useTRPC();
   const [page, setPage] = useState(1);
+  // Page changes run in a transition: a new page is a new query key, and
+  // suspending on it outside a transition would swap the whole page for the
+  // Suspense fallback. In a transition React keeps the current page on screen.
+  const [isPaging, startPaging] = useTransition();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -289,7 +294,13 @@ function SearchLogsPage() {
         </Button>
       </div>
 
-      <div className="border-fancy-pants overflow-hidden rounded-lg bg-white dark:bg-zinc-900">
+      <div
+        className={cn(
+          'border-fancy-pants overflow-hidden rounded-lg bg-white transition-opacity dark:bg-zinc-900',
+          isPaging && 'opacity-60',
+        )}
+        aria-busy={isPaging}
+      >
         <Table striped highlightOnHover>
           <Table.Thead>
             <Table.Tr>
@@ -421,7 +432,11 @@ function SearchLogsPage() {
 
       {totalPages > 1 ? (
         <div className="flex flex-wrap items-center justify-center gap-4">
-          <Pagination total={totalPages} value={page} onChange={setPage} />
+          <Pagination
+            total={totalPages}
+            value={page}
+            onChange={(next) => startPaging(() => setPage(next))}
+          />
         </div>
       ) : null}
 

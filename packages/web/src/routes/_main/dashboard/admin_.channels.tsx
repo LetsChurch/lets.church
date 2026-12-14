@@ -13,7 +13,7 @@ import {
   useSuspenseQuery,
 } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useDeferredValue, useState } from 'react';
 
 import { DeleteChannelModal } from '@/components/delete-channel-modal';
 import {
@@ -34,6 +34,13 @@ import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatDate } from '@/util/format';
 
+const FILTERS = ['all', 'pending', 'approved'] as const;
+type ChannelFilter = (typeof FILTERS)[number];
+
+function parseFilter(search: Record<string, unknown>): ChannelFilter {
+  return FILTERS.find((f) => f === search.filter) ?? 'all';
+}
+
 export const Route = createFileRoute('/_main/dashboard/admin_/channels')({
   component: ChannelApprovalsPage,
   beforeLoad: async ({ context }) => {
@@ -52,9 +59,17 @@ export const Route = createFileRoute('/_main/dashboard/admin_/channels')({
       throw redirect({ to: '/dashboard' });
     }
   },
-  loader: async ({ context: { queryClient, trpc } }) => {
+  // No loaderDeps on `filter`: a new deps value makes a new route match, and
+  // the router would hold the old screen until its loader finished, so a tab
+  // click would look ignored. Without deps the tab change commits at once and
+  // the page's useDeferredValue keeps the old results (dimmed) meanwhile.
+  loader: async ({ context: { queryClient, trpc }, location }) => {
+    // Warm the exact key the page reads first (no search text yet).
     await queryClient.ensureQueryData(
-      trpc.dashboard.admin.getAllChannels.queryOptions(),
+      trpc.dashboard.admin.getAllChannels.queryOptions({
+        filter: parseFilter(location.search),
+        search: undefined,
+      }),
     );
     return {
       backNavigation: {
@@ -65,16 +80,9 @@ export const Route = createFileRoute('/_main/dashboard/admin_/channels')({
   },
   validateSearch: (
     search: Record<string, unknown>,
-  ): { filter?: 'all' | 'pending' | 'approved' } => {
-    return {
-      filter:
-        search.filter === 'all' ||
-        search.filter === 'pending' ||
-        search.filter === 'approved'
-          ? search.filter
-          : 'all',
-    };
-  },
+  ): { filter?: ChannelFilter } => ({
+    filter: parseFilter(search),
+  }),
 });
 
 function ChannelApprovalsPage() {
@@ -94,10 +102,18 @@ function ChannelApprovalsPage() {
     name: string;
   } | null>(null);
 
+  // Defer the query input: a new search term or tab is a new query key, and
+  // suspending on it would swap the whole page for the Suspense fallback.
+  // Deferring keeps the current results on screen until the new ones load.
+  const deferredFilter = useDeferredValue(filter);
+  const deferredSearch = useDeferredValue(debouncedSearch);
+  const isStale =
+    deferredFilter !== filter || deferredSearch !== debouncedSearch;
+
   const { data } = useSuspenseQuery(
     trpc.dashboard.admin.getAllChannels.queryOptions({
-      filter,
-      search: debouncedSearch || undefined,
+      filter: deferredFilter,
+      search: deferredSearch || undefined,
     }),
   );
 
@@ -216,7 +232,7 @@ function ChannelApprovalsPage() {
           onChange={(value) =>
             navigate({
               search: {
-                filter: (value as 'all' | 'pending' | 'approved') || 'all',
+                filter: (value as ChannelFilter) || 'all',
               },
             })
           }
@@ -254,14 +270,18 @@ function ChannelApprovalsPage() {
             </Tabs.Tab>
           </Tabs.List>
 
-          <Tabs.Panel value={filter} className="pt-4">
+          <Tabs.Panel
+            value={filter}
+            className={cn('pt-4 transition-opacity', isStale && 'opacity-60')}
+            aria-busy={isStale}
+          >
             {channels.length === 0 ? (
               <Text c="dimmed" ta="center" className="py-8">
-                {debouncedSearch
+                {deferredSearch
                   ? 'No channels found matching your search.'
-                  : filter === 'pending'
+                  : deferredFilter === 'pending'
                     ? 'No pending channel approvals.'
-                    : filter === 'approved'
+                    : deferredFilter === 'approved'
                       ? 'No approved channels.'
                       : 'No channels found.'}
               </Text>
