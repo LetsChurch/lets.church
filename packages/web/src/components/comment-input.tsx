@@ -4,7 +4,8 @@ import { useRef, useState } from 'react';
 import { cn } from '@/util/cn';
 
 type CommentInputProps = {
-  onSubmit: (text: string) => void;
+  /** Resolves when the comment is posted; rejects to keep the text. */
+  onSubmit: (text: string) => Promise<unknown>;
   placeholder?: string;
   disabled?: boolean;
   isPending?: boolean;
@@ -21,21 +22,33 @@ export function CommentInput({
   onErrorDismiss,
 }: CommentInputProps) {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  // Set while a submit is in flight, so a repeated Cmd/Ctrl+Enter can't post
+  // the same comment twice (the text stays until it's posted).
+  const submittingRef = useRef(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
   const displayError = errorMessage ?? localError;
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submittingRef.current || isPending) return;
     const commentText = textareaRef.current?.value ?? '';
     if (!commentText.trim()) {
       setLocalError('Comment cannot be empty');
       return;
     }
 
-    onSubmit(commentText);
-
-    // Clear the textarea after successful submission
-    if (textareaRef.current) {
+    submittingRef.current = true;
+    try {
+      await onSubmit(commentText);
+    } catch {
+      // Not posted (rate limited, a network error): keep the text so it can
+      // be sent again. The caller shows the error.
+      return;
+    } finally {
+      submittingRef.current = false;
+    }
+    // Clear only once it's posted.
+    if (textareaRef.current?.value === commentText) {
       textareaRef.current.value = '';
     }
     setLocalError(null);
@@ -61,7 +74,7 @@ export function CommentInput({
           onKeyDown={(e) => {
             if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
               e.preventDefault();
-              handleSubmit();
+              void handleSubmit();
             }
           }}
           placeholder={placeholder}
@@ -73,7 +86,7 @@ export function CommentInput({
         />
         <button
           type="submit"
-          onClick={handleSubmit}
+          onClick={() => void handleSubmit()}
           disabled={isPending || disabled}
           className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full backdrop-blur-sm transition-all hover:bg-gray-950/10 disabled:cursor-not-allowed disabled:opacity-30 dark:hover:bg-white/10"
           aria-label="Send comment"

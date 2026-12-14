@@ -2805,6 +2805,7 @@ export const channelRouter = router({
           cnt: count().as('comment_cnt'),
         })
         .from(UploadUserComment)
+        .where(isNull(UploadUserComment.hiddenAt))
         .groupBy(UploadUserComment.uploadRecordId)
         .as('comment_counts');
 

@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   row: null as Record<string, unknown> | null,
-  sentLastHour: 0,
+  // Alerts sent in the last hour, per table.
+  sentLastHour: new Map<unknown, number>(),
   claimed: true,
 }));
 
@@ -16,7 +17,7 @@ vi.mock('@letschurch/db', () => {
   return {
     db: {
       select: () => chain,
-      $count: async () => mocks.sentLastHour,
+      $count: async (table: unknown) => mocks.sentLastHour.get(table) ?? 0,
       update: () => ({
         set: () => ({
           where: () => ({
@@ -26,14 +27,21 @@ vi.mock('@letschurch/db', () => {
         }),
       }),
     },
+    AppUser: {},
     Channel: {},
-    UploadModeration: {},
+    CommentModeration: { table: 'comment_moderation' },
+    UploadModeration: { table: 'upload_moderation' },
     UploadRecord: {},
+    UploadUserComment: {},
   };
 });
 
+import { CommentModeration, UploadModeration } from '@letschurch/db';
+
 import {
+  buildCommentModerationAlertEmail,
   buildModerationAlertEmail,
+  defangLinks,
   MAX_MODERATION_ALERTS_PER_HOUR,
 } from './moderation-alert';
 
@@ -42,7 +50,7 @@ const ID = '00000000-0000-4000-8000-000000000001';
 beforeEach(() => {
   vi.stubEnv('ADMIN_EMAIL', 'admin@example.com');
   vi.stubEnv('WEB_URL', 'https://example.test');
-  mocks.sentLastHour = 0;
+  mocks.sentLastHour = new Map();
   mocks.claimed = true;
   mocks.row = {
     status: 'PENDING',
@@ -72,9 +80,12 @@ describe('buildModerationAlertEmail', () => {
   });
 
   test('stops at the hourly cap and says so in the last alert', async () => {
-    mocks.sentLastHour = MAX_MODERATION_ALERTS_PER_HOUR;
+    mocks.sentLastHour.set(UploadModeration, MAX_MODERATION_ALERTS_PER_HOUR);
     expect(await buildModerationAlertEmail(ID)).toBeNull();
-    mocks.sentLastHour = MAX_MODERATION_ALERTS_PER_HOUR - 1;
+    mocks.sentLastHour.set(
+      UploadModeration,
+      MAX_MODERATION_ALERTS_PER_HOUR - 1,
+    );
     expect((await buildModerationAlertEmail(ID))?.text).toContain(
       'alerts are paused',
     );
@@ -89,7 +100,7 @@ describe('buildModerationAlertEmail', () => {
     const email = await buildModerationAlertEmail(ID);
     expect(email?.to).toBe('admin@example.com');
     expect(email?.subject).toBe(
-      'Needs review: Free <b>crypto</b> Bcc: victim@example.com',
+      'Needs review: Free <b>crypto</b> Bcc: victim@example[.]com',
     );
     expect(email?.text).toContain('Flagged areas: Spam');
     expect(email?.text).not.toContain('Trinity');
@@ -98,6 +109,79 @@ describe('buildModerationAlertEmail', () => {
     expect(String(email?.html)).not.toContain('<b>crypto');
     expect(String(email?.html)).toContain(
       `https://example.test/dashboard/admin/moderation`,
+    );
+  });
+});
+
+describe('buildCommentModerationAlertEmail', () => {
+  beforeEach(() => {
+    mocks.row = {
+      status: 'PENDING',
+      screenDecision: 'reject',
+      screenAreas: { spam_fraud: 0.95 },
+      llmDecision: 'reject',
+      llmConfidence: 0.9,
+      llmRationale: 'Crypto solicitation linking https://scam.example.',
+      reviewedAt: null,
+      alertedAt: null,
+      text: 'Earn <b>$5k</b> a day\nBcc: victim@example.com',
+      uploadRecordId: ID,
+      authorUsername: 'spammer',
+      title: 'Romans 8',
+    };
+  });
+
+  test('nothing to send once the comment is out of the queue', async () => {
+    mocks.row = { ...mocks.row, status: 'CLEAR' };
+    expect(await buildCommentModerationAlertEmail(ID)).toBeNull();
+  });
+
+  test('has its own hourly cap, apart from upload alerts', async () => {
+    mocks.sentLastHour.set(UploadModeration, MAX_MODERATION_ALERTS_PER_HOUR);
+    expect(await buildCommentModerationAlertEmail(ID)).not.toBeNull();
+    mocks.sentLastHour.set(CommentModeration, MAX_MODERATION_ALERTS_PER_HOUR);
+    expect(await buildCommentModerationAlertEmail(ID)).toBeNull();
+    mocks.sentLastHour.set(
+      CommentModeration,
+      MAX_MODERATION_ALERTS_PER_HOUR - 1,
+    );
+    expect((await buildCommentModerationAlertEmail(ID))?.text).toContain(
+      'alerts are paused',
+    );
+  });
+
+  test('quotes the comment on one line, escaped in the markup', async () => {
+    const email = await buildCommentModerationAlertEmail(ID);
+    expect(email?.subject).toBe('Comment needs review: spammer on Romans 8');
+    expect(email?.text).toContain(
+      'Comment: Earn <b>$5k</b> a day Bcc: victim@example[.]com',
+    );
+    expect(email?.text).toContain('Second opinion: reject, 90% confident');
+    expect(email?.text).toContain(
+      'Why: Crypto solicitation linking hxxps[://]scam[.]example.',
+    );
+    expect(String(email?.html)).not.toContain('<b>$5k');
+    expect(String(email?.html)).toContain(
+      'https://example.test/dashboard/admin/moderation?kind=comments',
+    );
+  });
+});
+
+describe('defangLinks', () => {
+  test('disables schemes and domain dots', () => {
+    expect(
+      defangLinks(
+        'Re-verify at https://lets-church.example/login or www.evil.com now',
+      ),
+    ).toBe(
+      'Re-verify at hxxps[://]lets-church[.]example/login or www[.]evil[.]com now',
+    );
+    expect(defangLinks('mail me: bob@scam.io')).toBe('mail me: bob@scam[.]io');
+  });
+
+  test('leaves ordinary text and verse references alone', () => {
+    expect(defangLinks('Romans 8.28, e.g. this. Amen!')).toBe(
+      'Romans 8.28, e.g. this. Amen!',
     );
   });
 });

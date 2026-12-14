@@ -65,17 +65,19 @@ export function CommentsSection({
     },
   });
 
-  const handleSubmitComment = (text: string) => {
+  const handleSubmitComment = async (text: string) => {
+    // Not posted: keep the text in the composer while the user signs in or
+    // accepts the participation agreements.
     if (!isLoggedIn) {
       onLoginRequired();
-      return;
+      throw new Error('Sign in to comment');
     }
     if (!canParticipate) {
       onParticipationRequired();
-      return;
+      throw new Error('Accept the participation agreements to comment');
     }
 
-    createCommentMutation.mutate({
+    return createCommentMutation.mutateAsync({
       mediaId,
       text,
     });

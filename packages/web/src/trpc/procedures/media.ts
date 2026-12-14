@@ -17,11 +17,13 @@ import {
 import { MEDIA_INDEX, osSearch } from '@letschurch/opensearch';
 import { getPublicUrlWithFilename } from '@letschurch/s3';
 import { getLocation } from '@letschurch/s3/locations';
+import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
+import { UPLOAD_ID_KEY } from '@letschurch/temporal/search-attributes';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
 import { xxh64 } from '@node-rs/xxhash';
 import { getRequest } from '@tanstack/react-start/server';
 import { TRPCError } from '@trpc/server';
-import { and, count, eq, inArray, sql } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull, sql } from 'drizzle-orm';
 import rehypeExternalLinks from 'rehype-external-links';
 import rehypeStringify from 'rehype-stringify';
 import remarkLinkify from 'remark-linkify';
@@ -31,11 +33,16 @@ import { unified } from 'unified';
 import { z } from 'zod';
 
 import { IncomingIdSchema, OutgoingIdSchema } from '@/schemas/common';
+import { startBackground } from '@/temporal';
 import { appAvatarXs2x } from '@/util/avatar-sizes';
 import { canExposeListWithoutDirectLink } from '@/util/list-visibility-rules';
 import logger from '@/util/logger';
 import { canViewMediaById } from '@/util/media-visibility';
 import { getMuxLivePlaybackUrl } from '@/util/mux';
+import {
+  clientBuckets,
+  consumeTokenBucketWithFallback,
+} from '@/util/rate-limit';
 import { getClientIpAddress } from '@/util/request-ip';
 import { isSafeUrl } from '@/util/safe-url';
 import {
@@ -56,6 +63,44 @@ import { participationProcedure, publicProcedure } from '../trpc';
 const moduleLogger = logger.child({
   module: 'trpc/procedures/media',
 });
+
+// Per account: a burst of 10 comments, then one every 30 seconds, under a
+// per-network ceiling ten times that (a church on one connection shares it).
+// Each comment is a paid moderation screen, so this also bounds what one
+// account, or a batch of accounts on one network, can spend, and keeps them
+// from crowding upload screens out of Jev's limit.
+const COMMENT_RATE_LIMIT = { capacity: 10, refillTokensPerSecond: 1 / 30 };
+const COMMENT_RATE_LIMIT_SHARED_IP_MULTIPLIER = 10;
+
+/**
+ * Screen a new comment against the moderation policy, emailing the site
+ * admin if it's flagged. A failure to start is logged, not thrown: the
+ * comment is posted, and the comment backfill picks up unscreened ones.
+ */
+async function startCommentModeration(commentId: string, mediaId: string) {
+  try {
+    await startBackground('moderateCommentWorkflow', {
+      taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_USER },
+      // Its own prefix: this run can wait hours on the Flex second opinion,
+      // and mustn't block an admin's re-screen (makeModerateCommentWorkflowId).
+      workflowId: `moderateComment:post:${commentId}`,
+      staticSummary: 'Moderation screen (new comment)',
+      args: [commentId, { notify: true }],
+      typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: mediaId }],
+    });
+  } catch (err) {
+    moduleLogger.warn(
+      {
+        context: {
+          commentId,
+          error: err instanceof Error ? err.message : String(err),
+        },
+      },
+      'Could not start the comment moderation screen',
+    );
+  }
+}
 
 // Comment authors go out with a signed avatar URL, never the raw storage
 // path/location (the client has no route that can resolve a bare path).
@@ -1557,6 +1602,7 @@ export const mediaProcedures = {
           and(
             eq(t.uploadRecordId, input.mediaId),
             isNull(t.replyingToId), // Only top-level comments
+            isNull(t.hiddenAt), // Removed by moderation
           ),
         orderBy: (t, { desc }) => [desc(t.score)],
       });
@@ -1570,7 +1616,12 @@ export const mediaProcedures = {
                 cnt: count(),
               })
               .from(UploadUserComment)
-              .where(inArray(UploadUserComment.replyingToId, commentIds))
+              .where(
+                and(
+                  inArray(UploadUserComment.replyingToId, commentIds),
+                  isNull(UploadUserComment.hiddenAt),
+                ),
+              )
               .groupBy(UploadUserComment.replyingToId)
           : [];
       const replyCountMap = new Map(
@@ -1626,7 +1677,9 @@ export const mediaProcedures = {
             },
           },
         },
-        where: (t, { eq }) => eq(t.id, input.commentId),
+        // A thread under a comment moderation removed is gone with it.
+        where: (t, { and, eq, isNull }) =>
+          and(eq(t.id, input.commentId), isNull(t.hiddenAt)),
       });
 
       if (!parentComment) return [];
@@ -1676,7 +1729,8 @@ export const mediaProcedures = {
             columns: { rating: true, appUserId: true },
           },
         },
-        where: (t, { eq }) => eq(t.replyingToId, input.commentId),
+        where: (t, { and, eq, isNull }) =>
+          and(eq(t.replyingToId, input.commentId), isNull(t.hiddenAt)),
         orderBy: (t, { asc }) => [asc(t.createdAt)],
       });
 
@@ -1706,7 +1760,8 @@ export const mediaProcedures = {
     .input(
       z.object({
         mediaId: IncomingIdSchema,
-        text: z.string().min(1).max(5000),
+        // Trimmed first, so a comment of only whitespace is refused.
+        text: z.string().trim().min(1).max(5000),
         replyingToId: IncomingIdSchema.optional(),
       }),
     )
@@ -1780,14 +1835,46 @@ export const mediaProcedures = {
       // thread (and surfaced there via getReplies).
       if (replyingToId) {
         const parent = await db.query.UploadUserComment.findFirst({
-          columns: { uploadRecordId: true },
+          columns: { uploadRecordId: true, hiddenAt: true },
           where: (t, { eq }) => eq(t.id, replyingToId),
         });
 
-        if (!parent || parent.uploadRecordId !== mediaId) {
+        if (!parent || parent.uploadRecordId !== mediaId || parent.hiddenAt) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Parent comment not found for this media',
+          });
+        }
+      }
+
+      // The session's user is a verified subject (docs/security.md §6). Its
+      // own bucket is checked first, so one account's refused attempts don't
+      // drain the ceiling it shares with everyone on its network.
+      for (const bucket of clientBuckets({
+        prefix: 'comment-rate:v2',
+        clientIp: getClientIpAddress(getRequest().headers),
+        subject: {
+          key: userId,
+          sharedIpMultiplier: COMMENT_RATE_LIMIT_SHARED_IP_MULTIPLIER,
+        },
+        bucket: COMMENT_RATE_LIMIT,
+        cost: 1,
+      }).toReversed()) {
+        const rate = await consumeTokenBucketWithFallback(bucket.options);
+        if (!rate.allowed) {
+          moduleLogger.warn(
+            {
+              context: {
+                userId,
+                limitedBy: bucket.scope,
+                retryAfterSeconds: rate.retryAfterSeconds,
+              },
+            },
+            'Comment rate limited',
+          );
+          throw new TRPCError({
+            code: 'TOO_MANY_REQUESTS',
+            message: `You're commenting too quickly. Try again in ${Math.max(1, Math.ceil(rate.retryAfterSeconds))} seconds.`,
           });
         }
       }
@@ -1835,6 +1922,8 @@ export const mediaProcedures = {
         'Comment created successfully',
       );
 
+      await startCommentModeration(comment.id, mediaId);
+
       return {
         ...comment,
         id: OutgoingIdSchema.parse(comment.id),
@@ -1864,11 +1953,15 @@ export const mediaProcedures = {
 
       // The caller must be able to view the comment's media before rating it.
       const comment = await db.query.UploadUserComment.findFirst({
-        columns: { uploadRecordId: true },
+        columns: { uploadRecordId: true, hiddenAt: true },
         where: (t, { eq }) => eq(t.id, commentId),
       });
 
-      if (!comment || !(await canViewMediaById(comment.uploadRecordId, ctx))) {
+      if (
+        !comment ||
+        comment.hiddenAt ||
+        !(await canViewMediaById(comment.uploadRecordId, ctx))
+      ) {
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'Comment not found',

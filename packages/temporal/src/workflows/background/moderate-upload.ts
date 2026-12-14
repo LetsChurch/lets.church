@@ -8,6 +8,7 @@ import {
 import type * as backgroundActivities from '../../activities/background';
 import { BACKGROUND_QUEUE } from '../../queues';
 import { judgeUploadModerationFlex } from './llm-flex';
+import { pageModerationFailure } from './moderation-pagerduty';
 
 // Jev answers in well under a second per chunk; even a long upload split into
 // several chunks finishes in a minute or two. Retries cover provider blips
@@ -89,11 +90,22 @@ export async function moderateUploadWorkflow(
   }: ModerateUploadOptions = {},
 ) {
   setCurrentDetails('Screening with Jev');
-  const screen = await screenUploadModeration(uploadRecordId, {
-    force,
-    includeExcludedChannels,
-    refresh,
-  });
+  let screen;
+  try {
+    screen = await screenUploadModeration(uploadRecordId, {
+      force,
+      includeExcludedChannels,
+      refresh,
+    });
+  } catch (error) {
+    await pageModerationFailure({
+      step: 'screen-upload',
+      error,
+      uploadId: uploadRecordId,
+      details: { uploadRecordId },
+    });
+    throw error;
+  }
   const needsJudgement =
     (screen.outcome === 'screened' || screen.outcome === 'unchanged') &&
     screen.needsJudgement;
@@ -131,9 +143,27 @@ export async function moderateUploadWorkflow(
         uploadRecordId,
         error: err instanceof Error ? err.message : String(err),
       });
+      await pageModerationFailure({
+        step: 'alert-email',
+        error: err,
+        severity: 'warning',
+        uploadId: uploadRecordId,
+        details: { uploadRecordId },
+      });
     }
   }
-  const judgement = await judging;
+  let judgement;
+  try {
+    judgement = await judging;
+  } catch (error) {
+    await pageModerationFailure({
+      step: 'judge-upload',
+      error,
+      uploadId: uploadRecordId,
+      details: { uploadRecordId },
+    });
+    throw error;
+  }
   setCurrentDetails('Flagged: waiting for an admin');
   return { screen, judgement };
 }

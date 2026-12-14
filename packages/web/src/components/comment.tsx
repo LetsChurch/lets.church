@@ -169,9 +169,12 @@ export function Comment({
     },
   });
 
+  const [replyError, setReplyError] = useState<string | null>(null);
   const createReplyMutation = useMutation({
     mutationFn: trpc.media.createComment.mutationOptions().mutationFn,
+    onError: (error) => setReplyError(error.message),
     onSuccess: () => {
+      setReplyError(null);
       setShowReplyInput(false);
       queryClient.invalidateQueries({
         queryKey: trpc.media.getComments.queryKey({ mediaId }),
@@ -212,13 +215,12 @@ export function Comment({
     setShowReplyInput(!showReplyInput);
   };
 
-  const handleSubmitReply = (text: string) => {
-    createReplyMutation.mutate({
+  const handleSubmitReply = (text: string) =>
+    createReplyMutation.mutateAsync({
       mediaId,
       text,
       replyingToId: comment.id,
     });
-  };
 
   const timeAgo = new Date(comment.createdAt).toLocaleDateString('en-US', {
     year: 'numeric',
@@ -301,6 +303,8 @@ export function Comment({
               onSubmit={handleSubmitReply}
               placeholder="Write a reply..."
               isPending={createReplyMutation.isPending}
+              errorMessage={replyError}
+              onErrorDismiss={() => setReplyError(null)}
             />
             <div className="mt-2 flex justify-end">
               <LcButton onClick={() => setShowReplyInput(false)}>

@@ -43,8 +43,9 @@ const env = z
     OPENROUTER_ANNOTATE_FALLBACK_MODEL: z
       .string()
       .default('anthropic/claude-haiku-4-5'),
-    // Second opinion on uploads the Jev moderation screen flags (see
-    // activities/background/moderate-upload.ts). Runs on OpenAI Flex.
+    // Second opinion on uploads and comments the Jev moderation screen flags
+    // (see activities/background/moderate-upload.ts and moderate-comment.ts).
+    // Runs on OpenAI Flex.
     OPENROUTER_MODERATION_MODEL:
       openaiProductionModel.default('openai/gpt-6-luna'),
     // The summary fallback remains live through OpenRouter. Separate config
@@ -72,6 +73,7 @@ const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   translateTranscript: true,
   translateUploadMetadata: true,
   judgeUploadModeration: true,
+  judgeCommentModeration: true,
 };
 // Activities whose calls send a whole transcript and can take more than the
 // 5 minutes Node's fetch allows (see llm-fetch): the Flex activities, the

@@ -144,6 +144,11 @@ has **verified** that identity server-side, like the MCP endpoint's signed
 sessions — never from an unverified client-supplied value, which would let a
 client pick its own bucket. Subjects always stay under a shared per-IP ceiling.
 
+Posting a comment (`media.createComment`) starts a paid moderation screen, so
+it is limited per signed-in user (the session's user is the verified subject:
+a burst of 10, then one every 30 seconds) under a shared per-IP ceiling ten
+times that, through `clientBuckets`.
+
 ## 7. Validate redirects against your own origin
 
 Only allow same-origin internal navigation targets. Resolve the candidate

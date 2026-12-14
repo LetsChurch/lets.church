@@ -72,6 +72,14 @@ export function makeAnnotateTranscriptWorkflowId(uploadRecordId: string) {
   return `annotateTranscript:${uploadRecordId}`;
 }
 
+// Admin re-screen of one comment (`moderateCommentWorkflow`); one at a time
+// per comment. The screen on posting (`moderateComment:post:<id>`) and the
+// backfill (`moderateComment:backfill:<id>`) use their own prefixes so a run
+// waiting on the Flex second opinion doesn't block a re-screen.
+export function makeModerateCommentWorkflowId(commentId: string) {
+  return `moderateComment:${commentId}`;
+}
+
 // Per-upload moderation screen (`moderateUploadWorkflow`). No timestamp
 // suffix, so a second concurrent screen of the same upload is refused.
 export function makeModerateUploadWorkflowId(uploadRecordId: string) {

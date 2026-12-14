@@ -18,6 +18,7 @@ import {
   JevAuthError,
   JevBadResponseError,
   JevInputTooLargeError,
+  type JevQuestion,
   JevRequestRejectedError,
   type JevResponse,
 } from '../../util/jev';
@@ -207,19 +208,32 @@ function activitySignal(): AbortSignal | undefined {
 /** Input tokens sent to Jev, for callers that pace themselves (the backfill). */
 export type JevUsage = { inputTokens: number };
 
-async function screenChunk(
-  uploadRecordId: string,
-  upload: ModerationUpload,
-  usage?: JevUsage,
-): Promise<ScreenResult> {
+/**
+ * One Jev screen, audited in llm_call like every model call. Shared by the
+ * upload and comment screens; the state holds the item under the key the
+ * questions name.
+ */
+export async function screenWithJev({
+  activity,
+  uploadRecordId,
+  state,
+  questions,
+  usage,
+}: {
+  activity: string;
+  uploadRecordId: string | null;
+  state: Record<string, unknown>;
+  questions: Record<string, JevQuestion>;
+  usage?: JevUsage;
+}): Promise<ScreenResult> {
   const started = await startLlmCall({
     model: JEV_MODEL_ID,
-    activity: 'screenUploadModeration',
+    activity,
     uploadRecordId,
   });
   const t0 = Date.now();
   try {
-    const response = await decideWithJev({ upload }, jevModerationQuestions(), {
+    const response = await decideWithJev(state, questions, {
       signal: activitySignal(),
     });
     if (usage) usage.inputTokens += response.usage.input_tokens;
@@ -244,6 +258,41 @@ async function screenChunk(
     }).catch(() => {});
     throw error;
   }
+}
+
+function screenChunk(
+  uploadRecordId: string,
+  upload: ModerationUpload,
+  usage?: JevUsage,
+): Promise<ScreenResult> {
+  return screenWithJev({
+    activity: 'screenUploadModeration',
+    uploadRecordId,
+    state: { upload },
+    questions: jevModerationQuestions(),
+    usage,
+  });
+}
+
+/**
+ * Jev failures that asking again won't fix, as the non-retryable activity
+ * failures the workflows and backfills expect. Anything else (an outage, a
+ * rate limit, a timeout) is rethrown as is, to be retried.
+ */
+export function rethrowJevFailure(error: unknown): never {
+  if (error instanceof JevInputTooLargeError) {
+    throw ApplicationFailure.nonRetryable(error.message, 'JevInputTooLarge');
+  }
+  if (error instanceof JevBadResponseError) {
+    throw ApplicationFailure.nonRetryable(error.message, 'JevBadResponse');
+  }
+  if (error instanceof JevAuthError) {
+    throw ApplicationFailure.nonRetryable(error.message, 'JevAuthRejected');
+  }
+  if (error instanceof JevRequestRejectedError) {
+    throw ApplicationFailure.nonRetryable(error.message, 'JevRequestRejected');
+  }
+  throw error;
 }
 
 /**
@@ -299,24 +348,8 @@ async function screenAll(
           continue;
         }
         // Smaller chunks didn't help; retrying the same input won't either.
-        throw ApplicationFailure.nonRetryable(
-          error.message,
-          'JevInputTooLarge',
-        );
       }
-      if (error instanceof JevBadResponseError) {
-        throw ApplicationFailure.nonRetryable(error.message, 'JevBadResponse');
-      }
-      if (error instanceof JevAuthError) {
-        throw ApplicationFailure.nonRetryable(error.message, 'JevAuthRejected');
-      }
-      if (error instanceof JevRequestRejectedError) {
-        throw ApplicationFailure.nonRetryable(
-          error.message,
-          'JevRequestRejected',
-        );
-      }
-      throw error;
+      rethrowJevFailure(error);
     }
   }
 }
@@ -538,13 +571,13 @@ export async function screenUpload(
   };
 }
 
-const JUDGEMENT_PARSE_FAILED = 'Moderation judgement did not parse:';
+export const JUDGEMENT_PARSE_FAILED = 'Moderation judgement did not parse:';
 // Replies that don't parse are retried (one bad reply is often a fluke), but
 // not for the day Flex retries run: each attempt is a paid call over the
 // whole transcript.
 const JUDGEMENT_PARSE_MAX_ATTEMPTS = 3;
 
-function rethrowPersistentParseFailure(error: unknown): never {
+export function rethrowPersistentParseFailure(error: unknown): never {
   if (
     error instanceof Error &&
     error.message.startsWith(JUDGEMENT_PARSE_FAILED) &&

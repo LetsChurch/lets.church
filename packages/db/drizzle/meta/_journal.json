@@ -379,6 +379,13 @@
       "when": 1797271418137,
       "tag": "0053_upload_moderation_alerted_at",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1797278737660,
+      "tag": "0054_comment_moderation",
+      "breakpoints": true
     }
   ]
 }

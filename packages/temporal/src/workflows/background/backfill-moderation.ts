@@ -1,4 +1,5 @@
 import {
+  ApplicationFailure,
   CancellationScope,
   continueAsNew,
   log,
@@ -15,6 +16,7 @@ import { BACKGROUND_QUEUE, PRIORITY_REPROCESS } from '../../queues';
 import { getBackfillModerationProgressQuery } from '../../refs';
 import { uuidShards } from '../../util/uuid-shards';
 import { moderateUploadWorkflow } from './moderate-upload';
+import { pageModerationFailure } from './moderation-pagerduty';
 
 export { getBackfillModerationProgressQuery };
 
@@ -107,6 +109,23 @@ const MAX_TRANSIENT_STOPS_PER_UPLOAD = 5;
  */
 export async function backfillModerationWorkflow(
   params: BackfillModerationWorkflowParams = {},
+): Promise<{ screened: number; flagged: number; failed: number }> {
+  try {
+    return await runBackfillModerationWorkflow(params);
+  } catch (error) {
+    // A batch that used up its retries, or a refused key. (Continue-as-new
+    // and cancellation pass through without a page.)
+    await pageModerationFailure({
+      step: 'backfill-uploads',
+      error,
+      details: { params },
+    });
+    throw error;
+  }
+}
+
+async function runBackfillModerationWorkflow(
+  params: BackfillModerationWorkflowParams,
 ): Promise<{ screened: number; flagged: number; failed: number }> {
   const {
     batchSize = DEFAULT_BATCH_SIZE,
@@ -260,5 +279,18 @@ export async function backfillModerationWorkflow(
     }
   }
 
+  if (failed > 0) {
+    // Uploads that couldn't be screened (each failed for good, or
+    // kept failing transiently) stay unscreened until the next run.
+    await pageModerationFailure({
+      step: 'backfill-uploads',
+      error: ApplicationFailure.nonRetryable(
+        `${failed} uploads could not be screened`,
+        'ItemsFailed',
+      ),
+      severity: 'warning',
+      details: { screened, flagged, failed },
+    });
+  }
   return { screened, flagged, failed };
 }

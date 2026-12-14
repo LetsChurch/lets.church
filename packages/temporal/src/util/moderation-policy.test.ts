@@ -2,6 +2,11 @@ import { describe, expect, test } from 'vitest';
 
 import {
   aggregateScreens,
+  COMMENT_MODERATION_JUDGE_SYSTEM_PROMPT,
+  COMMENT_POLICY_VERSION,
+  commentModerationJudgeUserContent,
+  jevCommentModerationQuestions,
+  jevCommentState,
   isFlagged,
   jevModerationQuestions,
   MODERATION_JUDGE_SYSTEM_PROMPT,
@@ -216,5 +221,89 @@ describe('LLM judge prompt', () => {
     expect(content.startsWith('<upload>')).toBe(true);
     expect(content.endsWith('</upload>')).toBe(true);
     expect(content).toContain('Description: (none)');
+  });
+});
+
+describe('comment policy', () => {
+  test('asks the same questions about the `comment` key', () => {
+    const questions = jevCommentModerationQuestions();
+    expect(Object.keys(questions)).toEqual(
+      Object.keys(jevModerationQuestions()),
+    );
+    for (const question of Object.values(questions)) {
+      const text = JSON.stringify(question.instructions);
+      expect(text).toContain('`comment`');
+      expect(text).not.toContain('`upload`');
+    }
+  });
+
+  test('words harassment and spam for comments, other areas as for uploads', () => {
+    const comment = jevCommentModerationQuestions() as Record<
+      string,
+      { criteria?: { true?: string } }
+    >;
+    const upload = jevModerationQuestions() as Record<
+      string,
+      { criteria?: { true?: string } }
+    >;
+    expect(comment.area_harassment?.criteria?.true).toMatch(/Insults/);
+    expect(comment.area_spam_fraud?.criteria?.true).toMatch(/WhatsApp/);
+    expect(comment.area_prosperity?.criteria?.true).toBe(
+      upload.area_prosperity?.criteria?.true,
+    );
+  });
+
+  test('keeps the reply context out of the judged `comment` key', () => {
+    expect(
+      jevCommentState({
+        text: 'Please remove this, it is a scam',
+        upload: { title: 'Romans 8', channel: 'Grace' },
+        inReplyTo: 'Earn $5k a day on WhatsApp',
+      }),
+    ).toEqual({
+      comment: 'Please remove this, it is a scam',
+      context: {
+        upload: { title: 'Romans 8', channel: 'Grace' },
+        inReplyTo: 'Earn $5k a day on WhatsApp',
+      },
+    });
+    const { decision } = jevCommentModerationQuestions();
+    expect(decision.instructions.dataNote).toContain('judge `comment` alone');
+  });
+
+  test('has its own policy version', () => {
+    expect(COMMENT_POLICY_VERSION).toMatch(/^[0-9a-f]{12}$/);
+    expect(COMMENT_POLICY_VERSION).not.toBe(POLICY_VERSION);
+  });
+
+  test('judge prompt carries the comment policy', () => {
+    expect(COMMENT_MODERATION_JUDGE_SYSTEM_PROMPT).toContain('COMMENT POLICY');
+    expect(COMMENT_MODERATION_JUDGE_SYSTEM_PROMPT).toContain('"decision"');
+  });
+
+  test('judge content gives the reply context apart from the comment', () => {
+    const content = commentModerationJudgeUserContent({
+      text: 'I disagree, see Romans 9.',
+      upload: { title: 'Election', channel: 'Grace Church' },
+      inReplyTo: 'Great sermon!',
+    });
+    expect(content).toBe(
+      [
+        '<context>',
+        'Upload: Election (channel: Grace Church)',
+        'Replying to: Great sermon!',
+        '</context>',
+        '<comment>',
+        'I disagree, see Romans 9.',
+        '</comment>',
+      ].join('\n'),
+    );
+    expect(
+      commentModerationJudgeUserContent({
+        text: 'Amen',
+        upload: { title: null, channel: 'C' },
+        inReplyTo: null,
+      }),
+    ).not.toContain('Replying to');
   });
 });

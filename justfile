@@ -352,6 +352,11 @@ backfill-storyboards:
 backfill-moderation:
   just temporal workflow start --task-queue background --type backfillModerationWorkflow --workflow-id backfill-moderation --input '{}'
 
+# Screen every comment the current comment moderation policy hasn't screened
+# (needs TYPESAFE_AI_API_KEY); flagged ones land in the admin queue.
+backfill-comment-moderation:
+  just temporal workflow start --task-queue background --type backfillCommentModerationWorkflow --workflow-id backfill-comment-moderation --input '{}'
+
 # Re-run the summarize activity against the LLM-seeded uploads using whatever
 # OUTLINE annotations are currently in the DB, then re-embed the resulting
 # summary + searchSummary. Use this when the summarize prompt changes (e.g.

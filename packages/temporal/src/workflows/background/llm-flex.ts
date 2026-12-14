@@ -60,3 +60,11 @@ export const { judgeUploadModeration: judgeUploadModerationFlex } =
     scheduleToCloseTimeout: '1 day',
     heartbeatTimeout: '5 minutes',
   });
+
+// Same for comments: advisory, and the comment is already in the queue.
+export const { judgeCommentModeration: judgeCommentModerationFlex } =
+  proxyActivities<typeof backgroundActivities>({
+    ...FLEX_ACTIVITY_OPTIONS,
+    scheduleToCloseTimeout: '1 day',
+    heartbeatTimeout: '5 minutes',
+  });

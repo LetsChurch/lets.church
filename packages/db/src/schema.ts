@@ -2306,6 +2306,62 @@ export const UploadModeration = pgTable(
   }),
 );
 
+// One automated moderation screen per comment, like UploadModeration: the
+// Jev screen, an LLM second opinion when it flags the comment, and the admin
+// review. Confirming a violation hides the comment (UploadUserComment
+// .hiddenAt); nothing is hidden automatically.
+export const CommentModeration = pgTable(
+  'comment_moderation',
+  {
+    commentId: uuid('comment_id').primaryKey(),
+    status: UploadModerationStatus('status').notNull(),
+    policyVersion: text('policy_version').notNull(),
+    screenModel: text('screen_model').notNull(),
+    // 'allow' | 'review' | 'reject'
+    screenDecision: text('screen_decision').notNull(),
+    screenDecisionProbabilities: jsonb('screen_decision_probabilities')
+      .$type<Record<string, number>>()
+      .notNull(),
+    // Policy area id -> probability of a violation.
+    screenAreas: jsonb('screen_areas')
+      .$type<Record<string, number>>()
+      .notNull(),
+    screenedAt: timestamp('screened_at', { precision: 3 }).notNull(),
+    llmModel: text('llm_model'),
+    llmDecision: text('llm_decision'),
+    llmAreas: jsonb('llm_areas').$type<string[]>(),
+    llmConfidence: doublePrecision('llm_confidence'),
+    llmRationale: text('llm_rationale'),
+    llmJudgedAt: timestamp('llm_judged_at', { precision: 3 }),
+    reviewedById: uuid('reviewed_by_id'),
+    reviewedAt: timestamp('reviewed_at', { precision: 3 }),
+    reviewNote: text('review_note'),
+    // When the site admin was emailed about this comment.
+    alertedAt: timestamp('alerted_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (CommentModeration) => ({
+    comment_moderation_comment_fkey: foreignKey({
+      name: 'comment_moderation_comment_fkey',
+      columns: [CommentModeration.commentId],
+      foreignColumns: [UploadUserComment.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    comment_moderation_reviewedBy_fkey: foreignKey({
+      name: 'comment_moderation_reviewedBy_fkey',
+      columns: [CommentModeration.reviewedById],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    comment_moderation_status_screened_at_idx: index(
+      'comment_moderation_status_screened_at_idx',
+    ).on(CommentModeration.status, CommentModeration.screenedAt),
+  }),
+);
+
 // A printable study guide for one upload, generated on first request by
 // `generateStudyGuideWorkflow` and rendered to PDF on each download. `content`
 // is the validated `StudyGuideContent` from @letschurch/temporal's
@@ -2639,6 +2695,9 @@ export const UploadUserComment = pgTable(
     uploadRecordId: uuid('upload_id').notNull(),
     replyingToId: uuid('replying_to_id'),
     text: text('text').notNull(),
+    // Set when an admin confirms the comment violates the policy (comment
+    // moderation): hidden from every listing, kept for the record.
+    hiddenAt: timestamp('hidden_at', { precision: 3 }),
     score: doublePrecision('score').notNull().default(0),
     scoreStaleAt: timestamp('score_stale_at', { precision: 3 }).defaultNow(),
     scoreInvalidationVersion: integer('score_invalidation_version')

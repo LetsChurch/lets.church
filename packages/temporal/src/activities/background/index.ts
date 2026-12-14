@@ -166,6 +166,14 @@ export {
   default as screenUploadModeration,
 } from './moderate-upload';
 export {
+  backfillCommentModerationBatch,
+  getCommentModerationBackfillCount,
+  judgeCommentModeration,
+  default as screenCommentModeration,
+} from './moderate-comment';
+export {
+  buildCommentModerationAlertEmail,
+  buildCommentModerationBackfillAlertEmail,
   buildModerationAlertEmail,
   buildModerationBackfillAlertEmail,
 } from './moderation-alert';

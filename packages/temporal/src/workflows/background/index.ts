@@ -79,6 +79,14 @@ export {
   type ModerateUploadOptions,
   moderateUploadWorkflow,
 } from './moderate-upload';
+export {
+  backfillCommentModerationWorkflow,
+  type BackfillCommentModerationWorkflowParams,
+} from './backfill-comment-moderation';
+export {
+  type ModerateCommentOptions,
+  moderateCommentWorkflow,
+} from './moderate-comment';
 export { indexDocumentWorkflow } from './index-document';
 export {
   type MuxImportRecordingWorkflowParams,
