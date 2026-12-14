@@ -70,6 +70,15 @@ export {
   importFeedWorkflow,
 } from './import-feed';
 export { importMediaWorkflow } from './import-media';
+export {
+  backfillModerationWorkflow,
+  type BackfillModerationWorkflowParams,
+  getBackfillModerationProgressQuery,
+} from './backfill-moderation';
+export {
+  type ModerateUploadOptions,
+  moderateUploadWorkflow,
+} from './moderate-upload';
 export { indexDocumentWorkflow } from './index-document';
 export {
   type MuxImportRecordingWorkflowParams,

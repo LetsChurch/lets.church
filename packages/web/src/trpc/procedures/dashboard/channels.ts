@@ -246,7 +246,8 @@ async function persistUploadMetadata({
     (previousScheduledPublishAt?.getTime() ?? null) !==
     (schedule.scheduledPublishAt?.getTime() ?? null);
 
-  const [updatedUpload] = await executor
+  const now = new Date();
+  const [updated] = await executor
     .update(UploadRecord)
     .set({
       title: fields.title,
@@ -255,14 +256,31 @@ async function persistUploadMetadata({
       ...schedule,
       userCommentsEnabled: fields.userCommentsEnabled,
       downloadsEnabled: fields.downloadsEnabled,
-      updatedAt: new Date(),
+      // Stamped in the same statement only when the title or description
+      // actually changes (the right-hand columns are the old values; a
+      // stored null matches an empty field), so
+      // moderation treats the edit as new content. (An ISO string cast to
+      // timestamp: a raw Date param would be sent in the host time zone.)
+      metadataEditedAt: sql`case when coalesce(${UploadRecord.title}, '') <> ${fields.title} or coalesce(${UploadRecord.description}, '') <> ${fields.description} then ${now.toISOString()}::timestamp else ${UploadRecord.metadataEditedAt} end`,
+      updatedAt: now,
     })
     .where(eq(UploadRecord.id, uploadId))
-    .returning(uploadMetadataReturning);
+    .returning({
+      ...uploadMetadataReturning,
+      metadataEditedAt: UploadRecord.metadataEditedAt,
+      transcribingFinishedAt: UploadRecord.transcribingFinishedAt,
+    });
 
-  if (!updatedUpload) {
+  if (!updated) {
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR' });
   }
+  const { metadataEditedAt, transcribingFinishedAt, ...updatedUpload } =
+    updated;
+  // An upload still processing is screened when its transcript is in; one
+  // already screened is screened again with the new text.
+  const metadataEdited =
+    metadataEditedAt?.getTime() === now.getTime() &&
+    transcribingFinishedAt !== null;
 
   if (syncAfterCommit) {
     await finalizeUploadMetadataSideEffects({
@@ -270,6 +288,7 @@ async function persistUploadMetadata({
       channelId,
       scheduleChanged,
       scheduledPublishAt: schedule.scheduledPublishAt,
+      metadataEditedAt: metadataEdited ? now : null,
     });
   }
 
@@ -278,6 +297,7 @@ async function persistUploadMetadata({
     upload: updatedUpload,
     scheduleChanged,
     schedule,
+    metadataEditedAt: metadataEdited ? now : null,
   };
 }
 
@@ -296,17 +316,58 @@ async function keepUploadFromSweeper(uploadId: string) {
     );
 }
 
+/**
+ * Screen an edited title or description against the moderation policy. A
+ * failure to start is logged, not thrown: the edit is saved, and the library
+ * backfill picks up uploads whose edit was never screened.
+ */
+async function startModerationAfterEdit(
+  uploadId: string,
+  channelId: string,
+  editedAt: Date,
+) {
+  try {
+    await startBackground('moderateUploadWorkflow', {
+      taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_USER },
+      // One per edit: an earlier edit's second opinion can hold its run for
+      // hours on Flex, and the newest text is the one to screen.
+      workflowId: `moderateUpload:on-edit:${uploadId}:${editedAt.getTime()}`,
+      ...staticMeta({
+        summary: 'Moderation screen (metadata edit)',
+        links: uploadDashboardLinks(channelId, uploadId),
+      }),
+      args: [uploadId, { refresh: true, notify: true }],
+      typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadId }],
+    });
+  } catch (err) {
+    moduleLogger.warn(
+      {
+        uploadId,
+        context: { error: err instanceof Error ? err.message : String(err) },
+      },
+      'Could not start the moderation screen for an edit',
+    );
+  }
+}
+
 async function finalizeUploadMetadataSideEffects({
   uploadId,
   channelId,
   scheduleChanged,
   scheduledPublishAt,
+  metadataEditedAt,
 }: {
   uploadId: string;
   channelId: string;
   scheduleChanged: boolean;
   scheduledPublishAt: Date | null;
+  metadataEditedAt: Date | null;
 }) {
+  // First: the schedule step below can throw after the edit is saved.
+  if (metadataEditedAt) {
+    await startModerationAfterEdit(uploadId, channelId, metadataEditedAt);
+  }
   if (scheduleChanged) {
     try {
       await syncScheduledPublish(uploadId, channelId);
@@ -3860,6 +3921,7 @@ export const channelRouter = router({
           channelId,
           scheduleChanged: persisted.scheduleChanged,
           scheduledPublishAt: persisted.schedule.scheduledPublishAt,
+          metadataEditedAt: persisted.metadataEditedAt,
         });
         return { success: true, upload: persisted.upload };
       }

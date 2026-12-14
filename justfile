@@ -343,6 +343,15 @@ backfill-scripture-refs:
 backfill-storyboards:
   just temporal workflow start --task-queue background --type backfillStoryboardsWorkflow --workflow-id backfill-storyboards --input '{}'
 
+# Screen every live upload in every channel (transcribed or not) with the
+# Jev moderation policy; flagged ones get the Luna (Flex) second opinion and
+# land in /dashboard/admin/moderation. Skips uploads the current policy has
+# already screened, so it's resumable and re-runnable after a policy change.
+# Needs TYPESAFE_AI_API_KEY on the background worker. Progress via the
+# getBackfillModerationProgress query.
+backfill-moderation:
+  just temporal workflow start --task-queue background --type backfillModerationWorkflow --workflow-id backfill-moderation --input '{}'
+
 # Re-run the summarize activity against the LLM-seeded uploads using whatever
 # OUTLINE annotations are currently in the DB, then re-embed the resulting
 # summary + searchSummary. Use this when the summarize prompt changes (e.g.

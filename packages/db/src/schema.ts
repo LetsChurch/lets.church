@@ -176,6 +176,18 @@ export const UploadLicense = pgEnum('upload_license', [
   'CC0',
 ]);
 
+// Lifecycle of an automated moderation screen (see upload_moderation).
+//   CLEAR      screened, not flagged
+//   PENDING    flagged, waiting for an admin
+//   DISMISSED  an admin found it compliant
+//   ACTIONED   an admin confirmed a violation (and may have made it private)
+export const UploadModerationStatus = pgEnum('upload_moderation_status', [
+  'CLEAR',
+  'PENDING',
+  'DISMISSED',
+  'ACTIONED',
+]);
+
 export const UploadVisibility = pgEnum('upload_visibility', [
   'PUBLIC',
   'PRIVATE',
@@ -1415,6 +1427,13 @@ export const Channel = pgTable(
     rssUrl: text('rss_url'),
     approvedById: uuid('approved_by_id'),
     approvedAt: timestamp('approved_at', { precision: 3 }),
+    // Set by site admins only: the automatic post-transcribe moderation
+    // screen skips this channel's uploads (e.g. an admin's research channel
+    // that collects material the policy prohibits). The library backfill and
+    // an admin's manual re-screen still cover it.
+    excludeFromModeration: boolean('exclude_from_moderation')
+      .notNull()
+      .default(false),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 })
       .notNull()
@@ -1790,6 +1809,9 @@ export const UploadRecord = pgTable(
     creationRequestFingerprint: text('creation_request_fingerprint'),
     title: text('title'),
     description: text('description'),
+    // When an editor last changed the title or description. Moderation
+    // treats it as new content, like a new transcript.
+    metadataEditedAt: timestamp('metadata_edited_at', { precision: 3 }),
     appUserId: uuid('app_user_id').notNull(),
     license: UploadLicense('license').notNull(),
     channelId: uuid('channel_id').notNull(),
@@ -2216,6 +2238,71 @@ export const Annotation = pgTable(
       Annotation.paragraphId,
       Annotation.kind,
     ),
+  }),
+);
+
+// One automated moderation screen per upload, against the Terms and the
+// Statement of Theology. `moderateUploadWorkflow` writes the Jev screen
+// (decision + per-policy-area probabilities); when that flags the upload it
+// adds an LLM second opinion (`llm*`) and the row waits in the admin queue
+// (`status = PENDING`). The automatic post-transcribe run skips uploads the
+// current policy already screened since their latest transcript; an admin
+// re-screen replaces the screen, the LLM judgement and any review.
+// `policyVersion` is a hash of the policy text, so screens from an older
+// policy can be told apart.
+export const UploadModeration = pgTable(
+  'upload_moderation',
+  {
+    uploadRecordId: uuid('upload_record_id').primaryKey(),
+    status: UploadModerationStatus('status').notNull(),
+    policyVersion: text('policy_version').notNull(),
+    screenModel: text('screen_model').notNull(),
+    // 'allow' | 'review' | 'reject'
+    screenDecision: text('screen_decision').notNull(),
+    screenDecisionProbabilities: jsonb('screen_decision_probabilities')
+      .$type<Record<string, number>>()
+      .notNull(),
+    // Policy area id -> probability of a violation (max over chunks).
+    screenAreas: jsonb('screen_areas')
+      .$type<Record<string, number>>()
+      .notNull(),
+    screenChunks: integer('screen_chunks').notNull(),
+    screenedAt: timestamp('screened_at', { precision: 3 }).notNull(),
+    llmModel: text('llm_model'),
+    // 'allow' | 'review' | 'reject'
+    llmDecision: text('llm_decision'),
+    llmAreas: jsonb('llm_areas').$type<string[]>(),
+    llmConfidence: doublePrecision('llm_confidence'),
+    llmRationale: text('llm_rationale'),
+    llmEvidence: text('llm_evidence'),
+    llmJudgedAt: timestamp('llm_judged_at', { precision: 3 }),
+    reviewedById: uuid('reviewed_by_id'),
+    reviewedAt: timestamp('reviewed_at', { precision: 3 }),
+    reviewNote: text('review_note'),
+    // When the site admin was last emailed about this upload, so it's
+    // announced once between admin decisions and alerts can be capped.
+    alertedAt: timestamp('alerted_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (UploadModeration) => ({
+    upload_moderation_uploadRecord_fkey: foreignKey({
+      name: 'upload_moderation_uploadRecord_fkey',
+      columns: [UploadModeration.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    upload_moderation_reviewedBy_fkey: foreignKey({
+      name: 'upload_moderation_reviewedBy_fkey',
+      columns: [UploadModeration.reviewedById],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    upload_moderation_status_screened_at_idx: index(
+      'upload_moderation_status_screened_at_idx',
+    ).on(UploadModeration.status, UploadModeration.screenedAt),
   }),
 );
 

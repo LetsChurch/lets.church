@@ -1,0 +1,1 @@
+ALTER TABLE "upload_moderation" ADD COLUMN "alerted_at" timestamp (3);

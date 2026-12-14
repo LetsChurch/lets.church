@@ -1,6 +1,8 @@
 import {
   IconCheck,
   IconSearch,
+  IconShield,
+  IconShieldOff,
   IconTrash,
   IconUsers,
   IconVideo,
@@ -23,6 +25,7 @@ import {
   Text,
   TextInput,
   Title,
+  Tooltip,
 } from '@/components/ui';
 import { notifications } from '@/components/ui/notifications';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
@@ -116,6 +119,30 @@ function ChannelApprovalsPage() {
         notifications.show({
           title: 'Error',
           message: 'Failed to approve channel',
+          color: 'red',
+        });
+      },
+    }),
+  );
+
+  const moderationExclusionMutation = useMutation(
+    trpc.dashboard.admin.moderation.setChannelExclusion.mutationOptions({
+      onSuccess: (_data, vars) => {
+        notifications.show({
+          title: 'Success',
+          message: vars.exclude
+            ? 'New uploads in this channel will skip the moderation screen'
+            : 'New uploads in this channel will be screened again',
+          color: 'green',
+        });
+        queryClient.invalidateQueries({
+          queryKey: trpc.dashboard.admin.getAllChannels.queryKey(),
+        });
+      },
+      onError: (error) => {
+        notifications.show({
+          title: 'Error',
+          message: error.message,
           color: 'red',
         });
       },
@@ -300,6 +327,16 @@ function ChannelApprovalsPage() {
                             Pending
                           </Badge>
                         )}
+                        {channel.excludeFromModeration ? (
+                          <Badge
+                            color="gray"
+                            variant="light"
+                            size="sm"
+                            className="ml-1.5"
+                          >
+                            Not moderated
+                          </Badge>
+                        ) : null}
                       </Table.Td>
                       <Table.Td>
                         <Badge
@@ -367,6 +404,41 @@ function ChannelApprovalsPage() {
                               <IconCheck size={14} />
                             </ActionIcon>
                           ) : null}
+                          <Tooltip
+                            label={
+                              channel.excludeFromModeration
+                                ? 'Screen new uploads again'
+                                : 'Exclude from the moderation screen'
+                            }
+                          >
+                            <ActionIcon
+                              color="gray"
+                              variant="light"
+                              size="sm"
+                              onClick={() =>
+                                moderationExclusionMutation.mutate({
+                                  channelId: channel.id,
+                                  exclude: !channel.excludeFromModeration,
+                                })
+                              }
+                              loading={
+                                moderationExclusionMutation.isPending &&
+                                moderationExclusionMutation.variables
+                                  ?.channelId === channel.id
+                              }
+                              aria-label={
+                                channel.excludeFromModeration
+                                  ? 'Screen new uploads again'
+                                  : 'Exclude from the moderation screen'
+                              }
+                            >
+                              {channel.excludeFromModeration ? (
+                                <IconShield size={14} />
+                              ) : (
+                                <IconShieldOff size={14} />
+                              )}
+                            </ActionIcon>
+                          </Tooltip>
                           <ActionIcon
                             color="red"
                             variant="light"

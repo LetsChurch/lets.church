@@ -157,6 +157,7 @@ import {
 import { authProcedure, router } from '../../trpc';
 import { newsletterListsRouter } from '../newsletter-lists';
 import { adminLinkSuggestionsRouter } from './admin-link-suggestions';
+import { adminModerationRouter } from './admin-moderation';
 import { adminStorageRouter } from './admin-storage';
 import { deleteUserAccount } from './delete-user';
 import { getDuplicateUploads } from './duplicate-uploads';
@@ -965,6 +966,7 @@ export const adminRouter = router({
             avatarPath: true,
             avatarLocation: true,
             visibility: true,
+            excludeFromModeration: true,
           },
           where: whereCondition ? () => whereCondition : undefined,
           with: {
@@ -5104,6 +5106,7 @@ export const adminRouter = router({
   newsletterLists: newsletterListsRouter,
   storage: adminStorageRouter,
   linkSuggestions: adminLinkSuggestionsRouter,
+  moderation: adminModerationRouter,
 
   getReindexStatus: adminProcedure.query(async () => {
     const kinds: ReindexKind[] = [

@@ -101,6 +101,9 @@ function AdminPage() {
   const { data: failedSummariesCount, isLoading: isLoadingFailedSummaries } =
     useQuery(trpc.dashboard.admin.getFailedSummariesCount.queryOptions());
 
+  const { data: moderationPendingCount, isLoading: isLoadingModeration } =
+    useQuery(trpc.dashboard.admin.moderation.pendingCount.queryOptions());
+
   const { data: deletingUploadsCount, isLoading: isLoadingDeleting } = useQuery(
     trpc.dashboard.admin.getDeletingUploadsCount.queryOptions(),
   );
@@ -476,6 +479,26 @@ function AdminPage() {
             </div>
             <Text size="sm" c="dimmed">
               Uploads where both primary and fallback summarize models failed
+            </Text>
+          </div>
+        </Link>
+        <Link to="/dashboard/admin/moderation" className="block">
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Moderation</Text>
+              {isLoadingModeration ? (
+                <Loader size="xs" />
+              ) : (
+                <Badge
+                  color={moderationPendingCount ? 'orange' : 'green'}
+                  size="sm"
+                >
+                  {moderationPendingCount ? moderationPendingCount : 'None'}
+                </Badge>
+              )}
+            </div>
+            <Text size="sm" c="dimmed">
+              Uploads the policy screen flagged, with a second opinion
             </Text>
           </div>
         </Link>

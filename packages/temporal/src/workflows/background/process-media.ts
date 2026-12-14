@@ -44,6 +44,7 @@ import { inheritPriority } from '../priority';
 import { annotateTranscriptWorkflow } from './annotate-transcript';
 import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
+import { moderateUploadWorkflow } from './moderate-upload';
 import { moveUploadRecordWorkflow } from './storage-move';
 import { summarizeUploadWorkflow } from './summarize-upload';
 import { isUploadDeletedFailure, uploadIsDeleted } from './upload-deleted';
@@ -272,6 +273,10 @@ export async function processMediaWorkflow(
   // An audio recording with metadata `data` streams is audio, not video: no
   // thumbnails or storyboard, which have no picture to take.
   const ignoreDataStreams = patched('audio-file-ignores-data-streams-v1');
+  // Screen each newly transcribed upload against the moderation policy.
+  const moderateAfterTranscribe = patched(
+    'moderate-upload-after-transcribe-v1',
+  );
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
   // search attributes automatically — see handle-multipart-media-upload.ts
@@ -463,6 +468,47 @@ export async function processMediaWorkflow(
       }
     }
 
+    // Detached: Jev screens in seconds, but a flagged upload's second opinion
+    // runs on Flex and can wait hours for capacity. Moderation only queues
+    // uploads for admins, so it must never hold up or fail processing.
+    const startModerationScreen = async (
+      trigger: 'on-transcribe' | 'on-no-audio',
+    ) => {
+      try {
+        await startChild(moderateUploadWorkflow, {
+          // One per processing run (stable across this run's retries, new
+          // for every reprocess): an earlier run's second opinion can hold
+          // its id for up to a day on Flex, and a re-transcription of the
+          // same file (a language override, a retry) still has to be
+          // screened. Concurrent screens are safe: a second opinion only
+          // attaches to the screen it was made for.
+          workflowId: `moderateUpload:${trigger}:${workflowInfo().firstExecutionRunId}`,
+          // The content was just written, so screen it even if an earlier
+          // screen looks current, and tell the site admin if it's flagged.
+          args: [targetId, { refresh: true, notify: true }],
+          taskQueue: BACKGROUND_QUEUE,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          priority: inheritChildPriority
+            ? inheritPriority()
+            : { priorityKey: PRIORITY_USER },
+          typedSearchAttributes: childSearchAttrs,
+          ...staticMeta({ summary: 'Moderation screen', links }),
+        });
+      } catch (err) {
+        if (CancellationScope.current().consideredCancelled) throw err;
+        if (
+          !(err instanceof Error) ||
+          err.name !== 'WorkflowExecutionAlreadyStartedError'
+        ) {
+          log.warn('Could not start moderation screen', {
+            uploadRecordId: targetId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    };
+
     if (hasNoAudio) {
       // Only once the new file is transcoded, like storeTranscriptParagraphs
       // below: until then the record still plays the old one. Media replaced
@@ -484,6 +530,11 @@ export async function processMediaWorkflow(
         transcribingProgress: 1,
         probe: probeRes,
       });
+      // With no transcript, the screen reads the title and description.
+      // (The same patch as the transcribe path: both shipped together.)
+      if (moderateAfterTranscribe) {
+        await startModerationScreen('on-no-audio');
+      }
     }
 
     if (transcribePromise) {
@@ -535,6 +586,13 @@ export async function processMediaWorkflow(
       }
 
       setCurrentDetails('Summarizing');
+      if (moderateAfterTranscribe) {
+        // Started after annotate (which writes the English translation of
+        // non-English transcripts that the screen reads) and before
+        // summarize, so a summarize failure can't skip it.
+        await startModerationScreen('on-transcribe');
+      }
+
       await executeChild(summarizeUploadWorkflow, {
         workflowId: `summarizeUpload:on-transcribe:${s3UploadKey}`,
         args: [targetId, { embedParagraphs: true }],

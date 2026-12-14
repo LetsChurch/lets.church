@@ -72,6 +72,7 @@ export RCLONE_CONFIG_MAPTILES_ENDPOINT=
 export RCLONE_CONFIG_MAPTILES_ACCESS_KEY_ID=
 export RCLONE_CONFIG_MAPTILES_SECRET_ACCESS_KEY=
 
+# Receives admin notifications, including uploads waiting for moderation review.
 export ADMIN_EMAIL=admin@example.com
 
 # PagerDuty Events API v2 routing key (optional; unset = no PagerDuty alerts)
@@ -92,6 +93,10 @@ export POSTHOG_AI_CAPTURE_CONTENT=false
 # export OPENROUTER_SUMMARY_FALLBACK_MODEL=anthropic/claude-haiku-4-5
 # Optional summary-model override. Default is openai/gpt-6-luna.
 # export OPENROUTER_SUMMARY_MODEL=openai/gpt-6-luna
+
+# Upload moderation (docs/upload-moderation-eval.md). TypeSafe's Jev screens
+# uploads against the Terms and Statement of Theology; unset skips the screen.
+export TYPESAFE_AI_API_KEY=
 
 # Mux live streaming API token (Settings -> Access Tokens in the Mux dashboard).
 # Grant it both Mux Video AND Mux System permissions — the mux-webhooks

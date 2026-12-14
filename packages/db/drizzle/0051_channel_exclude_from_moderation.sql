@@ -1,0 +1,1 @@
+ALTER TABLE "channel" ADD COLUMN "exclude_from_moderation" boolean DEFAULT false NOT NULL;

@@ -51,3 +51,12 @@ export const {
   ...FLEX_ACTIVITY_OPTIONS,
   heartbeatTimeout: '5 minutes',
 });
+
+// The moderation second opinion is advisory and only for flagged uploads, so
+// a day of Flex retries is plenty; the upload is already in the admin queue.
+export const { judgeUploadModeration: judgeUploadModerationFlex } =
+  proxyActivities<typeof backgroundActivities>({
+    ...FLEX_ACTIVITY_OPTIONS,
+    scheduleToCloseTimeout: '1 day',
+    heartbeatTimeout: '5 minutes',
+  });

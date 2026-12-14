@@ -351,6 +351,34 @@
       "when": 1797079175970,
       "tag": "0049_upload_language_override",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1797264467481,
+      "tag": "0050_upload_moderation",
+      "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1797266388187,
+      "tag": "0051_channel_exclude_from_moderation",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1797270442137,
+      "tag": "0052_upload_metadata_edited_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1797271418137,
+      "tag": "0053_upload_moderation_alerted_at",
+      "breakpoints": true
     }
   ]
 }

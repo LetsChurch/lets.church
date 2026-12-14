@@ -111,6 +111,18 @@ export const MODEL_PRICING: ModelPricing[] = [
     ],
   },
   {
+    // TypeSafe Jev decision model used for the upload moderation screen
+    // (util/jev.ts). Bills input only; output tokens are free.
+    model: 'typesafe/jev-1.14.0',
+    windows: [
+      {
+        effectiveFrom: '2026-12-14',
+        inputPerMTokens: 0.042,
+        outputPerMTokens: 0,
+      },
+    ],
+  },
+  {
     // Production embedding model (hardcoded in util/llm.ts).
     model: 'openai/text-embedding-3-small',
     windows: [

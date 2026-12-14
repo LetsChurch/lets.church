@@ -260,6 +260,8 @@ services:
       WEB_URL: ${HOST_WEB_URL}
       OPENAI_API_KEY: ${OPENAI_API_KEY}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      # Upload moderation screen (Jev); unset skips the screen.
+      TYPESAFE_AI_API_KEY: ${TYPESAFE_AI_API_KEY:-}
       OPENROUTER_SUMMARY_MODEL: ${OPENROUTER_SUMMARY_MODEL:-openai/gpt-6-luna}
       OPENROUTER_ANNOTATE_MODEL: ${OPENROUTER_ANNOTATE_MODEL:-openai/gpt-6-luna}
       OPENROUTER_ANNOTATE_FALLBACK_MODEL: ${OPENROUTER_ANNOTATE_FALLBACK_MODEL:-anthropic/claude-haiku-4-5}

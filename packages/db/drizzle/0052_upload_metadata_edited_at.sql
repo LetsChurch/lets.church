@@ -1,0 +1,1 @@
+ALTER TABLE "upload_record" ADD COLUMN "metadata_edited_at" timestamp (3);

@@ -72,6 +72,12 @@ export function makeAnnotateTranscriptWorkflowId(uploadRecordId: string) {
   return `annotateTranscript:${uploadRecordId}`;
 }
 
+// Per-upload moderation screen (`moderateUploadWorkflow`). No timestamp
+// suffix, so a second concurrent screen of the same upload is refused.
+export function makeModerateUploadWorkflowId(uploadRecordId: string) {
+  return `moderateUpload:${uploadRecordId}`;
+}
+
 export function makeUploadWorkflowId(s3UploadKey: string) {
   return `upload:${s3UploadKey}`;
 }

@@ -113,6 +113,7 @@ import { Route as MainDashboardAdminImportSourcesRouteImport } from './routes/_m
 import { Route as MainDashboardAdminLinkSuggestionsRouteImport } from './routes/_main/dashboard/admin_.link-suggestions'
 import { Route as MainDashboardAdminLlmEvalRouteImport } from './routes/_main/dashboard/admin_.llm-eval'
 import { Route as MainDashboardAdminMaintenanceRouteImport } from './routes/_main/dashboard/admin_/maintenance'
+import { Route as MainDashboardAdminModerationRouteImport } from './routes/_main/dashboard/admin_.moderation'
 import { Route as MainDashboardAdminNewsletterListsRouteImport } from './routes/_main/dashboard/admin_.newsletter-lists'
 import { Route as MainDashboardAdminOrganizationTagsRouteImport } from './routes/_main/dashboard/admin_.organization-tags'
 import { Route as MainDashboardAdminOrganizationsRouteImport } from './routes/_main/dashboard/admin_.organizations'
@@ -700,6 +701,12 @@ const MainDashboardAdminMaintenanceRoute =
     path: '/admin/maintenance',
     getParentRoute: () => MainDashboardRoute,
   } as any)
+const MainDashboardAdminModerationRoute =
+  MainDashboardAdminModerationRouteImport.update({
+    id: '/admin_/moderation',
+    path: '/admin/moderation',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
 const MainDashboardAdminNewsletterListsRoute =
   MainDashboardAdminNewsletterListsRouteImport.update({
     id: '/admin_/newsletter-lists',
@@ -1020,6 +1027,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/admin/link-suggestions': typeof MainDashboardAdminLinkSuggestionsRoute
   '/dashboard/admin/llm-eval': typeof MainDashboardAdminLlmEvalRoute
   '/dashboard/admin/maintenance': typeof MainDashboardAdminMaintenanceRoute
+  '/dashboard/admin/moderation': typeof MainDashboardAdminModerationRoute
   '/dashboard/admin/newsletter-lists': typeof MainDashboardAdminNewsletterListsRoute
   '/dashboard/admin/organization-tags': typeof MainDashboardAdminOrganizationTagsRoute
   '/dashboard/admin/organizations': typeof MainDashboardAdminOrganizationsRoute
@@ -1159,6 +1167,7 @@ export interface FileRoutesByTo {
   '/dashboard/admin/link-suggestions': typeof MainDashboardAdminLinkSuggestionsRoute
   '/dashboard/admin/llm-eval': typeof MainDashboardAdminLlmEvalRoute
   '/dashboard/admin/maintenance': typeof MainDashboardAdminMaintenanceRoute
+  '/dashboard/admin/moderation': typeof MainDashboardAdminModerationRoute
   '/dashboard/admin/newsletter-lists': typeof MainDashboardAdminNewsletterListsRoute
   '/dashboard/admin/organization-tags': typeof MainDashboardAdminOrganizationTagsRoute
   '/dashboard/admin/organizations': typeof MainDashboardAdminOrganizationsRoute
@@ -1302,6 +1311,7 @@ export interface FileRoutesById {
   '/_main/dashboard/admin_/link-suggestions': typeof MainDashboardAdminLinkSuggestionsRoute
   '/_main/dashboard/admin_/llm-eval': typeof MainDashboardAdminLlmEvalRoute
   '/_main/dashboard/admin_/maintenance': typeof MainDashboardAdminMaintenanceRoute
+  '/_main/dashboard/admin_/moderation': typeof MainDashboardAdminModerationRoute
   '/_main/dashboard/admin_/newsletter-lists': typeof MainDashboardAdminNewsletterListsRoute
   '/_main/dashboard/admin_/organization-tags': typeof MainDashboardAdminOrganizationTagsRoute
   '/_main/dashboard/admin_/organizations': typeof MainDashboardAdminOrganizationsRoute
@@ -1445,6 +1455,7 @@ export interface FileRouteTypes {
     | '/dashboard/admin/link-suggestions'
     | '/dashboard/admin/llm-eval'
     | '/dashboard/admin/maintenance'
+    | '/dashboard/admin/moderation'
     | '/dashboard/admin/newsletter-lists'
     | '/dashboard/admin/organization-tags'
     | '/dashboard/admin/organizations'
@@ -1584,6 +1595,7 @@ export interface FileRouteTypes {
     | '/dashboard/admin/link-suggestions'
     | '/dashboard/admin/llm-eval'
     | '/dashboard/admin/maintenance'
+    | '/dashboard/admin/moderation'
     | '/dashboard/admin/newsletter-lists'
     | '/dashboard/admin/organization-tags'
     | '/dashboard/admin/organizations'
@@ -1726,6 +1738,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/admin_/link-suggestions'
     | '/_main/dashboard/admin_/llm-eval'
     | '/_main/dashboard/admin_/maintenance'
+    | '/_main/dashboard/admin_/moderation'
     | '/_main/dashboard/admin_/newsletter-lists'
     | '/_main/dashboard/admin_/organization-tags'
     | '/_main/dashboard/admin_/organizations'
@@ -2538,6 +2551,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardAdminMaintenanceRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/admin_/moderation': {
+      id: '/_main/dashboard/admin_/moderation'
+      path: '/admin/moderation'
+      fullPath: '/dashboard/admin/moderation'
+      preLoaderRoute: typeof MainDashboardAdminModerationRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
     '/_main/dashboard/admin_/newsletter-lists': {
       id: '/_main/dashboard/admin_/newsletter-lists'
       path: '/admin/newsletter-lists'
@@ -2849,6 +2869,7 @@ interface MainDashboardRouteChildren {
   MainDashboardAdminLinkSuggestionsRoute: typeof MainDashboardAdminLinkSuggestionsRoute
   MainDashboardAdminLlmEvalRoute: typeof MainDashboardAdminLlmEvalRoute
   MainDashboardAdminMaintenanceRoute: typeof MainDashboardAdminMaintenanceRoute
+  MainDashboardAdminModerationRoute: typeof MainDashboardAdminModerationRoute
   MainDashboardAdminNewsletterListsRoute: typeof MainDashboardAdminNewsletterListsRoute
   MainDashboardAdminOrganizationTagsRoute: typeof MainDashboardAdminOrganizationTagsRoute
   MainDashboardAdminOrganizationsRoute: typeof MainDashboardAdminOrganizationsRoute
@@ -2920,6 +2941,7 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
     MainDashboardAdminLinkSuggestionsRoute,
   MainDashboardAdminLlmEvalRoute: MainDashboardAdminLlmEvalRoute,
   MainDashboardAdminMaintenanceRoute: MainDashboardAdminMaintenanceRoute,
+  MainDashboardAdminModerationRoute: MainDashboardAdminModerationRoute,
   MainDashboardAdminNewsletterListsRoute:
     MainDashboardAdminNewsletterListsRoute,
   MainDashboardAdminOrganizationTagsRoute:

@@ -43,6 +43,10 @@ const env = z
     OPENROUTER_ANNOTATE_FALLBACK_MODEL: z
       .string()
       .default('anthropic/claude-haiku-4-5'),
+    // Second opinion on uploads the Jev moderation screen flags (see
+    // activities/background/moderate-upload.ts). Runs on OpenAI Flex.
+    OPENROUTER_MODERATION_MODEL:
+      openaiProductionModel.default('openai/gpt-6-luna'),
     // The summary fallback remains live through OpenRouter. Separate config
     // lets operators choose a different model for the shorter summary task.
     OPENROUTER_SUMMARY_FALLBACK_MODEL: z
@@ -67,6 +71,7 @@ const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   summarizeUpload: true,
   translateTranscript: true,
   translateUploadMetadata: true,
+  judgeUploadModeration: true,
 };
 // Activities whose calls send a whole transcript and can take more than the
 // 5 minutes Node's fetch allows (see llm-fetch): the Flex activities, the
@@ -130,6 +135,7 @@ export function stripOpenaiPrefix(model: string): string {
 // new output. Override via `OPENROUTER_SUMMARY_MODEL` when needed.
 export const SUMMARY_MODEL = env.OPENROUTER_SUMMARY_MODEL;
 export const ANNOTATE_MODEL = env.OPENROUTER_ANNOTATE_MODEL;
+export const MODERATION_MODEL = env.OPENROUTER_MODERATION_MODEL;
 // Tuned for gpt-6-luna: on a 235-sermon sample, high effort improved headings
 // and nearly doubled Scripture-allusion recall at the same precision and
 // content-filter rate, for ~35% more annotate cost. Revisit when
