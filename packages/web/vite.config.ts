@@ -58,6 +58,10 @@ const serverExternals = [
   // Its PDF engine (@react-pdf/pdfkit) loads standard fonts through package
   // `imports` subpaths (#standard-fonts/…) that break once bundled.
   '@react-pdf/renderer',
+  // Its certificate library (@peculiar/x509) needs the reflect-metadata
+  // polyfill loaded before tsyringe, an order bundling doesn't keep: every
+  // request then fails.
+  '@simplewebauthn/server',
   'argon2',
   'blurhash',
   'execa',
