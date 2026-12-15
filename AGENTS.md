@@ -84,6 +84,41 @@ Kubernetes rollout. (temporalio/sdk-typescript#2098.)
   `pnpm --filter @letschurch/web run build` (not just `check:ts`) and confirm no
   extensionless `@temporalio/*` import landed in `.output/server`.
 
+# Adding or upgrading a server dependency (boot the built server)
+
+Nitro bundles almost every server dependency of `packages/web` and
+`packages/lets.bible` into `.output`, and some packages break when bundled.
+Type checks, tests, the dev server and even `vite build` all still pass, and CI
+builds the server but never starts it, so the first failure is a production pod
+returning 500 on every route.
+
+**After adding or upgrading a package that server code imports, directly or
+through a workspace package, build that app, start it, and use it:**
+
+1. `pnpm --filter <app> run build`, then `pnpm --filter <app> run start` with
+   the app's dev environment set.
+2. Request a normal page, then something that calls the new package. A page
+   that loads shows the server starts, not that the package works.
+
+Look through the package **and its transitive dependencies** (`pnpm why`, the
+lockfile) for these signs that it won't survive bundling:
+
+- **Import order matters:** a bare `import 'reflect-metadata'` or other
+  polyfill, or decorators and dependency injection (`tsyringe`, `inversify`).
+  Bundling can run the code that needs the polyfill first. This is how
+  `@simplewebauthn/server` (through `@peculiar/x509`) broke.
+- **Native code:** `.node` files, `node-gyp`, per-platform optional
+  dependencies (`sharp`, `argon2`).
+- **Files read or loaded at runtime:** `__dirname`, `import.meta.url`, worker
+  threads, fonts, templates, dynamic `require`/`import`, `package.json`
+  `imports` subpaths (`pino`, `html-minifier`, `@react-pdf/renderer`).
+
+If the built server fails, add the package to `serverExternals` in
+`packages/web/vite.config.ts` with a comment saying why, and declare it in web's
+`package.json` if only a workspace package imports it. lets.bible has no such
+list yet; copy web's `ssr.external` + `traceDeps` setup if it needs one. Don't
+add packages to the list just in case.
+
 # UI components & accessibility
 
 Accessibility and solid foundations are a priority. Reach for **Base UI**
