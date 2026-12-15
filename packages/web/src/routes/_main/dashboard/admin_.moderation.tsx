@@ -1,10 +1,14 @@
 import {
   IconCheck,
+  IconChevronDown,
+  IconChevronRight,
   IconExternalLink,
   IconEyeOff,
   IconFlag,
   IconRefresh,
   IconRotate,
+  IconSearch,
+  IconX,
 } from '@tabler/icons-react';
 import {
   useMutation,
@@ -12,10 +16,27 @@ import {
   useQueryClient,
   useSuspenseQuery,
 } from '@tanstack/react-query';
-import { createFileRoute, Link, redirect } from '@tanstack/react-router';
+import {
+  createFileRoute,
+  Link,
+  redirect,
+  useLocation,
+  useRouter,
+} from '@tanstack/react-router';
+import {
+  type ColumnDef,
+  type ColumnFiltersState,
+  type ExpandedState,
+  functionalUpdate,
+  getCoreRowModel,
+  type SortingState,
+  type Table as TanStackTable,
+  useReactTable,
+} from '@tanstack/react-table';
 import type { inferRouterOutputs } from '@trpc/server';
-import { useEffect, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
+import { DataTableView } from '@/components/dashboard/data-table';
 import {
   ActionIcon,
   Badge,
@@ -25,48 +46,50 @@ import {
   Tabs,
   Text,
   Textarea,
+  TextInput,
   Title,
   Tooltip,
 } from '@/components/ui';
 import { modals } from '@/components/ui/confirm-modal';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
+import {
+  AREA_PROBABILITY_THRESHOLD,
+  type ModerationSearch,
+  moderationSearchSchema,
+  type ModerationStatus,
+  moderationStatusSchema,
+} from '@/schemas/dashboard/moderation';
 import { useTRPC } from '@/trpc/react';
 import type { AppRouter } from '@/trpc/types';
 import { formatDate } from '@/util/format';
 
-type Status = 'PENDING' | 'DISMISSED' | 'ACTIONED' | 'CLEAR';
-const STATUSES: ReadonlyArray<{ value: Status; label: string }> = [
+const STATUSES: ReadonlyArray<{ value: ModerationStatus; label: string }> = [
   { value: 'PENDING', label: 'Needs review' },
   { value: 'ACTIONED', label: 'Confirmed' },
   { value: 'DISMISSED', label: 'Dismissed' },
   { value: 'CLEAR', label: 'Clear' },
 ];
 
-function isStatus(value: unknown): value is Status {
-  return STATUSES.some((s) => s.value === value);
+type Kind = NonNullable<ModerationSearch['kind']>;
+
+/** What the list procedures take, from the page's URL. */
+function listInput(search: ModerationSearch) {
+  const { kind: _kind, visibility: _visibility, ...filters } = search;
+  return {
+    ...filters,
+    status: search.status ?? ('PENDING' as const),
+    page: search.page ?? 1,
+  };
 }
 
-type Kind = 'uploads' | 'comments';
-
-function isKind(value: unknown): value is Kind {
-  return value === 'uploads' || value === 'comments';
+function uploadListInput(search: ModerationSearch) {
+  return { ...listInput(search), visibility: search.visibility };
 }
 
 export const Route = createFileRoute('/_main/dashboard/admin_/moderation')({
   component: ModerationPage,
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { kind?: Kind; status?: Status; page?: number } => {
-    const page = Number(search.page);
-    return {
-      kind:
-        isKind(search.kind) && search.kind !== 'uploads'
-          ? search.kind
-          : undefined,
-      status: isStatus(search.status) ? search.status : undefined,
-      page: Number.isInteger(page) && page > 1 ? page : undefined,
-    };
-  },
+  validateSearch: (search: Record<string, unknown>): ModerationSearch =>
+    moderationSearchSchema.parse(search),
   beforeLoad: async ({ context }) => {
     const hasSession = await context.queryClient.fetchQuery(
       context.trpc.common.hasValidSession.queryOptions(),
@@ -81,22 +104,19 @@ export const Route = createFileRoute('/_main/dashboard/admin_/moderation')({
       throw redirect({ to: '/dashboard' });
     }
   },
-  loaderDeps: ({ search }) => ({
-    kind: search.kind ?? 'uploads',
-    status: search.status ?? 'PENDING',
-    page: search.page ?? 1,
-  }),
+  loaderDeps: ({ search }) => search,
   loader: async ({ context: { queryClient, trpc }, deps }) => {
-    const { kind, ...input } = deps;
-    if (kind === 'comments') {
-      await queryClient.ensureQueryData(
-        trpc.dashboard.admin.moderation.commentList.queryOptions(input),
-      );
-    } else {
-      await queryClient.ensureQueryData(
-        trpc.dashboard.admin.moderation.list.queryOptions(input),
-      );
-    }
+    const { moderation } = trpc.dashboard.admin;
+    await Promise.all([
+      queryClient.ensureQueryData(moderation.areas.queryOptions()),
+      deps.kind === 'comments'
+        ? queryClient.ensureQueryData(
+            moderation.commentList.queryOptions(listInput(deps)),
+          )
+        : queryClient.ensureQueryData(
+            moderation.list.queryOptions(uploadListInput(deps)),
+          ),
+    ]);
     return {
       backNavigation: { label: 'Admin', to: '/dashboard/admin' },
     };
@@ -107,8 +127,10 @@ type ModerationOutputs =
   inferRouterOutputs<AppRouter>['dashboard']['admin']['moderation'];
 type Item = ModerationOutputs['list']['items'][number];
 type CommentItem = ModerationOutputs['commentList']['items'][number];
-type ListData = {
-  counts: Record<Status, number>;
+type ListData<TItem> = {
+  items: TItem[];
+  counts: Record<ModerationStatus, number>;
+  pageSize: number;
   totalPages: number;
 };
 
@@ -192,30 +214,269 @@ function ModerationPage() {
 }
 
 /**
- * The status tabs, empty state and pagination around one queue's cards.
- * Resolving the last item on the last page shrinks the list under the
- * current page, so it moves back to the last page that has items.
+ * The search params being navigated to. `Route.useSearch()` lags until the
+ * new list has loaded, so a second change made from it would undo the first.
  */
-function QueueFrame({
-  data,
-  noun,
-  children,
+function useLatestSearch(): ModerationSearch {
+  const rendered = Route.useSearch();
+  const location = useLocation();
+  return location.pathname === Route.fullPath
+    ? moderationSearchSchema.parse(location.search)
+    : rendered;
+}
+
+/** Change some of the filters, going back to the first page. */
+function useSetFilters() {
+  const navigate = Route.useNavigate();
+  return (patch: ModerationSearch) =>
+    navigate({
+      search: (prev) => ({ ...prev, ...patch, page: undefined }),
+      replace: true,
+      resetScroll: false,
+    });
+}
+
+/**
+ * The search box's text, which reaches the URL shortly after typing stops.
+ *
+ * The rendered URL lags a navigation until its data has loaded, so this
+ * follows navigations as they start. Otherwise a search still waiting could
+ * undo one, or the box could keep text that no longer applies.
+ */
+function useSearchDraft() {
+  const router = useRouter();
+  const setFilters = useSetFilters();
+  const { q = '', kind = 'uploads' } = Route.useSearch();
+  const [draft, setDraft] = useState(q);
+  const committed = useRef(q);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  const reset = (value: string) => {
+    clearTimeout(timer.current);
+    committed.current = value;
+    setDraft(value);
+  };
+
+  useEffect(
+    () =>
+      router.subscribe('onBeforeNavigate', ({ toLocation }) => {
+        const to = moderationSearchSchema.parse(toLocation.search);
+        if (
+          toLocation.pathname !== Route.fullPath ||
+          (to.kind ?? 'uploads') !== kind
+        ) {
+          // Leaving this queue: don't pull the admin back to it.
+          clearTimeout(timer.current);
+        } else if ((to.q ?? '') !== committed.current) {
+          // Not from typing here: the back button or a link.
+          reset(to.q ?? '');
+        }
+      }),
+    [router, kind],
+  );
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  const type = (next: string) => {
+    setDraft(next);
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => {
+      const query = next.trim();
+      if (query === committed.current) return;
+      committed.current = query;
+      void setFilters({ q: query || undefined });
+    }, 300);
+  };
+
+  return { draft, type, clear: () => reset('') };
+}
+
+const DECISION_OPTIONS = [
+  { value: 'reject', label: 'Reject' },
+  { value: 'review', label: 'Review' },
+  { value: 'allow', label: 'Allow' },
+] as const;
+
+const LLM_OPTIONS = [
+  ...DECISION_OPTIONS,
+  { value: 'none', label: 'None yet' },
+] as const;
+
+const VISIBILITY_OPTIONS = [
+  { value: 'PUBLIC', label: 'Public' },
+  { value: 'UNLISTED', label: 'Unlisted' },
+  { value: 'PRIVATE', label: 'Private or scheduled' },
+] as const;
+
+/** A queue's columns, with every policy area to filter by. */
+function useQueueColumns<TItem>(
+  build: (areas: PolicyAreas) => ColumnDef<TItem>[],
+) {
+  const trpc = useTRPC();
+  const { data: areas } = useSuspenseQuery(
+    trpc.dashboard.admin.moderation.areas.queryOptions(),
+  );
+  return useMemo(() => build(areas), [build, areas]);
+}
+
+/** The URL params filtered from a column's header; also those columns' ids. */
+const COLUMN_FILTERS = ['screen', 'llm', 'area', 'visibility'] as const;
+
+function QueueToolbar<TItem>({
+  table,
+  searchPlaceholder,
 }: {
-  data: ListData;
-  noun: string;
-  children: React.ReactNode;
+  table: TanStackTable<TItem>;
+  searchPlaceholder: string;
+}) {
+  const { q } = Route.useSearch();
+  const setFilters = useSetFilters();
+  const search = useSearchDraft();
+  // Listed here too: a header can be scrolled out of sight.
+  const active = table.getState().columnFilters.flatMap(({ id, value }) => {
+    const column = table.getColumn(id);
+    const filter = column?.columnDef.meta?.filter;
+    if (!column || !filter) return [];
+    const option = filter.options.find((o) => o.value === value);
+    return [{ column, label: `${filter.label}: ${option?.label ?? value}` }];
+  });
+  return (
+    <div className="flex w-full flex-wrap items-center gap-2">
+      <TextInput
+        aria-label={`Search by ${searchPlaceholder.toLowerCase()}`}
+        type="search"
+        value={search.draft}
+        onChange={(event) => search.type(event.currentTarget.value)}
+        maxLength={200}
+        placeholder={searchPlaceholder}
+        leftSection={<IconSearch aria-hidden="true" size={16} />}
+        className="bg-dashboard-surface"
+        wrapperClassName="w-full sm:w-80"
+      />
+      {active.map(({ column, label }) => (
+        <Button
+          key={column.id}
+          variant="light"
+          size="xs"
+          aria-label={`Remove filter ${label}`}
+          rightSection={<IconX size={12} />}
+          onClick={() => column.setFilterValue(undefined)}
+        >
+          {label}
+        </Button>
+      ))}
+      {q || active.length > 0 ? (
+        <Button
+          variant="subtle"
+          size="xs"
+          onClick={() => {
+            search.clear();
+            void setFilters({
+              q: undefined,
+              screen: undefined,
+              llm: undefined,
+              area: undefined,
+              visibility: undefined,
+            });
+          }}
+        >
+          Clear filters
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
+type NoteDraft = { note: string; setNote: (note: string) => void };
+
+/**
+ * The status tabs, filters, table and pagination of one queue. The server
+ * filters, sorts and paginates, all from the URL; a row expands to its review.
+ */
+function ModerationTable<TItem>({
+  data,
+  columns,
+  noun,
+  searchPlaceholder,
+  getRowId,
+  renderDetail,
+}: {
+  data: ListData<TItem>;
+  columns: ColumnDef<TItem>[];
+  noun: 'upload' | 'comment';
+  searchPlaceholder: string;
+  getRowId: (item: TItem) => string;
+  renderDetail: (item: TItem, note: NoteDraft) => ReactNode;
 }) {
   const navigate = Route.useNavigate();
-  const { kind, status = 'PENDING', page = 1 } = Route.useSearch();
+  const setFilters = useSetFilters();
+  const search = Route.useSearch();
+  const { status = 'PENDING', page = 1 } = search;
+  const latest = useLatestSearch();
+  const [expanded, setExpanded] = useState<ExpandedState>({});
+  // Kept here so closing a review doesn't lose what was typed in it.
+  const [notes, setNotes] = useState<Record<string, string>>({});
 
+  // Resolving the last item on the last page shrinks the list under the
+  // current page, so move back to the last page that has items.
   useEffect(() => {
     if (page > data.totalPages) {
       void navigate({
-        search: { kind, status, page: data.totalPages },
+        search: (prev) => ({ ...prev, page: data.totalPages }),
         replace: true,
       });
     }
-  }, [page, data.totalPages, kind, status, navigate]);
+  }, [page, data.totalPages, navigate]);
+
+  // Unsorted, the server lists what's waiting oldest first, and the rest by
+  // when they last changed, which has no column.
+  const sorting: SortingState = latest.sort
+    ? [{ id: latest.sort, desc: latest.dir === 'desc' }]
+    : status === 'PENDING'
+      ? [{ id: 'screenedAt', desc: false }]
+      : [];
+  const columnFilters: ColumnFiltersState = COLUMN_FILTERS.flatMap((id) =>
+    latest[id] ? [{ id, value: latest[id] }] : [],
+  );
+  const total = data.counts[status];
+
+  const table = useReactTable({
+    data: data.items,
+    columns,
+    getRowId,
+    getCoreRowModel: getCoreRowModel(),
+    getRowCanExpand: () => true,
+    // Keep reviews open when the list refreshes in the background.
+    autoResetExpanded: false,
+    manualFiltering: true,
+    manualPagination: true,
+    manualSorting: true,
+    enableMultiSort: false,
+    rowCount: total,
+    state: {
+      columnFilters,
+      expanded,
+      sorting,
+      pagination: { pageIndex: page - 1, pageSize: data.pageSize },
+    },
+    onColumnFiltersChange: (updater) => {
+      const next = new Map(
+        functionalUpdate(updater, columnFilters).map((f) => [f.id, f.value]),
+      );
+      const { screen, llm, area, visibility } = moderationSearchSchema.parse(
+        Object.fromEntries(next),
+      );
+      void setFilters({ screen, llm, area, visibility });
+    },
+    onExpandedChange: setExpanded,
+    onSortingChange: (updater) => {
+      const next = functionalUpdate(updater, sorting)[0];
+      const params = moderationSearchSchema.parse({
+        sort: next?.id,
+        dir: next ? (next.desc ? 'desc' : 'asc') : undefined,
+      });
+      void setFilters({ sort: params.sort, dir: params.dir });
+    },
+  });
 
   return (
     <>
@@ -223,11 +484,11 @@ function QueueFrame({
         value={status}
         onChange={(value) =>
           navigate({
-            search: {
-              kind,
-              status: isStatus(value) ? value : 'PENDING',
-              page: 1,
-            },
+            search: (prev) => ({
+              ...prev,
+              status: moderationStatusSchema.catch('PENDING').parse(value),
+              page: undefined,
+            }),
           })
         }
       >
@@ -255,69 +516,328 @@ function QueueFrame({
         </Tabs.List>
       </Tabs>
 
-      {data.counts[status] === 0 ? (
-        <Text ta="center" c="dimmed" className="py-12">
-          {status === 'PENDING'
-            ? 'Nothing waiting for review'
-            : `No ${noun} in this list`}
-        </Text>
-      ) : (
-        <ul className="flex flex-col gap-4">{children}</ul>
-      )}
-
-      {data.totalPages > 1 ? (
-        <div className="flex justify-center">
-          <Pagination
-            total={data.totalPages}
-            value={page}
-            onChange={(next) =>
-              navigate({ search: { kind, status, page: next } })
-            }
-          />
-        </div>
-      ) : null}
+      <DataTableView
+        table={table}
+        tableClassName="min-w-[60rem]"
+        toolbar={
+          <QueueToolbar table={table} searchPlaceholder={searchPlaceholder} />
+        }
+        emptyState={
+          search.q || columnFilters.length > 0
+            ? `No ${noun}s in this list match these filters`
+            : status === 'PENDING'
+              ? 'Nothing waiting for review'
+              : `No ${noun}s in this list`
+        }
+        renderExpanded={(row) =>
+          renderDetail(row.original, {
+            note: notes[row.id] ?? '',
+            setNote: (note) =>
+              setNotes((prev) => ({ ...prev, [row.id]: note })),
+          })
+        }
+        footer={
+          <>
+            <span aria-live="polite">
+              {total.toLocaleString()} {total === 1 ? noun : `${noun}s`}
+            </span>
+            <Pagination
+              total={data.totalPages}
+              value={page}
+              size="sm"
+              onChange={(next) =>
+                navigate({ search: (prev) => ({ ...prev, page: next }) })
+              }
+            />
+          </>
+        }
+      />
     </>
   );
 }
 
+/** The first column: opens a row's review, or every row's from the header. */
+function expandColumn<TItem>(
+  describe: (item: TItem) => string,
+): ColumnDef<TItem> {
+  return {
+    id: 'expand',
+    enableSorting: false,
+    header: ({ table }) => {
+      const open = table.getIsAllRowsExpanded();
+      return (
+        <ActionIcon
+          variant="subtle"
+          size="sm"
+          aria-label={open ? 'Close all reviews' : 'Open all reviews'}
+          aria-expanded={open}
+          onClick={() => table.toggleAllRowsExpanded(!open)}
+        >
+          {open ? (
+            <IconChevronDown size={16} />
+          ) : (
+            <IconChevronRight size={16} />
+          )}
+        </ActionIcon>
+      );
+    },
+    cell: ({ row }) => {
+      const open = row.getIsExpanded();
+      return (
+        <ActionIcon
+          variant="subtle"
+          size="sm"
+          aria-label={`Review ${describe(row.original)}`}
+          aria-expanded={open}
+          onClick={() => row.toggleExpanded()}
+        >
+          {open ? (
+            <IconChevronDown size={16} />
+          ) : (
+            <IconChevronRight size={16} />
+          )}
+        </ActionIcon>
+      );
+    },
+  };
+}
+
+type PolicyAreas = ModerationOutputs['areas'];
+
+/** The columns on the screen and second opinion, the same in both queues. */
+function verdictColumns<TItem extends Item | CommentItem>(
+  areas: PolicyAreas,
+): ColumnDef<TItem>[] {
+  return [
+    {
+      id: 'screen',
+      header: 'Screen',
+      // Most likely violations first.
+      sortDescFirst: true,
+      accessorFn: (item) => item.screenDecision,
+      meta: { filter: { label: 'Screen', options: DECISION_OPTIONS } },
+      cell: ({ row }) => (
+        <DecisionBadge decision={row.original.screenDecision} />
+      ),
+    },
+    {
+      id: 'llm',
+      header: 'Second opinion',
+      accessorFn: (item) => item.llmDecision,
+      enableSorting: false,
+      meta: { filter: { label: 'Second opinion', options: LLM_OPTIONS } },
+      cell: ({ row: { original: item } }) =>
+        item.llmJudgedAt ? (
+          <div className="flex items-center gap-2 whitespace-nowrap">
+            <DecisionBadge decision={item.llmDecision} />
+            {item.llmConfidence !== null ? (
+              <Text size="xs" c="dimmed">
+                {percent(item.llmConfidence)}
+              </Text>
+            ) : null}
+          </div>
+        ) : (
+          <Text size="xs" c="dimmed">
+            {item.status === 'CLEAR' ? 'Not needed' : 'Waiting'}
+          </Text>
+        ),
+    },
+    {
+      id: 'area',
+      header: 'Policy areas',
+      accessorFn: (item) => item.llmAreas,
+      enableSorting: false,
+      meta: {
+        filter: {
+          label: 'Policy area',
+          options: areas.map((area) => ({ value: area.id, label: area.label })),
+        },
+      },
+      cell: ({ row: { original: item } }) => {
+        const labels = new Map(
+          [...item.llmAreas, ...shownAreas(item.screenAreas)].map((area) => [
+            area.id,
+            area.label,
+          ]),
+        );
+        if (labels.size === 0) {
+          return (
+            <Text size="xs" c="dimmed">
+              None
+            </Text>
+          );
+        }
+        return (
+          <ul className="flex max-w-64 flex-col gap-0.5 text-xs">
+            {[...labels].map(([id, label]) => (
+              <li key={id}>{label}</li>
+            ))}
+          </ul>
+        );
+      },
+    },
+    {
+      id: 'screenedAt',
+      header: 'Screened',
+      accessorFn: (item) => item.screenedAt,
+      sortDescFirst: false,
+      cell: ({ row }) => (
+        <Text size="sm" c="dimmed" className="whitespace-nowrap">
+          {formatDate(row.original.screenedAt, 'short')}
+        </Text>
+      ),
+    },
+  ];
+}
+
+const uploadColumns = (areas: PolicyAreas): ColumnDef<Item>[] => [
+  expandColumn((item) => item.title || 'Untitled'),
+  {
+    id: 'title',
+    header: 'Upload',
+    accessorFn: (item) => item.title ?? '',
+    sortDescFirst: false,
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-96 min-w-48">
+        <Link
+          to="/dashboard/channels/$channelId/uploads/$uploadId"
+          params={{ channelId: item.channelId, uploadId: item.uploadRecordId }}
+          className="font-medium break-words hover:underline"
+        >
+          {item.title || 'Untitled'}
+        </Link>
+      </div>
+    ),
+  },
+  {
+    id: 'channel',
+    header: 'Channel',
+    accessorFn: (item) => item.channelName,
+    sortDescFirst: false,
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-56">
+        <Text size="sm">{item.channelName}</Text>
+        <Text size="xs" c="dimmed">
+          @{item.channelSlug}
+        </Text>
+      </div>
+    ),
+  },
+  {
+    id: 'visibility',
+    header: 'Visibility',
+    accessorFn: (item) => item.visibility,
+    enableSorting: false,
+    meta: { filter: { label: 'Visibility', options: VISIBILITY_OPTIONS } },
+    cell: ({ row: { original: item } }) => (
+      <Text size="sm" className="capitalize">
+        {item.scheduledPublishAt
+          ? `Scheduled ${formatDate(item.scheduledPublishAt, 'short')}`
+          : item.visibility.toLowerCase()}
+      </Text>
+    ),
+  },
+  ...verdictColumns<Item>(areas),
+];
+
+const commentColumns = (areas: PolicyAreas): ColumnDef<CommentItem>[] => [
+  expandColumn((item) => `the comment by @${item.authorUsername}`),
+  {
+    id: 'comment',
+    header: 'Comment',
+    enableSorting: false,
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-96 min-w-48">
+        <div className="flex flex-wrap items-center gap-2">
+          <Text size="sm" fw={500}>
+            @{item.authorUsername}
+          </Text>
+          {item.isReply ? (
+            <Badge size="sm" variant="light" color="gray">
+              reply
+            </Badge>
+          ) : null}
+          {item.hiddenAt ? (
+            <Badge size="sm" variant="light" color="red">
+              hidden
+            </Badge>
+          ) : null}
+        </div>
+        <p className="text-secondary line-clamp-2 text-sm break-words">
+          {item.text}
+        </p>
+      </div>
+    ),
+  },
+  {
+    id: 'title',
+    header: 'On upload',
+    accessorFn: (item) => item.uploadTitle ?? '',
+    sortDescFirst: false,
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-64">
+        <Link
+          to="/media/$mediaId"
+          params={{ mediaId: item.uploadRecordId }}
+          className="text-sm break-words hover:underline"
+        >
+          {item.uploadTitle || 'Untitled'}
+        </Link>
+        <Text size="xs" c="dimmed">
+          {item.channelName}
+        </Text>
+      </div>
+    ),
+  },
+  ...verdictColumns<CommentItem>(areas),
+];
+
 function UploadQueue() {
   const trpc = useTRPC();
-  const { status = 'PENDING', page = 1 } = Route.useSearch();
+  const columns = useQueueColumns(uploadColumns);
   const { data } = useSuspenseQuery({
-    ...trpc.dashboard.admin.moderation.list.queryOptions({ status, page }),
+    ...trpc.dashboard.admin.moderation.list.queryOptions(
+      uploadListInput(Route.useSearch()),
+    ),
     // Luna's opinion lands minutes to hours after the screen (Flex).
     refetchInterval: 30_000,
   });
   return (
-    <QueueFrame data={data} noun="uploads">
-      {data.items.map((item) => (
-        <li key={item.uploadRecordId}>
-          <ModerationCard item={item} />
-        </li>
-      ))}
-    </QueueFrame>
+    <ModerationTable
+      data={data}
+      columns={columns}
+      noun="upload"
+      searchPlaceholder="Title or channel"
+      getRowId={(item) => item.uploadRecordId}
+      renderDetail={(item, note) => <UploadReview item={item} {...note} />}
+    />
   );
 }
 
 function CommentQueue() {
   const trpc = useTRPC();
-  const { status = 'PENDING', page = 1 } = Route.useSearch();
+  const columns = useQueueColumns(commentColumns);
   const { data } = useSuspenseQuery({
-    ...trpc.dashboard.admin.moderation.commentList.queryOptions({
-      status,
-      page,
-    }),
+    ...trpc.dashboard.admin.moderation.commentList.queryOptions(
+      listInput(Route.useSearch()),
+    ),
     refetchInterval: 30_000,
   });
   return (
-    <QueueFrame data={data} noun="comments">
-      {data.items.map((item) => (
-        <li key={item.commentId}>
-          <CommentModerationCard item={item} />
-        </li>
-      ))}
-    </QueueFrame>
+    <ModerationTable
+      data={data}
+      columns={columns}
+      noun="comment"
+      searchPlaceholder="Text, author, upload or channel"
+      getRowId={(item) => item.commentId}
+      renderDetail={(item, note) => <CommentReview item={item} {...note} />}
+    />
   );
+}
+
+/** The areas the screen scored high enough to be worth showing. */
+function shownAreas(areas: Item['screenAreas']) {
+  return areas.filter((a) => a.probability >= AREA_PROBABILITY_THRESHOLD);
 }
 
 /** The Jev screen's decision, probabilities and flagged areas. */
@@ -334,7 +854,7 @@ function ScreenSection({
   areas: Item['screenAreas'];
   probabilities: Record<string, number>;
 }) {
-  const topAreas = areas.filter((a) => a.probability >= 0.2);
+  const topAreas = shownAreas(areas);
   return (
     <section aria-label="Policy screen" className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -350,7 +870,7 @@ function ScreenSection({
       <div className="flex flex-wrap gap-1.5">
         {topAreas.length === 0 ? (
           <Text size="xs" c="dimmed">
-            No policy area above 20%
+            No policy area above {percent(AREA_PROBABILITY_THRESHOLD)}
           </Text>
         ) : (
           topAreas.map((a) => (
@@ -359,6 +879,7 @@ function ScreenSection({
               size="sm"
               variant="light"
               color={a.probability >= 0.5 ? 'red' : 'gray'}
+              className="h-auto max-w-full whitespace-normal"
             >
               {a.label} {percent(a.probability)}
             </Badge>
@@ -414,7 +935,13 @@ function SecondOpinionSection({
           {item.llmAreas.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {item.llmAreas.map((a) => (
-                <Badge key={a.id} size="sm" variant="light" color="red">
+                <Badge
+                  key={a.id}
+                  size="sm"
+                  variant="light"
+                  color="red"
+                  className="h-auto max-w-full whitespace-normal"
+                >
                   {a.label}
                 </Badge>
               ))}
@@ -443,10 +970,9 @@ function SecondOpinionSection({
   );
 }
 
-function ModerationCard({ item }: { item: Item }) {
+function UploadReview({ item, note, setNote }: { item: Item } & NoteDraft) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const [note, setNote] = useState('');
 
   const invalidate = () =>
     queryClient.invalidateQueries({
@@ -466,6 +992,7 @@ function ModerationCard({ item }: { item: Item }) {
                   ? 'Confirmed as a violation'
                   : 'Dismissed',
         });
+        setNote('');
         await invalidate();
       },
       onError: (error) => showFailure({ message: error.message }),
@@ -511,27 +1038,11 @@ function ModerationCard({ item }: { item: Item }) {
   const busy = resolve.isPending;
 
   return (
-    <article className="dashboard-card flex flex-col gap-4">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <Link
-            to="/dashboard/channels/$channelId/uploads/$uploadId"
-            params={{
-              channelId: item.channelId,
-              uploadId: item.uploadRecordId,
-            }}
-            className="font-medium hover:underline"
-          >
-            {item.title || 'Untitled'}
-          </Link>
-          <Text size="sm" c="dimmed">
-            {item.channelName} · @{item.channelSlug} ·{' '}
-            {item.scheduledPublishAt
-              ? `scheduled ${formatDate(item.scheduledPublishAt, 'short')}`
-              : item.visibility.toLowerCase()}{' '}
-            · screened {formatDate(item.screenedAt, 'short')}
-          </Text>
-        </div>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <Text size="sm" c="dimmed">
+          {item.channelName} · screened {formatDate(item.screenedAt, 'short')}
+        </Text>
         <div className="flex items-center gap-1">
           <Tooltip label="Watch">
             <ActionIcon
@@ -557,9 +1068,9 @@ function ModerationCard({ item }: { item: Item }) {
             </ActionIcon>
           </Tooltip>
         </div>
-      </header>
+      </div>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <ScreenSection
           decision={item.screenDecision}
           model={item.screenModel}
@@ -649,14 +1160,17 @@ function ModerationCard({ item }: { item: Item }) {
           </Button>
         </div>
       ) : null}
-    </article>
+    </div>
   );
 }
 
-function CommentModerationCard({ item }: { item: CommentItem }) {
+function CommentReview({
+  item,
+  note,
+  setNote,
+}: { item: CommentItem } & NoteDraft) {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const [note, setNote] = useState('');
 
   const resolve = useMutation(
     trpc.dashboard.admin.moderation.resolveComment.mutationOptions({
@@ -673,6 +1187,7 @@ function CommentModerationCard({ item }: { item: CommentItem }) {
                   ? 'Dismissed; the comment is visible again'
                   : 'Dismissed',
         });
+        setNote('');
         await queryClient.invalidateQueries({
           queryKey: trpc.dashboard.admin.moderation.pathKey(),
         });
@@ -702,35 +1217,12 @@ function CommentModerationCard({ item }: { item: CommentItem }) {
   const busy = resolve.isPending;
 
   return (
-    <article className="dashboard-card flex flex-col gap-4">
-      <header className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <Text fw={500}>@{item.authorUsername}</Text>
-            {item.isReply ? (
-              <Badge size="sm" variant="light" color="gray">
-                reply
-              </Badge>
-            ) : null}
-            {item.hiddenAt ? (
-              <Badge size="sm" variant="light" color="red">
-                hidden
-              </Badge>
-            ) : null}
-          </div>
-          <Text size="sm" c="dimmed">
-            on{' '}
-            <Link
-              to="/media/$mediaId"
-              params={{ mediaId: item.uploadRecordId }}
-              className="hover:underline"
-            >
-              {item.uploadTitle || 'Untitled'}
-            </Link>{' '}
-            · {item.channelName} · posted {formatDate(item.createdAt, 'short')}{' '}
-            · screened {formatDate(item.screenedAt, 'short')}
-          </Text>
-        </div>
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <Text size="sm" c="dimmed">
+          @{item.authorUsername} · posted {formatDate(item.createdAt, 'short')}{' '}
+          · screened {formatDate(item.screenedAt, 'short')}
+        </Text>
         <div className="flex items-center gap-1">
           <Tooltip label="Open the upload">
             <ActionIcon
@@ -754,13 +1246,13 @@ function CommentModerationCard({ item }: { item: CommentItem }) {
             </ActionIcon>
           </Tooltip>
         </div>
-      </header>
+      </div>
 
       <blockquote className="border-l-2 border-gray-300 pl-3 text-sm break-words whitespace-pre-wrap dark:border-zinc-600">
         {item.text}
       </blockquote>
 
-      <div className="grid gap-4 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         <ScreenSection
           decision={item.screenDecision}
           model={item.screenModel}
@@ -863,6 +1355,6 @@ function CommentModerationCard({ item }: { item: CommentItem }) {
           </Button>
         </div>
       ) : null}
-    </article>
+    </div>
   );
 }

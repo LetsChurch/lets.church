@@ -15,10 +15,14 @@ import {
 } from '@letschurch/temporal/util/dashboard-links';
 import { POLICY_AREAS } from '@letschurch/temporal/util/moderation-policy';
 import { TRPCError } from '@trpc/server';
-import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, count, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
+import {
+  moderationCommentListInputSchema,
+  moderationListInputSchema,
+} from '@/schemas/dashboard/moderation';
 import {
   makeModerateCommentWorkflowId,
   makeModerateUploadWorkflowId,
@@ -28,6 +32,11 @@ import logger from '@/util/logger';
 import { reindexUploads } from '@/util/search-sync';
 
 import { authProcedure, router } from '../../trpc';
+import {
+  commentModerationFilters,
+  moderationOrderBy,
+  uploadModerationFilters,
+} from './moderation-filters';
 
 const moduleLogger = logger.child({
   module: 'trpc/procedures/dashboard/admin-moderation',
@@ -46,8 +55,6 @@ const adminProcedure = authProcedure.use(async ({ ctx, next }) => {
   }
   return next();
 });
-
-const statusSchema = z.enum(['PENDING', 'DISMISSED', 'ACTIONED', 'CLEAR']);
 
 const areaLabels: Record<string, string> = Object.fromEntries(
   POLICY_AREAS.map((a) => [a.id, a.label]),
@@ -99,17 +106,9 @@ export const adminModerationRouter = router({
   ),
 
   list: adminProcedure
-    .input(
-      z.object({
-        status: statusSchema.default('PENDING'),
-        page: z.number().int().min(1).max(10_000).default(1),
-      }),
-    )
+    .input(moderationListInputSchema)
     .query(async ({ input }) => {
-      const where = and(
-        eq(UploadModeration.status, input.status),
-        isNull(UploadRecord.deletedAt),
-      );
+      const filters = uploadModerationFilters(input);
       const [rows, totals] = await Promise.all([
         db
           .select({
@@ -146,14 +145,8 @@ export const adminModerationRouter = router({
           )
           .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
           .leftJoin(AppUser, eq(AppUser.id, UploadModeration.reviewedById))
-          .where(where)
-          // Pending: oldest first, so the queue is worked in order. Others:
-          // most recent first.
-          .orderBy(
-            input.status === 'PENDING'
-              ? UploadModeration.screenedAt
-              : desc(UploadModeration.updatedAt),
-          )
+          .where(and(eq(UploadModeration.status, input.status), filters))
+          .orderBy(...moderationOrderBy(UploadModeration, input))
           .limit(PAGE_SIZE)
           .offset((input.page - 1) * PAGE_SIZE),
         db
@@ -163,7 +156,8 @@ export const adminModerationRouter = router({
             UploadRecord,
             eq(UploadRecord.id, UploadModeration.uploadRecordId),
           )
-          .where(isNull(UploadRecord.deletedAt))
+          .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
+          .where(filters)
           .groupBy(UploadModeration.status),
       ]);
       const counts = { PENDING: 0, DISMISSED: 0, ACTIONED: 0, CLEAR: 0 };
@@ -376,13 +370,9 @@ export const adminModerationRouter = router({
   ),
 
   commentList: adminProcedure
-    .input(
-      z.object({
-        status: statusSchema.default('PENDING'),
-        page: z.number().int().min(1).max(10_000).default(1),
-      }),
-    )
+    .input(moderationCommentListInputSchema)
     .query(async ({ input }) => {
+      const filters = commentModerationFilters(input);
       const [rows, totals] = await Promise.all([
         db
           .select({
@@ -427,12 +417,8 @@ export const adminModerationRouter = router({
           )
           .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
           .leftJoin(Reviewer, eq(Reviewer.id, CommentModeration.reviewedById))
-          .where(and(eq(CommentModeration.status, input.status), liveComment))
-          .orderBy(
-            input.status === 'PENDING'
-              ? CommentModeration.screenedAt
-              : desc(CommentModeration.updatedAt),
-          )
+          .where(and(eq(CommentModeration.status, input.status), filters))
+          .orderBy(...moderationOrderBy(CommentModeration, input))
           .limit(PAGE_SIZE)
           .offset((input.page - 1) * PAGE_SIZE),
         db
@@ -446,7 +432,9 @@ export const adminModerationRouter = router({
             UploadRecord,
             eq(UploadRecord.id, UploadUserComment.uploadRecordId),
           )
-          .where(liveComment)
+          .innerJoin(AppUser, eq(AppUser.id, UploadUserComment.authorId))
+          .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
+          .where(filters)
           .groupBy(CommentModeration.status),
       ]);
       const counts = { PENDING: 0, DISMISSED: 0, ACTIONED: 0, CLEAR: 0 };
