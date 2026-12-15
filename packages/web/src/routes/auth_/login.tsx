@@ -1,4 +1,4 @@
-import { IconInfoCircle } from '@tabler/icons-react';
+import { IconInfoCircle, IconKey } from '@tabler/icons-react';
 import {
   useMutation,
   useQueryClient,
@@ -17,6 +17,11 @@ import { submitWithCaptcha, useAppForm } from '@/components/ui/form';
 import { loginSchema } from '@/schemas/auth';
 import { useTRPC } from '@/trpc/react';
 import { oidcClientNameFromRedirect } from '@/util/oidc/client-names';
+import {
+  getPasskeyAssertion,
+  passkeyErrorMessage,
+  usePasskeySupport,
+} from '@/util/passkey-client';
 import { isVerifyEmailRedirect, safeRedirect } from '@/util/safe-redirect';
 
 export const Route = createFileRoute('/auth_/login')({
@@ -40,6 +45,7 @@ export const Route = createFileRoute('/auth_/login')({
 
 function LoginRoute() {
   const [error, setError] = useState<string | false>(false);
+  const [captchaRequired, setCaptchaRequired] = useState(false);
 
   const router = useRouter();
   const { redirect: redirectTo } = Route.useSearch();
@@ -54,12 +60,67 @@ function LoginRoute() {
     trpc.common.getClientEnv.queryOptions(),
   );
 
+  const passkeySupported = usePasskeySupport();
+  const [passkeyPending, setPasskeyPending] = useState(false);
+  const passkeyOptionsMutation = useMutation(
+    trpc.auth.passkeySignInOptions.mutationOptions(),
+  );
+  const passkeyVerifyMutation = useMutation(
+    trpc.auth.verifyPasskeySignIn.mutationOptions(),
+  );
+
+  const signInWithPasskey = async () => {
+    setError(false);
+    setPasskeyPending(true);
+    try {
+      const issued = await passkeyOptionsMutation.mutateAsync();
+      if (issued.error !== false) {
+        setError(issued.error);
+        return;
+      }
+      let response;
+      try {
+        response = await getPasskeyAssertion(issued.options);
+      } catch (e) {
+        setError(passkeyErrorMessage(e));
+        return;
+      }
+      const result = await passkeyVerifyMutation.mutateAsync({
+        challengeId: issued.challengeId,
+        response,
+      });
+      if (result.error !== false) {
+        setError(result.error);
+        return;
+      }
+      await queryClient.invalidateQueries();
+      // A full navigation, so a server route (e.g. /oidc/authorize) resumes.
+      window.location.assign(safeRedirect(redirectTo) ?? '/');
+    } catch {
+      setError('Error signing in, please try again!');
+    } finally {
+      setPasskeyPending(false);
+    }
+  };
+
   const loginMutation = useMutation(
     trpc.auth.login.mutationOptions({
       onSuccess: async (data) => {
-        if (data.error) {
+        if (data.error !== false) {
           setError(data.error);
           form.setFieldValue('hcaptchaToken', '');
+          // The server asks for a CAPTCHA only once sign-in looks risky.
+          if ('captchaRequired' in data && data.captchaRequired) {
+            setCaptchaRequired(true);
+          }
+          return;
+        }
+
+        if (data.twoFactorRequired) {
+          await router.navigate({
+            to: '/auth/two-factor',
+            search: redirectTo ? { redirect: redirectTo } : {},
+          });
           return;
         }
 
@@ -154,19 +215,32 @@ function LoginRoute() {
             {(field) => <field.PasswordInputField label="Password" required />}
           </form.AppField>
 
-          <div className="flex flex-col items-center gap-4">
-            <form.AppField name="hcaptchaToken">
-              {(field) => (
-                <field.HCaptchaField sitekey={env.HCAPTCHA_SITE_KEY} />
-              )}
-            </form.AppField>
-          </div>
+          {captchaRequired ? (
+            <div className="flex flex-col items-center gap-4">
+              <form.AppField name="hcaptchaToken">
+                {(field) => (
+                  <field.HCaptchaField sitekey={env.HCAPTCHA_SITE_KEY} />
+                )}
+              </form.AppField>
+            </div>
+          ) : null}
         </div>
 
         <div className="mt-4 flex flex-col gap-4">
           <form.AppForm>
             <form.SubmitButton label="Submit" />
           </form.AppForm>
+          {passkeySupported ? (
+            <Button
+              variant="light"
+              fullWidth
+              leftSection={<IconKey size={16} />}
+              loading={passkeyPending}
+              onClick={() => void signInWithPasskey()}
+            >
+              Sign in with a passkey
+            </Button>
+          ) : null}
           <Button
             component={Link}
             to="/auth/email-sign-in"

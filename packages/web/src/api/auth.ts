@@ -232,6 +232,9 @@ export function buildApiContext(
       id: auth.credentialId,
       appUserId: auth.appUser.id,
       createdAt: auth.createdAt,
+      // A credential never counts as a fresh sign-in, so it can't make
+      // changes that ask the user to confirm it's them.
+      authenticatedAt: new Date(0),
       updatedAt: auth.createdAt,
       expiresAt: auth.expiresAt ?? NO_EXPIRY,
       deletedAt: null,

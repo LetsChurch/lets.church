@@ -164,21 +164,22 @@ slightly-different copy is how a fix silently regresses at one call site.
 
 ## Where the canonical helpers live
 
-| Principle                    | Helper(s)                                                                      | Location                                                                            |
-| ---------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| 1 — input constraints        | `z.url({ protocol: /^https?$/ })`, slug regexes, size caps                     | request schemas (`packages/web/src/schemas/**`)                                     |
-| 2 — SSRF-safe fetch          | `assertPublicUrl`, `safeFetch`                                                 | `packages/temporal/src/util/import/safe-url.ts`                                     |
-| 3 — output encoding          | `escapeHtml`                                                                   | `packages/web/src/util/html-escape.ts`                                              |
-| 3 — URL scheme allow-list    | `isSafeUrl`, `safeHttpHref`                                                    | `packages/web/src/util/safe-url.ts`                                                 |
-| 4 — read/write authorization | `isChannelRoutable`, `canViewMedia`, `canViewMediaById`, `getMemberChannelIds` | `packages/web/src/util/media-visibility.ts`                                         |
-| 5 — log redaction            | `redactLogInput`, `redactSensitive`                                            | `packages/web/src/util/redact-log-input.ts`, `packages/web/src/util/trpc-logger.ts` |
-| 5 — query-error messages     | `safeErrorMessage` (drops a failed query's params and quoted values)           | `packages/web/src/donations/safe-error-message.ts`                                  |
-| 5 — error-tracker collection | `initSentry`                                                                   | `packages/temporal/src/util/sentry.ts`                                              |
-| 6 — AI quota admission       | `enforceAiRateLimit`                                                           | `packages/web/src/ai/abuse-control.ts`                                              |
-| 7 — open-redirect            | `safeRedirect`                                                                 | `packages/web/src/util/safe-redirect.ts`                                            |
-| CSRF (cookie POSTs)          | `isAllowedPostOrigin`                                                          | `packages/web/src/util/request-origin.ts`                                           |
-| API keys                     | `findApiKeyPrincipal`, `revokeApiKeysForUser`                                  | `packages/web/src/util/api-key.ts`                                                  |
-| Public API request context   | `authenticateApiRequest`, `buildApiContext`, `apiProcedure`                    | `packages/web/src/api/auth.ts`, `packages/web/src/api/procedure.ts`                 |
+| Principle                    | Helper(s)                                                                                                | Location                                                                            |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| 1 — input constraints        | `z.url({ protocol: /^https?$/ })`, slug regexes, size caps                                               | request schemas (`packages/web/src/schemas/**`)                                     |
+| 2 — SSRF-safe fetch          | `assertPublicUrl`, `safeFetch`                                                                           | `packages/temporal/src/util/import/safe-url.ts`                                     |
+| 3 — output encoding          | `escapeHtml`                                                                                             | `packages/web/src/util/html-escape.ts`                                              |
+| 3 — URL scheme allow-list    | `isSafeUrl`, `safeHttpHref`                                                                              | `packages/web/src/util/safe-url.ts`                                                 |
+| 4 — read/write authorization | `isChannelRoutable`, `canViewMedia`, `canViewMediaById`, `getMemberChannelIds`                           | `packages/web/src/util/media-visibility.ts`                                         |
+| 5 — log redaction            | `redactLogInput`, `redactSensitive`                                                                      | `packages/web/src/util/redact-log-input.ts`, `packages/web/src/util/trpc-logger.ts` |
+| 5 — query-error messages     | `safeErrorMessage` (drops a failed query's params and quoted values)                                     | `packages/web/src/donations/safe-error-message.ts`                                  |
+| 5 — error-tracker collection | `initSentry`                                                                                             | `packages/temporal/src/util/sentry.ts`                                              |
+| 6 — AI quota admission       | `enforceAiRateLimit`                                                                                     | `packages/web/src/ai/abuse-control.ts`                                              |
+| 7 — open-redirect            | `safeRedirect`                                                                                           | `packages/web/src/util/safe-redirect.ts`                                            |
+| CSRF (cookie POSTs)          | `isAllowedPostOrigin`                                                                                    | `packages/web/src/util/request-origin.ts`                                           |
+| API keys                     | `findApiKeyPrincipal`, `revokeApiKeysForUser`                                                            | `packages/web/src/util/api-key.ts`                                                  |
+| Public API request context   | `authenticateApiRequest`, `buildApiContext`, `apiProcedure`                                              | `packages/web/src/api/auth.ts`, `packages/web/src/api/procedure.ts`                 |
+| Two-factor and passkeys      | `getTwoFactorStatus`, `issueSession`, `setPendingTwoFactor`, `clearTwoFactor`, `isRecentlyAuthenticated` | `packages/web/src/util/two-factor/`                                                 |
 
 The pure helpers above are covered by unit tests in the matching `*.test.ts`
 files; run `pnpm --filter @letschurch/web test` / `--filter @letschurch/temporal`.
@@ -507,8 +508,9 @@ confirms (see below), but accounts registered before that change can still
 hold someone else's address unverified. So when email sign-in or a password reset proves control of such an
 address, it is treated as a takeover: every prior credential on the account
 (password for email sign-in, all web sessions, and all first-party OIDC refresh
-tokens and unredeemed authorization codes) is revoked in the same transaction
-that marks the address verified, before any new session is issued. A squatter who
+tokens and unredeemed authorization codes, and every second factor) is revoked
+in the same transaction that marks the address verified, before any new session
+is issued. A squatter who
 pre-registered someone else's address loses their lets.church sessions and
 password the moment the real owner signs in by email or resets the password.
 After that transaction commits, `sendBackchannelLogout`
@@ -576,6 +578,141 @@ preserving attribute-safe output encoding.
 Authentication tokens, passwords, CAPTCHA responses, and import CSV contents
 are redacted by the tRPC logging boundary. Redirects stored with sign-in tokens
 pass through `safeRedirect` both before storage and before use.
+
+## Password sign-in throttling
+
+`auth.login` (`src/util/login-throttle.ts`) has two layers. **A rate limit,
+always:** every attempt spends from a per-network bucket (30, then one per 20
+seconds) and gets it back when the password is right, so only failures and
+CAPTCHA stops use it up and many people signing in from one network aren't
+turned away. There is deliberately no hard per-account cap: it can't tell the
+owner from a guesser before the password is checked, so anyone could keep the
+owner locked out. **A CAPTCHA, only when
+sign-in looks risky:** after 3 failures from the network or against the account
+from anywhere (both refill one per 10 minutes), after 100 failures across the
+whole site (one per 6 seconds back; this catches credential stuffing from
+rotating addresses), or when the request has no client IP. The server answers
+with `captchaRequired` and the form then shows hCaptcha; ordinary sign-ins
+skip it. A network is an IPv4 address or an IPv6 /64, so one host can't rotate
+through its addresses. Each attempt **reserves** its failure in every budget
+before the password is checked and gets it back if it signs in (or stops for a
+CAPTCHA), so a burst of concurrent guesses can't all see a full budget.
+Accounts are keyed by the identifier as typed, hashed, whether or not it
+exists, so the limiter reveals nothing about which accounts do. That makes
+"the account" each identifier: the username and each email address get their
+own 3 free failures, so an account with a username and two addresses takes up
+to 9 per 10 minutes before a CAPTCHA, still within the network and site
+budgets. A failed sign-in for an unknown account or one without a password
+still runs one argon2 check against a throwaway hash (`checkPasswordLogin`),
+so its timing doesn't tell the two apart.
+
+## Two-factor authentication and passkeys
+
+An account has two-factor on when it has a confirmed authenticator app (TOTP)
+or at least one passkey (`src/util/two-factor/`). Libraries: `otpauth` for TOTP
+and `@simplewebauthn/server` / `@simplewebauthn/browser` for WebAuthn, pinned to
+exact versions.
+
+**Sign-in.** A password (`auth.login`) or a verified email link
+(`auth.completeEmailSignIn`) is one factor. With two-factor on, neither creates
+a session: they set `lc-2fa`, an HttpOnly, 10-minute JWT naming the account
+(`src/util/two-factor/pending.ts`), and send the browser to `/auth/two-factor`.
+Its HS512 key is derived from `JWT_SECRET` with a purpose label, so it can never
+be read as a session JWT or the reverse. It is stateless, so the second step
+also refuses it once the account record has changed since it was issued: a
+password reset or change ends a sign-in the old password started. The second step accepts a TOTP code, a
+passkey assertion restricted to that account's credentials, or a recovery
+code. Only then is a session issued (`issueSession`), and the pending cookie is
+cleared (every other sign-in path clears it too). Every TOTP attempt, right or
+wrong, spends a token from a per-account bucket (10, then one per 10 minutes)
+and a per-IP bucket (20, then one per minute), checked before the code. A
+six-digit code with a ±1 step window has 3 right answers in a million, so
+guessing stays impractical. Someone who knows the password, or holds one of
+the account's sessions (through re-authentication), can drain the account
+bucket and keep the owner's TOTP codes out for a while; recovery codes
+(unguessable) spend only the IP bucket and passkeys aren't throttled, so the
+owner always has a way in.
+
+A **passkey sign-in** (the login page's button) needs no password: the
+credential must be discoverable and user-verified (PIN or biometric), so
+possession plus verification counts as both factors. Its `userHandle` must name
+the account that owns the credential. Banned and deleted accounts are refused
+on every path.
+
+**Storage.** TOTP secrets are encrypted at rest (AES-256-GCM) with a keyring of
+their own, `TWO_FACTOR_ENCRYPTION_KEYS` (`src/util/two-factor/secret-box.ts`,
+on `encryptWithKeyring` in `@letschurch/util`), separate from the email
+payload key so either can be rotated alone. It is a comma-separated list of
+`<key-id>:<32-byte base64url key>`: the first key encrypts, every listed key
+decrypts what was written under its id. The authenticated data also names the
+owning account, so a ciphertext copied onto another account's row won't
+decrypt. **To rotate,** put a new key first and keep the old ones: each secret
+is re-encrypted with the new key on its next successful use. Drop an old key
+only once no `app_user_totp.secret` still has its `keyId`; a secret whose key
+is gone can't be read (logged as `TOTP secret could not be decrypted`), and its
+owner has to sign in another way and set the app up again. `lastUsedCounter` records the time step of
+the last accepted code; a code at or before it is refused, and the update is
+conditional on it, so two requests racing with one code can't both win.
+Recovery codes (10, 50 random bits each) are stored as SHA-256 hashes and
+marked used, never deleted, when used. Passkeys store the public key, signature
+counter (a counter that goes backwards fails verification), and backup flags.
+WebAuthn challenges are rows in `webauthn_challenge` bound to a purpose and an
+account (or to no account, for passkey sign-in). They expire after 5 minutes
+and are deleted by the response that answers them, so a captured assertion
+can't be replayed. The RP ID and expected origin come from `WEB_URL`, never
+from the request.
+
+**Changes.** A second factor can only be added to an account with a verified
+email address: proving an unverified address is a takeover that clears the
+factors (below), and change notices only go to a verified address. Changes
+that add or remove a way into the account need a **recent authentication**:
+adding or removing an authenticator app or passkey, making new recovery codes,
+creating an API key (`apiKeys.create`), setting a first password (changing
+one proves the current password instead), and changing the email address
+(`account.updateProfile`). For these, the session's `authenticatedAt` (set when it is
+created, at sign-in) must be under 10 minutes old
+(`src/util/two-factor/reauth-window.ts`). Otherwise the procedure returns
+`reauthRequired` and the user confirms it's them with a second factor (an
+authenticator or recovery code, or a user-verified passkey) or, only while
+two-factor is off, their password (`twoFactor.reauth*`,
+which reset `authenticatedAt`), or by signing in again, which is the only way
+for an account with none of those. Password and code attempts share the
+per-account code bucket. Checking the current password in
+`account.changePassword` is throttled the same way but on its own account
+bucket, so someone guessing sign-in codes with a leaked password can't stop the
+owner from changing it. API-key and OIDC contexts carry an `authenticatedAt`
+of the epoch, so they never count as fresh. A stolen session therefore can't
+add a factor, an API key or a new email address, or remove a factor, without
+also knowing a credential. (It can still sign in to a first-party OIDC client,
+`/oidc/authorize`, which needs no fresh authentication; those grants end when
+the password is reset or two-factor is turned on.) The UI asks through `ReauthModal` (`useReauth`) and retries. Turning on the first factor signs out every other web session
+and first-party OIDC grant (with back-channel logout), keeping the current
+one, so a session stolen before then can't carry on. API keys stay, since
+they are listed and revocable on the same page and a stale session can't
+have created one. It also generates recovery
+codes, shown once. Removing the last factor drops the recovery codes. Every change, and every sign-in with
+a recovery code, emails every verified address on the account
+(`src/util/two-factor/notice.ts`) so a change made from a stolen session
+doesn't go unnoticed.
+
+**Recovery.** A password reset through a **verified** address keeps the second
+factors, so control of the inbox alone can't bypass them. A reset or email
+sign-in through an **unverified** address is a takeover (above) and clears
+them, so a squatter's authenticator can't lock out the real owner, but only
+when the account has no verified address. Otherwise the factors belong to
+that address's holder, and the unverified address takes nothing over: email
+sign-in through it leaves it unverified, revokes nothing and just asks for the
+second factor, and a password reset through it is refused (`completeResetPassword`). An owner who loses every
+factor and every recovery code asks an admin, who can **Reset two-factor** on
+the admin users page (`dashboard.admin.resetUserTwoFactor`). That removes every
+factor and recovery code, signs the account out everywhere and revokes its
+API keys in one transaction, then emails every verified address. The admin must have
+authenticated recently too, can't reset their own, and the reset is logged
+with both ids. Only reset after verifying the request out of band: it removes
+the protection the factor gave.
+
+TOTP and recovery codes (`code`) and WebAuthn payloads (`response`) are
+redacted by the tRPC logging boundary.
 
 ---
 
@@ -670,5 +807,13 @@ When adding or changing an endpoint or a render path, ask:
       an existing procedure through the caller; run `generate:openapi`. Don't
       accept an API credential anywhere else. Revoking an account's sessions
       somewhere new? → also call `revokeApiKeysForUser`.
+- [ ] New path that signs someone in (creates an `AppSession`)? → if
+      `getTwoFactorStatus` says two-factor is on, set the pending cookie and
+      send them to `/auth/two-factor` instead, unless the path is itself two
+      factors (a user-verified passkey).
+- [ ] New change to how someone signs in (a factor, a credential, who else
+      can get in)? → refuse it unless `isRecentlyAuthenticated(ctx.session)`,
+      returning `reauthRequired` so the UI's `ReauthModal` can confirm and
+      retry.
 - [ ] A control like the above already exists? → reuse it, don't fork it.
       (principle 8)

@@ -399,6 +399,11 @@ export const AppSession = pgTable(
       .notNull()
       .default(sql`(now() + '30 days'::interval)`),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    // When this session's user last proved who they are: signing in, or
+    // re-authenticating before a sensitive change (two-factor settings).
+    authenticatedAt: timestamp('authenticated_at', { precision: 3 })
+      .notNull()
+      .defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 })
       .notNull()
       .$onUpdate(() => new Date()),
@@ -483,6 +488,125 @@ export const AppApiKey = pgTable(
     app_api_key_appUserId_idx: index('app_api_key_appUserId_idx').on(
       AppApiKey.appUserId,
     ),
+  }),
+);
+
+// A user's authenticator-app (TOTP) second factor; at most one per user.
+// `secret` is the base32 shared secret, encrypted (util/server/
+// encrypted-payload). A row with no `confirmedAt` is a setup the user started
+// but hasn't proven with a code yet: it doesn't count as two-factor until it
+// is confirmed. `lastUsedCounter` is the time step of the last accepted code,
+// so a code can't be used twice.
+export const AppUserTotp = pgTable(
+  'app_user_totp',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull().unique(),
+    secret: jsonb('secret').notNull(),
+    lastUsedCounter: bigint('last_used_counter', { mode: 'number' }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    confirmedAt: timestamp('confirmed_at', { precision: 3 }),
+  },
+  (AppUserTotp) => ({
+    app_user_totp_appUser_fkey: foreignKey({
+      name: 'app_user_totp_appUser_fkey',
+      columns: [AppUserTotp.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  }),
+);
+
+// A WebAuthn credential (passkey or security key). It signs the user in on
+// its own and also serves as a second factor after a password or email link.
+// `credentialId` and `publicKey` are base64url; `counter` is the signature
+// counter, checked on every use to spot cloned authenticators.
+export const AppUserPasskey = pgTable(
+  'app_user_passkey',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull(),
+    credentialId: text('credential_id').notNull().unique(),
+    publicKey: text('public_key').notNull(),
+    counter: bigint('counter', { mode: 'number' }).notNull().default(0),
+    transports: text('transports').array(),
+    deviceType: text('device_type').notNull(),
+    backedUp: boolean('backed_up').notNull(),
+    name: varchar('name', { length: 100 }).notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    lastUsedAt: timestamp('last_used_at', { precision: 3 }),
+  },
+  (AppUserPasskey) => ({
+    app_user_passkey_appUser_fkey: foreignKey({
+      name: 'app_user_passkey_appUser_fkey',
+      columns: [AppUserPasskey.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    app_user_passkey_appUserId_idx: index('app_user_passkey_appUserId_idx').on(
+      AppUserPasskey.appUserId,
+    ),
+  }),
+);
+
+// Single-use codes for signing in when the user's second factor is lost.
+// Only a SHA-256 hash is stored; a used code keeps its row (`usedAt`).
+export const AppUserRecoveryCode = pgTable(
+  'app_user_recovery_code',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull(),
+    codeHash: text('code_hash').notNull().unique(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    usedAt: timestamp('used_at', { precision: 3 }),
+  },
+  (AppUserRecoveryCode) => ({
+    app_user_recovery_code_appUser_fkey: foreignKey({
+      name: 'app_user_recovery_code_appUser_fkey',
+      columns: [AppUserRecoveryCode.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    app_user_recovery_code_appUserId_idx: index(
+      'app_user_recovery_code_appUserId_idx',
+    ).on(AppUserRecoveryCode.appUserId),
+  }),
+);
+
+export const WebauthnChallengePurpose = pgEnum('webauthn_challenge_purpose', [
+  'REGISTRATION',
+  'AUTHENTICATION',
+  'REAUTHENTICATION',
+]);
+
+// A WebAuthn challenge the server issued, consumed (deleted) by the response
+// that answers it so it can't be replayed. `appUserId` is the account it was
+// issued for: the signed-in user registering a passkey, or the user mid
+// two-factor sign-in. Null for a passkey sign-in, where the account isn't
+// known until the response names its credential.
+export const WebauthnChallenge = pgTable(
+  'webauthn_challenge',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    purpose: WebauthnChallengePurpose('purpose').notNull(),
+    challenge: text('challenge').notNull(),
+    appUserId: uuid('app_user_id'),
+    expiresAt: timestamp('expires_at', { precision: 3 }).notNull(),
+  },
+  (WebauthnChallenge) => ({
+    webauthn_challenge_appUser_fkey: foreignKey({
+      name: 'webauthn_challenge_appUser_fkey',
+      columns: [WebauthnChallenge.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    webauthn_challenge_expiresAt_idx: index(
+      'webauthn_challenge_expiresAt_idx',
+    ).on(WebauthnChallenge.expiresAt),
   }),
 );
 

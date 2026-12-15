@@ -17,10 +17,10 @@ type ParsedKey = {
   key: Buffer;
 };
 
-function invalidKeyConfiguration(): never {
-  throw new Error(
-    `${PASSWORDLESS_EMAIL_ENCRYPTION_KEY_ENV} must be <key-id>:<32-byte-base64url-key>`,
-  );
+function invalidKeyConfiguration(
+  name = PASSWORDLESS_EMAIL_ENCRYPTION_KEY_ENV,
+): never {
+  throw new Error(`${name} must be <key-id>:<32-byte-base64url-key>`);
 }
 
 function decodeBase64Url(value: string, bytes: number): Buffer {
@@ -35,23 +35,26 @@ function decodeBase64Url(value: string, bytes: number): Buffer {
   return decoded;
 }
 
-function parseKey(secret: string | undefined): ParsedKey {
-  if (!secret) invalidKeyConfiguration();
+function parseKey(
+  secret: string | undefined,
+  name = PASSWORDLESS_EMAIL_ENCRYPTION_KEY_ENV,
+): ParsedKey {
+  if (!secret) invalidKeyConfiguration(name);
 
   const separator = secret.indexOf(':');
   if (separator <= 0 || separator !== secret.lastIndexOf(':')) {
-    invalidKeyConfiguration();
+    invalidKeyConfiguration(name);
   }
 
   const keyId = secret.slice(0, separator);
   const encodedKey = secret.slice(separator + 1);
   if (!KEY_ID_PATTERN.test(keyId) || !BASE64URL_PATTERN.test(encodedKey)) {
-    invalidKeyConfiguration();
+    invalidKeyConfiguration(name);
   }
 
   const key = Buffer.from(encodedKey, 'base64url');
   if (key.length !== KEY_BYTES || key.toString('base64url') !== encodedKey) {
-    invalidKeyConfiguration();
+    invalidKeyConfiguration(name);
   }
   return { keyId, key };
 }
@@ -118,6 +121,100 @@ export function decryptPayload(
       authTagLength: TAG_BYTES,
     });
     decipher.setAAD(additionalData(payload.version, payload.keyId));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([
+      decipher.update(ciphertext),
+      decipher.final(),
+    ]).toString('utf8');
+  } catch {
+    throw new Error('Invalid encrypted payload');
+  }
+}
+
+// --- Keyrings ---------------------------------------------------------------
+//
+// A keyring is a comma-separated list of <key-id>:<32-byte-base64url-key>.
+// The first key encrypts; every key decrypts the payloads written under its
+// id. Rotating adds a new key at the front and keeps the old ones until
+// nothing is stored under them any more. The additional authenticated data
+// also carries a caller-chosen context (for example the row's owner), so a
+// payload copied to another row fails to decrypt.
+
+export type Keyring = { active: ParsedKey; byId: Map<string, Buffer> };
+
+export function parseKeyring(value: string | undefined, name: string): Keyring {
+  const entries = (value ?? '')
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  if (entries.length === 0) {
+    throw new Error(
+      `${name} must be a comma-separated list of <key-id>:<32-byte-base64url-key>, the first one active`,
+    );
+  }
+  const byId = new Map<string, Buffer>();
+  const parsed = entries.map((entry) => parseKey(entry, name));
+  for (const { keyId, key } of parsed) {
+    if (byId.has(keyId)) throw new Error(`${name} lists key id ${keyId} twice`);
+    byId.set(keyId, key);
+  }
+  return { active: parsed[0]!, byId };
+}
+
+function keyringData(keyId: string, context: string): Buffer {
+  return Buffer.from(JSON.stringify([VERSION, keyId, context]));
+}
+
+export function encryptWithKeyring(
+  plaintext: string,
+  keyring: Keyring,
+  context: string,
+): EncryptedPayload {
+  const { keyId, key } = keyring.active;
+  const nonce = randomBytes(NONCE_BYTES);
+  const cipher = createCipheriv('aes-256-gcm', key, nonce, {
+    authTagLength: TAG_BYTES,
+  });
+  cipher.setAAD(keyringData(keyId, context));
+  const ciphertext = Buffer.concat([
+    cipher.update(plaintext, 'utf8'),
+    cipher.final(),
+  ]);
+  return {
+    version: VERSION,
+    keyId,
+    nonce: nonce.toString('base64url'),
+    ciphertext: ciphertext.toString('base64url'),
+    tag: cipher.getAuthTag().toString('base64url'),
+  };
+}
+
+export function decryptWithKeyring(
+  payload: EncryptedPayload,
+  keyring: Keyring,
+  context: string,
+): string {
+  try {
+    const key =
+      payload.version === VERSION && KEY_ID_PATTERN.test(payload.keyId)
+        ? keyring.byId.get(payload.keyId)
+        : undefined;
+    if (!key) throw new Error('Invalid encrypted payload');
+
+    const nonce = decodeBase64Url(payload.nonce, NONCE_BYTES);
+    const tag = decodeBase64Url(payload.tag, TAG_BYTES);
+    if (!BASE64URL_PATTERN.test(payload.ciphertext)) {
+      throw new Error('Invalid encrypted payload');
+    }
+    const ciphertext = Buffer.from(payload.ciphertext, 'base64url');
+    if (ciphertext.toString('base64url') !== payload.ciphertext) {
+      throw new Error('Invalid encrypted payload');
+    }
+
+    const decipher = createDecipheriv('aes-256-gcm', key, nonce, {
+      authTagLength: TAG_BYTES,
+    });
+    decipher.setAAD(keyringData(payload.keyId, context));
     decipher.setAuthTag(tag);
     return Buffer.concat([
       decipher.update(ciphertext),

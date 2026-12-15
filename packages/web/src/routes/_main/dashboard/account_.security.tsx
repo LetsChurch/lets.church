@@ -6,6 +6,8 @@ import {
 import { createFileRoute, redirect } from '@tanstack/react-router';
 
 import { ApiKeysPanel } from '@/components/api-keys-panel';
+import { useReauth } from '@/components/reauth-modal';
+import { TwoFactorPanel } from '@/components/two-factor-panel';
 import { Button, Text, Title } from '@/components/ui';
 import { useAppForm } from '@/components/ui/form';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
@@ -26,6 +28,7 @@ export const Route = createFileRoute('/_main/dashboard/account_/security')({
     await Promise.all([
       queryClient.ensureQueryData(trpc.account.getSecurity.queryOptions()),
       queryClient.ensureQueryData(trpc.apiKeys.list.queryOptions()),
+      queryClient.ensureQueryData(trpc.twoFactor.status.queryOptions()),
     ]);
     return {
       backNavigation: {
@@ -39,13 +42,20 @@ export const Route = createFileRoute('/_main/dashboard/account_/security')({
 function SecurityPage() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
+  const { requireReauth, modal: reauthModal } = useReauth(
+    '/dashboard/account/security',
+  );
   const { data: security } = useSuspenseQuery(
     trpc.account.getSecurity.queryOptions(),
   );
 
   const changePasswordMutation = useMutation(
     trpc.account.changePassword.mutationOptions({
-      onSuccess: async (data) => {
+      onSuccess: async (data, variables) => {
+        if ('reauthRequired' in data) {
+          requireReauth(() => changePasswordMutation.mutate(variables));
+          return;
+        }
         if (data.error) {
           showFailure({
             title: 'Error',
@@ -162,21 +172,9 @@ function SecurityPage() {
           </form>
         </div>
 
-        <ApiKeysPanel />
+        <TwoFactorPanel />
 
-        <div className="dashboard-panel p-5">
-          <div className="mb-2.5 flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <Text fw={500}>Two-Factor Authentication</Text>
-              <Text size="sm" c="dimmed" className="mt-[4px]">
-                Add an extra layer of security to your account
-              </Text>
-            </div>
-            <Button variant="light" size="sm" disabled>
-              Coming Soon
-            </Button>
-          </div>
-        </div>
+        <ApiKeysPanel />
 
         <div className="dashboard-panel p-5">
           <div className="mb-2.5 flex flex-wrap items-start justify-between gap-4">
@@ -192,6 +190,7 @@ function SecurityPage() {
           </div>
         </div>
       </div>
+      {reauthModal}
     </>
   );
 }

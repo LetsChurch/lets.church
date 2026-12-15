@@ -56,4 +56,30 @@ describe('redactLogInput', () => {
       ],
     });
   });
+  it('redacts every password field of a password change', () => {
+    expect(
+      redactLogInput({
+        currentPassword: 'old',
+        newPassword: 'new',
+        confirmPassword: 'new',
+      }),
+    ).toEqual({
+      currentPassword: '[REDACTED]',
+      newPassword: '[REDACTED]',
+      confirmPassword: '[REDACTED]',
+    });
+  });
+  it('redacts two-factor codes and WebAuthn responses', () => {
+    expect(
+      redactLogInput({
+        code: '123456',
+        challengeId: 'c',
+        response: { id: 'cred', response: { signature: 'sig' } },
+      }),
+    ).toEqual({
+      code: '[REDACTED]',
+      challengeId: 'c',
+      response: '[REDACTED]',
+    });
+  });
 });

@@ -5,6 +5,7 @@ import {
   IconLockOpen,
   IconMail,
   IconPlus,
+  IconShieldOff,
   IconTrash,
 } from '@tabler/icons-react';
 import { useQueryClient, useSuspenseQuery } from '@tanstack/react-query';
@@ -16,6 +17,7 @@ import { DashboardPageHeader } from '@/components/dashboard/dashboard-ui';
 import { DataTable } from '@/components/dashboard/data-table';
 import { MenuItemButton, OverflowMenu } from '@/components/lc-menu';
 import { LcModal, ModalHeader } from '@/components/lc-modal';
+import { ReauthModal } from '@/components/reauth-modal';
 import { Badge, Button, Text, Textarea } from '@/components/ui';
 import { modals } from '@/components/ui/confirm-modal';
 import { useAppForm } from '@/components/ui/form';
@@ -70,6 +72,7 @@ type User = {
   createdAt: Date;
   bannedAt: Date | null;
   banReason: string | null;
+  twoFactorEnabled: boolean;
   emails: { email: string; verifiedAt: Date | null }[];
 };
 
@@ -80,6 +83,7 @@ type UserTableMeta = {
   onEdit: (user: User) => void;
   onResendVerification: (userId: string) => void;
   onResetPassword: (userId: string) => void;
+  onResetTwoFactor: (user: User) => void;
   onUnban: (user: User) => void;
 };
 
@@ -192,6 +196,14 @@ const USER_COLUMNS: ColumnDef<User>[] = [
           >
             Reset password
           </MenuItemButton>
+          {user.twoFactorEnabled && user.id !== meta.currentUserId ? (
+            <MenuItemButton
+              icon={<IconShieldOff size={14} />}
+              onClick={() => meta.onResetTwoFactor(user)}
+            >
+              Reset two-factor
+            </MenuItemButton>
+          ) : null}
           {hasUnverified ? (
             <MenuItemButton
               icon={<IconMail size={14} />}
@@ -237,6 +249,8 @@ function UsersPage() {
   const [banOpened, { open: openBan, close: closeBan }] = useDisclosure(false);
   const [banningUser, setBanningUser] = useState<User | null>(null);
   const [banReason, setBanReason] = useState('');
+  // A two-factor reset to run again once the admin confirms it's them.
+  const [reauthRetry, setReauthRetry] = useState<(() => void) | null>(null);
 
   const { data: users, refetch } = useSuspenseQuery(
     trpc.dashboard.admin.getUsers.queryOptions(),
@@ -307,6 +321,68 @@ function UsersPage() {
     setEditingUser(null);
     form.reset();
     open();
+  };
+
+  const resetTwoFactor = async (user: User) => {
+    try {
+      const result = await trpcClient.dashboard.admin.resetUserTwoFactor.mutate(
+        {
+          userId: user.id,
+        },
+      );
+      if ('reauthRequired' in result) {
+        setReauthRetry(() => () => void resetTwoFactor(user));
+        return;
+      }
+      if (result.error !== false) {
+        modals.open({
+          title: 'Error',
+          children: (
+            <Text size="sm" c="red">
+              {result.error}
+            </Text>
+          ),
+        });
+        return;
+      }
+      void refreshUsers();
+      modals.open({
+        title: 'Two-factor reset',
+        children: (
+          <Text size="sm">
+            {user.username} can now sign in with a password or email link alone,
+            and has been signed out everywhere.
+          </Text>
+        ),
+      });
+    } catch (error) {
+      console.error('Failed to reset two-factor:', error);
+      modals.open({
+        title: 'Error',
+        children: (
+          <Text size="sm" c="red">
+            Failed to reset two-factor. Please try again.
+          </Text>
+        ),
+      });
+    }
+  };
+
+  const handleResetTwoFactor = (user: User) => {
+    modals.openConfirmModal({
+      title: 'Reset two-factor',
+      children: (
+        <Text size="sm">
+          Remove every authenticator app, passkey and recovery code from{' '}
+          {user.username} and sign them out everywhere? Only do this once you’re
+          sure the request comes from them: it removes the protection their
+          second factor gives. They’ll get an email about it.
+        </Text>
+      ),
+      labels: { confirm: 'Reset two-factor', cancel: 'Cancel' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => void resetTwoFactor(user),
+    });
   };
 
   const handleResetPassword = (userId: string) => {
@@ -501,7 +577,19 @@ function UsersPage() {
           onEdit: handleEdit,
           onResendVerification: handleResendVerificationEmail,
           onResetPassword: handleResetPassword,
+          onResetTwoFactor: handleResetTwoFactor,
           onUnban: handleUnban,
+        }}
+      />
+
+      <ReauthModal
+        returnTo="/dashboard/admin/users"
+        open={reauthRetry !== null}
+        onClose={() => setReauthRetry(null)}
+        onConfirmed={() => {
+          const retry = reauthRetry;
+          setReauthRetry(null);
+          retry?.();
         }}
       />
 

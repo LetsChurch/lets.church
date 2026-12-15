@@ -1,8 +1,11 @@
 const REDACTED_KEYS = new Set([
   'authorization',
+  // Two-factor codes (TOTP or recovery) and WebAuthn responses.
+  'code',
   'confirmpassword',
   'cookie',
   'csv',
+  'currentpassword',
   'donoremail',
   'donorname',
   'email',
@@ -16,6 +19,7 @@ const REDACTED_KEYS = new Set([
   'planscsv',
   'linkscsv',
   'refreshtoken',
+  'response',
   'secret',
   'streamkey',
   'token',

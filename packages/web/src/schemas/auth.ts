@@ -18,7 +18,9 @@ export const usernameSchema = z
 export const loginSchema = z.object({
   id: z.string().trim().min(1, 'Email or Username is required'),
   password: z.string().min(1, 'Password is required'),
-  hcaptchaToken: z.string().min(1, 'Please complete the CAPTCHA'),
+  // Empty until the sign-in looks risky (util/login-throttle.ts) and the
+  // server asks for one with `captchaRequired`.
+  hcaptchaToken: z.string().max(8192),
 });
 
 export const registerSchema = z.object({

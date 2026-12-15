@@ -23,6 +23,10 @@ import {
 } from '@/util/api-key';
 import logger from '@/util/logger';
 import { consumeTokenBucketWithFallback } from '@/util/rate-limit';
+import {
+  isRecentlyAuthenticated,
+  REAUTH_REQUIRED,
+} from '@/util/two-factor/reauth-window';
 
 import { authProcedure } from '../trpc';
 
@@ -72,6 +76,10 @@ export const apiKeyProcedures = {
     .input(createApiKeySchema)
     .mutation(async ({ ctx, input }) => {
       const appUserId = ctx.session.appUserId;
+
+      // A key outlives the session that made it (signing other sessions out
+      // keeps keys), so a stolen session must not be able to mint one.
+      if (!isRecentlyAuthenticated(ctx.session)) return REAUTH_REQUIRED;
 
       const limit = await consumeTokenBucketWithFallback({
         key: `api-key-create:${appUserId}`,

@@ -60,7 +60,10 @@ describe.skipIf(!runDatabaseTests)('API key lifecycle', () => {
   type ApiKeyUtil = typeof import('@/util/api-key');
   let dbModule: Db;
   let apiKey: ApiKeyUtil;
-  let callerFor: (appUserId: string) => {
+  let callerFor: (
+    appUserId: string,
+    authenticatedAt?: Date,
+  ) => {
     list: () => Promise<Array<Record<string, unknown>>>;
     create: (input: {
       name: string;
@@ -107,12 +110,13 @@ describe.skipIf(!runDatabaseTests)('API key lifecycle', () => {
     ownerSessionId = sessions.find((s) => s.appUserId === ownerId)!.id;
     otherSessionId = sessions.find((s) => s.appUserId === otherId)!.id;
 
-    callerFor = (appUserId) => {
+    callerFor = (appUserId, authenticatedAt = now) => {
       const caller = apiKeys.createCaller({
         session: {
           id: appUserId === ownerId ? ownerSessionId : otherSessionId,
           appUserId,
           createdAt: now,
+          authenticatedAt,
           updatedAt: now,
           expiresAt,
           deletedAt: null,
@@ -134,12 +138,15 @@ describe.skipIf(!runDatabaseTests)('API key lifecycle', () => {
       return {
         list: caller.list,
         revoke: caller.revoke,
-        create: (input) =>
-          caller.create({
+        create: async (input) => {
+          const created = await caller.create({
             scopes: ['uploads:write'],
             channelIds: null,
             ...input,
-          }),
+          });
+          if ('reauthRequired' in created) throw new Error(created.error);
+          return created;
+        },
       };
     };
   });
@@ -156,6 +163,17 @@ describe.skipIf(!runDatabaseTests)('API key lifecycle', () => {
       .delete(AppApiKey)
       .where(inArray(AppApiKey.appUserId, [ownerId, otherId]));
   }
+
+  test('a session that has not signed in recently cannot create a key', async () => {
+    await clearKeys();
+    await expect(
+      callerFor(ownerId, new Date(0)).create({
+        name: 'Stolen session',
+        expiresInDays: null,
+      }),
+    ).rejects.toThrow('Confirm it’s you to continue.');
+    expect(await callerFor(ownerId).list()).toEqual([]);
+  });
 
   test('a created key authenticates its owner and is stored only as a hash', async () => {
     await clearKeys();

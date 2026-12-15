@@ -8,6 +8,7 @@ import { useMutation, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 
+import { useReauth } from '@/components/reauth-modal';
 import {
   ActionIcon,
   Alert,
@@ -175,9 +176,16 @@ function ProfilePage() {
     resetDroppedAvatar,
   ]);
 
+  const { requireReauth, modal: reauthModal } = useReauth(
+    '/dashboard/account/profile',
+  );
   const updateProfileMutation = useMutation(
     trpc.account.updateProfile.mutationOptions({
-      onSuccess: async (data) => {
+      onSuccess: async (data, variables) => {
+        if ('reauthRequired' in data) {
+          requireReauth(() => updateProfileMutation.mutate(variables));
+          return;
+        }
         if (data.error) {
           showFailure({
             title: 'Error',
@@ -528,6 +536,7 @@ function ProfilePage() {
           </div>
         </div>
       </div>
+      {reauthModal}
     </div>
   );
 }

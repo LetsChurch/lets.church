@@ -146,6 +146,9 @@ import {
   filterUploadsWithoutActiveWorkflows,
 } from '@/util/temporal-workflow';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
+import { sendTwoFactorNotice } from '@/util/two-factor/notice';
+import { isRecentlyAuthenticated } from '@/util/two-factor/reauth-window';
+import { resetTwoFactor } from '@/util/two-factor/sessions';
 
 import { authorizedSpeakerChannelIds } from '../../speaker-labeling/helpers';
 import { mergeSpeakers } from '../../speaker-labeling/merge';
@@ -1796,24 +1799,38 @@ export const adminRouter = router({
   getUsers: adminProcedure.query(async () => {
     moduleLogger.info('Fetching users');
 
-    return db.query.AppUser.findMany({
-      columns: {
-        id: true,
-        username: true,
-        fullName: true,
-        role: true,
-        createdAt: true,
-        bannedAt: true,
-        banReason: true,
-      },
-      where: (t, { isNull }) => isNull(t.deletedAt),
-      with: {
-        emails: {
-          columns: { email: true, verifiedAt: true },
+    const [users, totp, passkeys] = await Promise.all([
+      db.query.AppUser.findMany({
+        columns: {
+          id: true,
+          username: true,
+          fullName: true,
+          role: true,
+          createdAt: true,
+          bannedAt: true,
+          banReason: true,
         },
-      },
-      orderBy: (t, { desc }) => [desc(t.createdAt)],
-    });
+        where: (t, { isNull }) => isNull(t.deletedAt),
+        with: {
+          emails: {
+            columns: { email: true, verifiedAt: true },
+          },
+        },
+        orderBy: (t, { desc }) => [desc(t.createdAt)],
+      }),
+      db.query.AppUserTotp.findMany({
+        where: (t, { isNotNull }) => isNotNull(t.confirmedAt),
+        columns: { appUserId: true },
+      }),
+      db.query.AppUserPasskey.findMany({ columns: { appUserId: true } }),
+    ]);
+    const withTwoFactor = new Set(
+      [...totp, ...passkeys].map((row) => row.appUserId),
+    );
+    return users.map((user) => ({
+      ...user,
+      twoFactorEnabled: withTwoFactor.has(user.id),
+    }));
   }),
 
   getUserCount: adminProcedure.query(async () => {
@@ -2262,6 +2279,35 @@ export const adminRouter = router({
       }
     }),
 
+  // For a user who lost every factor and proved who they are some other way.
+  // The admin must have signed in (or confirmed it's them) recently, like
+  // any other two-factor change.
+  resetUserTwoFactor: adminProcedure
+    .input(z.object({ userId: z.uuid() }))
+    .mutation(async ({ ctx, input }) => {
+      if (!isRecentlyAuthenticated(ctx.session)) {
+        return {
+          error: 'Confirm it’s you to continue.',
+          reauthRequired: true as const,
+        };
+      }
+      if (input.userId === ctx.session.appUserId) {
+        return {
+          error: 'Use your own security settings to change your two-factor.',
+        };
+      }
+      await resetTwoFactor(input.userId);
+      moduleLogger.warn(
+        { appUserId: ctx.session.appUserId, targetId: input.userId },
+        'Admin reset user two-factor authentication',
+      );
+      await sendTwoFactorNotice({
+        appUserId: input.userId,
+        change: 'reset-by-admin',
+      });
+      return { error: false as const };
+    }),
+
   resetUserPassword: adminProcedure
     .input(
       z.object({
@@ -2284,6 +2330,10 @@ export const adminRouter = router({
           with: {
             emails: {
               columns: { email: true },
+              // A verified address first (ascending puts NULLs last): a
+              // reset through an unverified one is refused on a two-factor
+              // account that has a verified one.
+              orderBy: (t, { asc }) => asc(t.verifiedAt),
               limit: 1,
             },
           },

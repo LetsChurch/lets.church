@@ -1,4 +1,4 @@
-import { AppSession, AppUser, AppUserEmail, db } from '@letschurch/db';
+import { AppUser, AppUserEmail, db } from '@letschurch/db';
 import { getCookie } from '@tanstack/react-start/server';
 import argon2 from 'argon2';
 import { eq } from 'drizzle-orm';
@@ -23,7 +23,25 @@ export class BannedError extends Error {
   }
 }
 
-export async function login(id: string, password: string) {
+let dummyHash: Promise<string> | null = null;
+
+/** A hash nobody knows the password to, made once like real ones are. */
+function dummyPasswordHash() {
+  // A failed attempt isn't kept, so the next sign-in tries again.
+  dummyHash ??= argon2
+    .hash(crypto.randomUUID(), { type: argon2.argon2id })
+    .catch((error: unknown) => {
+      dummyHash = null;
+      throw error;
+    });
+  return dummyHash;
+}
+
+/**
+ * Checks a password sign-in and returns the account. It does not sign in:
+ * the caller issues a session, or asks for the second factor first.
+ */
+export async function checkPasswordLogin(id: string, password: string) {
   const identifier = id.trim();
   const lookupByUsername = () =>
     db
@@ -55,12 +73,15 @@ export async function login(id: string, password: string) {
     ? ((await lookupByEmail()) ?? (await lookupByUsername()))
     : ((await lookupByUsername()) ?? (await lookupByEmail()));
 
-  if (
-    !user ||
-    user.deletedAt ||
-    !user.password ||
-    !(await argon2.verify(user.password, password))
-  ) {
+  // A miss still pays for one argon2 check, against a throwaway hash, so how
+  // long a failed sign-in takes doesn't tell a guesser whether the account
+  // exists. The first few failures need no CAPTCHA, so this could be scripted.
+  const hash =
+    user && !user.deletedAt && user.password
+      ? user.password
+      : await dummyPasswordHash();
+  const passwordMatches = await argon2.verify(hash, password);
+  if (!user || user.deletedAt || !user.password || !passwordMatches) {
     throw new Error('Error logging in. Please try again.');
   }
 
@@ -68,15 +89,7 @@ export async function login(id: string, password: string) {
     throw new BannedError(user.banReason);
   }
 
-  const [session] = await db
-    .insert(AppSession)
-    .values({ appUserId: user.id, updatedAt: new Date() })
-    .returning();
-
-  if (!session) {
-    throw new Error('Failed to create session');
-  }
-  return session;
+  return { appUserId: user.id };
 }
 
 export async function getSession() {

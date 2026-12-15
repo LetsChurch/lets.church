@@ -22,7 +22,7 @@ import { z } from 'zod';
 import { emailSchema, loginSchema, registerSchema } from '@/schemas/auth';
 import { postUserRegistration, sendEmail } from '@/temporal';
 import { revokeApiKeysForUser } from '@/util/api-key';
-import { BannedError, login } from '@/util/auth';
+import { BannedError, checkPasswordLogin } from '@/util/auth';
 import {
   consumeAuthToken,
   getUsableAuthToken,
@@ -35,6 +35,12 @@ import {
 import { validateHCaptcha } from '@/util/hcaptcha';
 import { createSessionJwt } from '@/util/jwt';
 import logger from '@/util/logger';
+import {
+  gateLoginAttempt,
+  LOGIN_RATE_LIMIT_MESSAGE,
+  loginNeedsCaptcha,
+  releaseLoginReservation,
+} from '@/util/login-throttle';
 import { sendBackchannelLogout } from '@/util/oidc/backchannel-logout';
 import { sendPasswordResetEmail } from '@/util/password-reset';
 import {
@@ -49,6 +55,15 @@ import { sendEmailSignInLink } from '@/util/request-email-sign-in';
 import { getClientIpAddress } from '@/util/request-ip';
 import { safeRedirect } from '@/util/safe-redirect';
 import { SESSION_COOKIE, sessionCookieOptions } from '@/util/session-cookie';
+import {
+  clearTwoFactor,
+  getTwoFactorStatus,
+  issueSession,
+} from '@/util/two-factor';
+import {
+  clearPendingTwoFactor,
+  setPendingTwoFactor,
+} from '@/util/two-factor/pending';
 import testPassword from '@/util/zxcvbn';
 
 import { anonProcedure } from '../trpc';
@@ -57,7 +72,9 @@ const moduleLogger = logger.child({
   module: 'trpc/procedures/auth',
 });
 
-type HandleLoginResponse = { error: false } | { error: string };
+type HandleLoginResponse =
+  | { error: false; twoFactorRequired: boolean }
+  | { error: string; captchaRequired?: boolean };
 type HandleRegisterResponse = { error: false } | { error: string };
 
 // The sign-up form, held (encrypted) in the REGISTRATION token until the
@@ -75,18 +92,44 @@ type PendingRegistration = z.infer<typeof PendingRegistrationSchema>;
  * Ends every way back into an account that existed before an inbox-proven
  * takeover (email sign-in into an unverified account, or password reset):
  * web sessions, API keys, first-party OIDC authorization codes and refresh
- * tokens, and optionally the password. Runs before the new session is issued.
+ * tokens, and optionally the password and second factors. Runs before the
+ * new session is issued.
+ *
+ * Second factors are cleared only when the address was unverified: then a
+ * squatter may have set them up, and keeping them would lock the real owner
+ * out. A reset through an already-verified address keeps them, so someone
+ * who gets into the inbox still can't sign in without the second factor.
  *
  * Relying parties' own sessions (lets.bible's) are ended separately, after
  * the transaction commits, by `sendBackchannelLogout`. Already-issued access
  * tokens (10-minute TTL) are not revoked.
  */
+/**
+ * Whether the account has a verified address. Proving an unverified one
+ * clears second factors only when there is none: otherwise the factors were
+ * set up by whoever holds the verified address, and they stay.
+ */
+async function hasVerifiedAddress(tx: TransactionClient, appUserId: string) {
+  const email = await tx.query.AppUserEmail.findFirst({
+    where: (t, { and, eq, isNotNull }) =>
+      and(eq(t.appUserId, appUserId), isNotNull(t.verifiedAt)),
+    columns: { id: true },
+  });
+  return Boolean(email);
+}
+
 async function revokeAccountCredentials(
   tx: TransactionClient,
   appUserId: string,
-  { clearPassword }: { clearPassword: boolean },
+  {
+    clearPassword,
+    clearTwoFactor: clearFactors,
+  }: { clearPassword: boolean; clearTwoFactor: boolean },
 ) {
   const now = new Date();
+  if (clearFactors) {
+    await clearTwoFactor(tx, appUserId);
+  }
   if (clearPassword) {
     await tx
       .update(AppUser)
@@ -137,26 +180,57 @@ export const authProcedures = {
 
         moduleLogger.info({ context: { clientIp } }, 'Login attempt');
 
-        if (!(await validateHCaptcha(hcaptchaToken, clientIp))) {
+        const gate = await gateLoginAttempt(id, clientIp);
+        if (!gate.allowed) {
           moduleLogger.warn(
             { context: { clientIp } },
-            'Login failed - invalid CAPTCHA',
+            'Login refused - rate limited',
           );
-          return { error: 'Invalid CAPTCHA' };
+          return { error: LOGIN_RATE_LIMIT_MESSAGE };
+        }
+        if (gate.captchaRequired) {
+          if (!hcaptchaToken) {
+            // Nothing was guessed; don't count it as a failure.
+            await releaseLoginReservation(gate.reservation);
+            return {
+              error: 'Complete the CAPTCHA to continue.',
+              captchaRequired: true,
+            };
+          }
+          if (!(await validateHCaptcha(hcaptchaToken, clientIp))) {
+            moduleLogger.warn(
+              { context: { clientIp } },
+              'Login failed - invalid CAPTCHA',
+            );
+            await releaseLoginReservation(gate.reservation);
+            return { error: 'Invalid CAPTCHA', captchaRequired: true };
+          }
         }
 
         try {
-          const session = await login(id, password);
+          const { appUserId } = await checkPasswordLogin(id, password);
+          // The right password: give back the failure reserved for it, and
+          // the network attempt.
+          await releaseLoginReservation(gate.reservation, {
+            passwordCorrect: true,
+          });
 
-          setCookie(
-            SESSION_COOKIE,
-            await createSessionJwt({ sub: session.id }),
-            sessionCookieOptions,
-          );
+          // With two-factor on, the password only earns the second step:
+          // a short-lived pending cookie, not a session.
+          if ((await getTwoFactorStatus(appUserId)).enabled) {
+            await setPendingTwoFactor(appUserId);
+            moduleLogger.info(
+              { appUserId, context: { clientIp } },
+              'Password accepted, second factor required',
+            );
+            return { error: false, twoFactorRequired: true };
+          }
+
+          const session = await issueSession(appUserId);
 
           moduleLogger.info(
             {
-              appUserId: session.appUserId,
+              appUserId,
               context: {
                 sessionId: session.id,
                 clientIp,
@@ -165,9 +239,13 @@ export const authProcedures = {
             'Login successful',
           );
 
-          return { error: false };
+          return { error: false, twoFactorRequired: false };
         } catch (e) {
           if (e instanceof BannedError) {
+            // The password was right, so this wasn't a failed guess.
+            await releaseLoginReservation(gate.reservation, {
+              passwordCorrect: true,
+            });
             moduleLogger.warn(
               { context: { clientIp } },
               'Login failed - account banned',
@@ -184,7 +262,12 @@ export const authProcedures = {
             },
             'Login failed - invalid credentials',
           );
-          return { error: 'Invalid user id or password' };
+          // The failure was reserved by the gate. Ask for a CAPTCHA on the
+          // next try if it used up the free ones.
+          return {
+            error: 'Invalid user id or password',
+            captchaRequired: await loginNeedsCaptcha(id, clientIp),
+          };
         }
       },
     ),
@@ -424,6 +507,8 @@ export const authProcedures = {
         await createSessionJwt({ sub: result.sessionId }),
         sessionCookieOptions,
       );
+      // A sign-in someone else left half-finished in this browser ends here.
+      clearPendingTwoFactor();
 
       const { claimDonorsForVerifiedUser } =
         await import('@/donations/identity');
@@ -607,6 +692,19 @@ export const authProcedures = {
         // unexplained.
         let passwordCleared = false;
         let credentialsRevoked = false;
+        const twoFactorOn = (await getTwoFactorStatus(user.id, tx)).enabled;
+        if (twoFactorOn && (await hasVerifiedAddress(tx, user.id))) {
+          // The factors belong to the holder of the verified address. The
+          // link proves this inbox, one factor; the second comes next. An
+          // unverified address stays unverified and takes nothing over:
+          // that needs the second factor, which its holder may not have.
+          return {
+            denied: false as const,
+            twoFactorRequired: true as const,
+            appUserId: user.id,
+            returnTo: tokenRecord.returnTo,
+          };
+        }
         if (!emailRecord.verifiedAt) {
           // An unverified address proves nothing about who set up this
           // account: anyone can type a stranger's email into register or
@@ -616,7 +714,12 @@ export const authProcedures = {
           // revoked, so if a squatter created it they lose all access. A
           // legitimate holder who never verified just lands in their own
           // account and can set a new password from account security.
-          await revokeAccountCredentials(tx, user.id, { clearPassword: true });
+          // Second factors go too: with no verified address on the account
+          // (checked above), nothing shows who set them up.
+          await revokeAccountCredentials(tx, user.id, {
+            clearPassword: true,
+            clearTwoFactor: true,
+          });
           await tx
             .update(AppUserEmail)
             .set({ verifiedAt: new Date() })
@@ -634,6 +737,7 @@ export const authProcedures = {
         }
         return {
           denied: false as const,
+          twoFactorRequired: false as const,
           appUserId: user.id,
           sessionId: session.id,
           returnTo: tokenRecord.returnTo,
@@ -648,17 +752,8 @@ export const authProcedures = {
       if (result.denied) {
         return { error: 'This account is not available.' };
       }
-
-      setCookie(
-        SESSION_COOKIE,
-        await createSessionJwt({ sub: result.sessionId }),
-        sessionCookieOptions,
-      );
-      if (result.credentialsRevoked) {
-        // The new lets.bible session (if any) is created after this, so only
-        // sessions from before the takeover are dropped.
-        await sendBackchannelLogout(result.appUserId);
-      }
+      // The link proves this verified address, which is all donation linking
+      // needs, so it runs before the second factor too. It grants no access.
       const { claimDonorsForVerifiedUser } =
         await import('@/donations/identity');
       try {
@@ -671,6 +766,31 @@ export const authProcedures = {
           },
           'Signed in, but donation history could not be linked',
         );
+      }
+
+      if (result.twoFactorRequired) {
+        await setPendingTwoFactor(result.appUserId);
+        const returnTo = safeRedirect(result.returnTo ?? undefined);
+        return {
+          error: false as const,
+          redirect: returnTo
+            ? `/auth/two-factor?redirect=${encodeURIComponent(returnTo)}`
+            : '/auth/two-factor',
+          passwordCleared: false,
+        };
+      }
+
+      setCookie(
+        SESSION_COOKIE,
+        await createSessionJwt({ sub: result.sessionId }),
+        sessionCookieOptions,
+      );
+      // A sign-in someone else left half-finished in this browser ends here.
+      clearPendingTwoFactor();
+      if (result.credentialsRevoked) {
+        // The new lets.bible session (if any) is created after this, so only
+        // sessions from before the takeover are dropped.
+        await sendBackchannelLogout(result.appUserId);
       }
 
       return {
@@ -731,6 +851,10 @@ export const authProcedures = {
               with: {
                 emails: {
                   columns: { email: true },
+                  // A verified address first (ascending puts NULLs last): a
+                  // reset through an unverified one is refused on a
+                  // two-factor account that has a verified one.
+                  orderBy: (t, { asc }) => asc(t.verifiedAt),
                   limit: 1,
                 },
               },
@@ -864,25 +988,52 @@ export const authProcedures = {
                 eq(table.appUserId, tokenRecord.appUserId!),
                 eq(table.email, tokenRecord.email),
               ),
-            columns: { id: true },
+            columns: { id: true, verifiedAt: true },
           });
           if (!user || user.deletedAt || !emailRecord) return false;
+
+          // Checked before this address is marked verified below.
+          const accountHasVerifiedAddress = await hasVerifiedAddress(
+            tx,
+            user.id,
+          );
+          if (
+            !emailRecord.verifiedAt &&
+            accountHasVerifiedAddress &&
+            (await getTwoFactorStatus(user.id, tx)).enabled
+          ) {
+            // As with email sign-in: the factors belong to the holder of the
+            // verified address, so an unverified address takes nothing over.
+            return { refused: true as const };
+          }
 
           await tx
             .update(AppUser)
             .set({ password: hash, updatedAt: new Date() })
             .where(eq(AppUser.id, user.id));
+          const clearFactors =
+            !emailRecord.verifiedAt && !accountHasVerifiedAddress;
           await tx
             .update(AppUserEmail)
             .set({ verifiedAt: new Date() })
             .where(eq(AppUserEmail.id, emailRecord.id));
           await revokeAccountCredentials(tx, user.id, {
             clearPassword: false,
+            clearTwoFactor: clearFactors,
           });
           return { appUserId: user.id };
         });
         if (!reset) {
           return { error: 'Invalid or expired password reset link.' };
+        }
+        if ('refused' in reset) {
+          moduleLogger.warn(
+            'Password reset refused - unverified address on a two-factor account',
+          );
+          return {
+            error:
+              'This address isn’t verified on its account, which uses two-factor authentication. Reset the password from the account’s verified address instead.',
+          };
         }
         await sendBackchannelLogout(reset.appUserId);
 

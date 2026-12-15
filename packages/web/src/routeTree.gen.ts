@@ -36,6 +36,7 @@ import { Route as AuthLoginRouteImport } from './routes/auth_/login'
 import { Route as AuthLogoutRouteImport } from './routes/auth_/logout'
 import { Route as AuthRegisterRouteImport } from './routes/auth_/register'
 import { Route as AuthResetPasswordRouteImport } from './routes/auth_/reset-password'
+import { Route as AuthTwoFactorRouteImport } from './routes/auth_/two-factor'
 import { Route as AuthVerifyRouteImport } from './routes/auth_/verify'
 import { Route as EmbedChurchesRouteImport } from './routes/embed.churches'
 import { Route as InvitationsAcceptRouteImport } from './routes/invitations_.accept'
@@ -285,6 +286,11 @@ const AuthRegisterRoute = AuthRegisterRouteImport.update({
 const AuthResetPasswordRoute = AuthResetPasswordRouteImport.update({
   id: '/reset-password',
   path: '/reset-password',
+  getParentRoute: () => AuthRoute,
+} as any)
+const AuthTwoFactorRoute = AuthTwoFactorRouteImport.update({
+  id: '/two-factor',
+  path: '/two-factor',
   getParentRoute: () => AuthRoute,
 } as any)
 const AuthVerifyRoute = AuthVerifyRouteImport.update({
@@ -950,6 +956,7 @@ export interface FileRoutesByFullPath {
   '/auth/logout': typeof AuthLogoutRoute
   '/auth/register': typeof AuthRegisterRoute
   '/auth/reset-password': typeof AuthResetPasswordRoute
+  '/auth/two-factor': typeof AuthTwoFactorRoute
   '/auth/verify': typeof AuthVerifyRoute
   '/embed/churches': typeof EmbedChurchesRoute
   '/invitations/accept': typeof InvitationsAcceptRoute
@@ -1089,6 +1096,7 @@ export interface FileRoutesByTo {
   '/auth/logout': typeof AuthLogoutRoute
   '/auth/register': typeof AuthRegisterRoute
   '/auth/reset-password': typeof AuthResetPasswordRoute
+  '/auth/two-factor': typeof AuthTwoFactorRoute
   '/auth/verify': typeof AuthVerifyRoute
   '/embed/churches': typeof EmbedChurchesRoute
   '/invitations/accept': typeof InvitationsAcceptRoute
@@ -1233,6 +1241,7 @@ export interface FileRoutesById {
   '/auth_/logout': typeof AuthLogoutRoute
   '/auth_/register': typeof AuthRegisterRoute
   '/auth_/reset-password': typeof AuthResetPasswordRoute
+  '/auth_/two-factor': typeof AuthTwoFactorRoute
   '/auth_/verify': typeof AuthVerifyRoute
   '/embed/churches': typeof EmbedChurchesRoute
   '/invitations_/accept': typeof InvitationsAcceptRoute
@@ -1378,6 +1387,7 @@ export interface FileRouteTypes {
     | '/auth/logout'
     | '/auth/register'
     | '/auth/reset-password'
+    | '/auth/two-factor'
     | '/auth/verify'
     | '/embed/churches'
     | '/invitations/accept'
@@ -1517,6 +1527,7 @@ export interface FileRouteTypes {
     | '/auth/logout'
     | '/auth/register'
     | '/auth/reset-password'
+    | '/auth/two-factor'
     | '/auth/verify'
     | '/embed/churches'
     | '/invitations/accept'
@@ -1660,6 +1671,7 @@ export interface FileRouteTypes {
     | '/auth_/logout'
     | '/auth_/register'
     | '/auth_/reset-password'
+    | '/auth_/two-factor'
     | '/auth_/verify'
     | '/embed/churches'
     | '/invitations_/accept'
@@ -2010,6 +2022,13 @@ declare module '@tanstack/react-router' {
       path: '/reset-password'
       fullPath: '/auth/reset-password'
       preLoaderRoute: typeof AuthResetPasswordRouteImport
+      parentRoute: typeof AuthRoute
+    }
+    '/auth_/two-factor': {
+      id: '/auth_/two-factor'
+      path: '/two-factor'
+      fullPath: '/auth/two-factor'
+      preLoaderRoute: typeof AuthTwoFactorRouteImport
       parentRoute: typeof AuthRoute
     }
     '/auth_/verify': {
@@ -3060,6 +3079,7 @@ interface AuthRouteChildren {
   AuthLogoutRoute: typeof AuthLogoutRoute
   AuthRegisterRoute: typeof AuthRegisterRoute
   AuthResetPasswordRoute: typeof AuthResetPasswordRoute
+  AuthTwoFactorRoute: typeof AuthTwoFactorRoute
   AuthVerifyRoute: typeof AuthVerifyRoute
 }
 
@@ -3071,6 +3091,7 @@ const AuthRouteChildren: AuthRouteChildren = {
   AuthLogoutRoute: AuthLogoutRoute,
   AuthRegisterRoute: AuthRegisterRoute,
   AuthResetPasswordRoute: AuthResetPasswordRoute,
+  AuthTwoFactorRoute: AuthTwoFactorRoute,
   AuthVerifyRoute: AuthVerifyRoute,
 }
 

@@ -65,6 +65,7 @@ function caller(auth: Partial<ApiAuth> | null) {
       id: 'key:k',
       appUserId: USER_ID,
       createdAt: new Date(),
+      authenticatedAt: new Date(0),
       updatedAt: new Date(),
       expiresAt: new Date(Date.now() + 60_000),
       deletedAt: null,

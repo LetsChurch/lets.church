@@ -11,6 +11,7 @@ import { useState } from 'react';
 import { API_SCOPE_CATEGORIES, type ApiScope, isApiScope } from '@/api/scopes';
 import { ApiKeyScopePicker } from '@/components/api-key-scope-picker';
 import { LcModal, ModalHeader } from '@/components/lc-modal';
+import { useReauth } from '@/components/reauth-modal';
 import { ActionIcon, Badge, Button, Radio, Text } from '@/components/ui';
 import { modals } from '@/components/ui/confirm-modal';
 import { useAppForm } from '@/components/ui/form';
@@ -73,6 +74,7 @@ export function ApiKeysPanel() {
   );
   const channels = context?.channels ?? [];
   const channelNames = new Map(channels.map((c) => [c.id, c.name]));
+  const { requireReauth, modal: reauthModal } = useReauth();
   const [createOpen, setCreateOpen] = useState(false);
   // Held only in component state: once the dialog closes, the token is gone.
   const [createdKey, setCreatedKey] = useState<CreatedKey | null>(null);
@@ -82,7 +84,11 @@ export function ApiKeysPanel() {
 
   const createMutation = useMutation(
     trpc.apiKeys.create.mutationOptions({
-      onSuccess: async (data) => {
+      onSuccess: async (data, variables) => {
+        if ('reauthRequired' in data) {
+          requireReauth(() => createMutation.mutate(variables));
+          return;
+        }
         setCreateOpen(false);
         form.reset();
         setCreatedKey({ name: data.name, token: data.token });
@@ -377,6 +383,7 @@ export function ApiKeysPanel() {
           </LcModal.Popup>
         </LcModal.Portal>
       </LcModal.Root>
+      {reauthModal}
     </div>
   );
 }

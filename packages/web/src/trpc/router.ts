@@ -15,11 +15,15 @@ import { playlistProcedures } from './procedures/playlist';
 import { searchProcedures } from './procedures/search';
 import { seriesProcedures } from './procedures/series';
 import { studyGuideProcedures } from './procedures/study-guide';
+import {
+  twoFactorProcedures,
+  twoFactorSignInProcedures,
+} from './procedures/two-factor';
 import { router } from './trpc';
 
 export const appRouter = router({
   dashboard: dashboardRouter,
-  auth: authProcedures,
+  auth: { ...authProcedures, ...twoFactorSignInProcedures },
   account: accountProcedures,
   apiKeys: apiKeyProcedures,
   channel: channelProcedures,
@@ -35,6 +39,7 @@ export const appRouter = router({
   search: searchProcedures,
   series: seriesProcedures,
   studyGuide: studyGuideProcedures,
+  twoFactor: twoFactorProcedures,
 });
 
 // AppRouter type lives in ./types (re-exported from ./index); see trpc/types.ts.

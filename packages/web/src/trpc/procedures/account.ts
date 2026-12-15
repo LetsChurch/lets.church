@@ -34,6 +34,14 @@ import {
 } from '@/util/public-action-rate-limit';
 import { imageUrl } from '@/util/server-env';
 import { placeImageUpload } from '@/util/storage';
+import {
+  allowCodeAttempt,
+  TWO_FACTOR_RATE_LIMIT_MESSAGE,
+} from '@/util/two-factor';
+import {
+  isRecentlyAuthenticated,
+  REAUTH_REQUIRED,
+} from '@/util/two-factor/reauth-window';
 import testPassword from '@/util/zxcvbn';
 
 import { authProcedure } from '../trpc';
@@ -48,8 +56,10 @@ type ProfileUpdateResponse =
       /** Set when the new address waits for its confirmation link. */
       pendingEmail: string | null;
     }
-  | { error: string };
-type PasswordChangeResponse = { error: false } | { error: string };
+  | { error: string; reauthRequired?: true };
+type PasswordChangeResponse =
+  | { error: false }
+  | { error: string; reauthRequired?: true };
 
 export const accountProcedures = {
   getParticipationStatus: authProcedure.query(({ ctx }) => ({
@@ -185,6 +195,8 @@ export const accountProcedures = {
           columns: { email: true },
         });
         if (!heldEmail || normalizeAuthEmail(heldEmail.email) !== email) {
+          // The address receives sign-in links and password resets.
+          if (!isRecentlyAuthenticated(ctx.session)) return REAUTH_REQUIRED;
           const rateLimit = await enforcePublicActionRateLimit({
             headers: getRequest().headers,
             email,
@@ -390,9 +402,28 @@ export const accountProcedures = {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
         }
 
+        // Setting a first password adds a way in, with nothing to prove;
+        // changing one proves the current password instead.
+        if (!user.password && !isRecentlyAuthenticated(ctx.session)) {
+          return REAUTH_REQUIRED;
+        }
+
         if (user.password) {
           if (!input.currentPassword) {
             return { error: 'Current password is required' };
+          }
+          // Throttled like a code attempt, so a stolen session can't use
+          // this as an unlimited password-guessing oracle. Its own account
+          // bucket, so someone guessing sign-in codes with a leaked password
+          // can't stop the owner from changing it.
+          if (
+            !(await allowCodeAttempt(
+              ctx.session.appUserId,
+              getRequest().headers,
+              { accountBucket: 'current-password' },
+            ))
+          ) {
+            return { error: TWO_FACTOR_RATE_LIMIT_MESSAGE };
           }
           const isCurrentPasswordValid = await argon2.verify(
             user.password,
