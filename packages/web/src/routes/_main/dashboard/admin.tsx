@@ -107,8 +107,6 @@ function AdminPage() {
     useQuery(
       trpc.dashboard.admin.moderation.pendingCommentCount.queryOptions(),
     );
-  const moderationPendingCount =
-    (uploadsPendingCount ?? 0) + (commentsPendingCount ?? 0);
 
   const { data: deletingUploadsCount, isLoading: isLoadingDeleting } = useQuery(
     trpc.dashboard.admin.getDeletingUploadsCount.queryOptions(),
@@ -194,6 +192,50 @@ function AdminPage() {
         Content
       </Title>
       <div className="mb-8 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <Link to="/dashboard/admin/moderation" className="block">
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Upload moderation</Text>
+              {isLoadingModeration ? (
+                <Loader size="xs" />
+              ) : (
+                <Badge
+                  color={uploadsPendingCount ? 'orange' : 'green'}
+                  size="sm"
+                >
+                  {uploadsPendingCount ? uploadsPendingCount : 'None'}
+                </Badge>
+              )}
+            </div>
+            <Text size="sm" c="dimmed">
+              Uploads the policy screen flagged, with a second opinion
+            </Text>
+          </div>
+        </Link>
+        <Link
+          to="/dashboard/admin/moderation"
+          search={{ kind: 'comments' }}
+          className="block"
+        >
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Comment moderation</Text>
+              {isLoadingCommentModeration ? (
+                <Loader size="xs" />
+              ) : (
+                <Badge
+                  color={commentsPendingCount ? 'orange' : 'green'}
+                  size="sm"
+                >
+                  {commentsPendingCount ? commentsPendingCount : 'None'}
+                </Badge>
+              )}
+            </div>
+            <Text size="sm" c="dimmed">
+              Comments the policy screen flagged, with a second opinion
+            </Text>
+          </div>
+        </Link>
         <Link to="/dashboard/admin/speaker-queue" className="block">
           <div className="dashboard-card" data-interactive="true">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
@@ -485,27 +527,6 @@ function AdminPage() {
             </div>
             <Text size="sm" c="dimmed">
               Uploads where both primary and fallback summarize models failed
-            </Text>
-          </div>
-        </Link>
-        <Link to="/dashboard/admin/moderation" className="block">
-          <div className="dashboard-card" data-interactive="true">
-            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
-              <Text fw={500}>Moderation</Text>
-              {isLoadingModeration || isLoadingCommentModeration ? (
-                <Loader size="xs" />
-              ) : (
-                <Badge
-                  color={moderationPendingCount ? 'orange' : 'green'}
-                  size="sm"
-                >
-                  {moderationPendingCount ? moderationPendingCount : 'None'}
-                </Badge>
-              )}
-            </div>
-            <Text size="sm" c="dimmed">
-              Uploads and comments the policy screen flagged, with a second
-              opinion
             </Text>
           </div>
         </Link>
