@@ -41,6 +41,16 @@ The passages list comes from the stored BIBLE annotations (see
 that are wrong where they occur (a quote matched to the wrong book) and adds
 uncited echoes, listed separately.
 
+## From AI assistants (MCP)
+
+The MCP server (`packages/web/src/mcp/`) exposes guides through two tools.
+`request_study_guide` calls `studyGuide.request`, with the same eligibility
+rules and limits as the media page. `get_study_guide` returns the PDF link and
+the guide's text (`studyGuide.content`); while a guide is being written it
+holds the call for up to 25 seconds, because agents can't pace their own
+polling. It never starts a generation, so a failed one is reported rather than
+retried in a loop.
+
 ## Regenerating
 
 Bump `STUDY_GUIDE_VERSION` when the prompt or content shape changes: older
@@ -59,7 +69,8 @@ under the annotation lock). Nothing regenerates in bulk.
 Anyone who can view an upload can trigger its first generation, so starting
 one is charged to the shared AI quota (`enforceAiRateLimit`, kind
 `study-guide`, two credits like any chat completion; see docs/security.md §6),
-then to a site-wide cap of 300 per day. Cached guides, running generations and
+then to a site-wide cap of 300 per day. MCP sessions, whose per-network quota
+is higher, can together start at most 100 of those. Cached guides, running generations and
 status polls cost nothing. Each PDF download renders the document, so
 downloads have their own per-IP bucket (30, then one every 6 seconds).
 

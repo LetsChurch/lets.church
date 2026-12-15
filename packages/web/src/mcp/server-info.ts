@@ -49,5 +49,6 @@ export const serverInstructions = [
   'Speaker and channel filters on search_sermons are exact-match: resolve names with find_filter_values first, or reuse values from a previous result’s `refine` block.',
   'When you quote or summarize a sermon, cite the timestamped `url` of the passage so readers can hear it in context, and name the speaker or ministry.',
   'Read transcripts in windows with get_transcript (starting from a search match’s paragraph) rather than requesting whole sermons.',
+  'Call request_study_guide only when the user wants a study guide, then get_study_guide to wait for it; share its `pdfUrl` and say the guide is machine-generated.',
   'Sermons express their speakers’ views; attribute positions to them rather than presenting them as Let’s Church’s.',
 ].join('\n');

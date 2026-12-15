@@ -1,10 +1,30 @@
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { TRPCError } from '@trpc/server';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+
+import { long as longGuide } from '@/study-guide/long-guide.fixture';
+
+import { getStudyGuideOutput } from './tools';
 
 const osSearch = vi.fn();
 vi.mock('@letschurch/opensearch', () => ({
   MEDIA_INDEX: 'lc_media_v1',
   MEDIA_SEARCH_MAX_CANDIDATES: 60,
+  MEDIA_SEARCH_MAX_PAGE_SIZE: 60,
   osSearch: (...args: unknown[]) => osSearch(...args),
+}));
+
+// ./tools only needs these limits; the real module connects to the database.
+vi.mock('@/trpc/procedures/search', () => ({
+  SEARCH_FILTER_MAX_ITEMS: 20,
+  SEARCH_QUERY_MAX_LENGTH: 500,
 }));
 
 let handlers: typeof import('./handlers');
@@ -207,6 +227,176 @@ describe('get_transcript', () => {
         maxParagraphs: 40,
       }),
     ).rejects.toThrow('not both');
+  });
+});
+
+describe('study guides', () => {
+  const pdfPath = `/media/${MEDIA_ID}/study-guide.pdf`;
+  const ready = { status: 'ready', url: pdfPath };
+
+  it('requests a guide and links the PDF once it exists', async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'pending' })
+      .mockResolvedValueOnce(ready);
+    const caller = fakeCaller({ studyGuide: { request } });
+
+    await expect(
+      handlers.requestStudyGuide(caller, { id: MEDIA_ID }),
+    ).resolves.toEqual({ id: MEDIA_ID, status: 'pending', pdfUrl: null });
+    await expect(
+      handlers.requestStudyGuide(caller, { id: MEDIA_ID }),
+    ).resolves.toEqual({
+      id: MEDIA_ID,
+      status: 'ready',
+      pdfUrl: `https://lets.church${pdfPath}`,
+    });
+  });
+
+  it('tells the agent why a sermon can’t have a guide', async () => {
+    const refuse = (code: 'FORBIDDEN' | 'NOT_FOUND', message?: string) =>
+      handlers.requestStudyGuide(
+        fakeCaller({
+          studyGuide: {
+            request: vi
+              .fn()
+              .mockRejectedValue(new TRPCError({ code, message })),
+          },
+        }),
+        { id: MEDIA_ID },
+      );
+
+    await expect(
+      refuse('FORBIDDEN', 'Downloads are turned off for this media.'),
+    ).rejects.toMatchObject({
+      name: 'ToolError',
+      message: 'Downloads are turned off for this media.',
+    });
+    await expect(refuse('NOT_FOUND')).rejects.toMatchObject({
+      name: 'ToolError',
+      message: `No sermon with id "${MEDIA_ID}".`,
+    });
+  });
+
+  it('leaves rate limiting to the server’s shared handling', async () => {
+    const error = new TRPCError({ code: 'TOO_MANY_REQUESTS' });
+    const caller = fakeCaller({
+      studyGuide: { request: vi.fn().mockRejectedValue(error) },
+    });
+    await expect(
+      handlers.requestStudyGuide(caller, { id: MEDIA_ID }),
+    ).rejects.toBe(error);
+  });
+
+  it('returns the guide’s text with timestamped links', async () => {
+    const caller = fakeCaller({
+      studyGuide: {
+        status: vi.fn(async () => ready),
+        content: vi.fn(async () => longGuide),
+      },
+    });
+
+    const result = await handlers.getStudyGuide(caller, { id: MEDIA_ID });
+
+    expect(getStudyGuideOutput.parse(result)).toEqual(result);
+    expect(result.pdfUrl).toBe(`https://lets.church${pdfPath}`);
+    expect(result.guide?.keyPassage?.label).toBe('Romans 3:23-28');
+    for (const [i, quote] of longGuide.quotes.entries()) {
+      expect(result.guide?.quotes[i]?.url).toBe(
+        `https://lets.church/media/${MEDIA_ID}#t=${Math.floor(quote.startSec)}`,
+      );
+    }
+    const i = longGuide.outline.findIndex((o) => o.answer !== null);
+    const point = longGuide.outline[i];
+    expect(result.guide?.outline[i]).toMatchObject({
+      text: `${point?.before}${point?.answer}${point?.after}`,
+      blank: point?.answer,
+    });
+  });
+
+  it('keeps a blank with no recorded answer visible', async () => {
+    const caller = fakeCaller({
+      studyGuide: {
+        status: vi.fn(async () => ready),
+        content: vi.fn(async () => ({
+          ...longGuide,
+          outline: [
+            {
+              marker: 'I.',
+              before: 'Scripture is ',
+              answer: '',
+              after: ' for all.',
+              startSec: null,
+            },
+          ],
+        })),
+      },
+    });
+    const result = await handlers.getStudyGuide(caller, { id: MEDIA_ID });
+    expect(result.guide?.outline).toEqual([
+      {
+        marker: 'I.',
+        text: 'Scripture is ____ for all.',
+        blank: null,
+        startSec: null,
+        url: null,
+      },
+    ]);
+  });
+
+  describe('while one is being written', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('waits for it', async () => {
+      const status = vi
+        .fn()
+        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValue(ready);
+      const result = handlers.getStudyGuide(
+        fakeCaller({
+          studyGuide: { status, content: vi.fn(async () => longGuide) },
+        }),
+        { id: MEDIA_ID },
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      await expect(result).resolves.toMatchObject({ status: 'ready' });
+      expect(status).toHaveBeenCalledTimes(2);
+    });
+
+    it('gives up waiting after 25 seconds', async () => {
+      const result = handlers.getStudyGuide(
+        fakeCaller({
+          studyGuide: { status: vi.fn(async () => ({ status: 'pending' })) },
+        }),
+        { id: MEDIA_ID },
+      );
+      await vi.advanceTimersByTimeAsync(25_000);
+      await expect(result).resolves.toEqual({
+        id: MEDIA_ID,
+        status: 'pending',
+        pdfUrl: null,
+        guide: null,
+      });
+    });
+  });
+
+  it('reports a failure without starting another generation', async () => {
+    const request = vi.fn();
+    const caller = fakeCaller({
+      studyGuide: {
+        request,
+        status: vi.fn(async () => ({ status: 'failed' })),
+      },
+    });
+    await expect(
+      handlers.getStudyGuide(caller, { id: MEDIA_ID }),
+    ).resolves.toMatchObject({ status: 'failed', guide: null });
+    expect(request).not.toHaveBeenCalled();
   });
 });
 

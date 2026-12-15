@@ -51,6 +51,16 @@ const tools: Array<{ name: string; summary: string }> = [
       'Read a sermon transcript with speaker names and timestamps, a section at a time.',
   },
   {
+    name: 'request_study_guide',
+    summary:
+      'Ask for a printable study guide to a sermon. If there isn’t one yet, it’s written in about a minute.',
+  },
+  {
+    name: 'get_study_guide',
+    summary:
+      'Read a sermon’s study guide (outline, discussion questions, memory verse, and more) and get the PDF link.',
+  },
+  {
     name: 'get_related_sermons',
     summary: 'Find sermons similar to one you already have.',
   },
@@ -147,6 +157,7 @@ function RouteComponent() {
           “Find sermons on forgiveness from the last year and summarize them.”
         </li>
         <li>“Walk me through the sermons in this series, in order.”</li>
+        <li>“Make a study guide for this sermon for my small group.”</li>
         <li>“Find a Reformed Baptist church near Nashville.”</li>
       </ul>
 
@@ -165,8 +176,10 @@ function RouteComponent() {
       <h3>What it can and can't do</h3>
       <ul>
         <li>
-          <strong>Read-only.</strong> The server can't post comments, change
-          ratings, or act on your account.
+          <strong>No changes to your account.</strong> The server can't post
+          comments, change ratings, or act as you. The only thing it can create
+          is a sermon's study guide, which is then available to everyone who can
+          view that sermon.
         </li>
         <li>
           <strong>Public content only.</strong> It sees the same sermons and

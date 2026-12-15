@@ -333,9 +333,17 @@ and an enum.
 ## MCP server (`/mcp`)
 
 `packages/web/src/mcp/` serves a stateless Streamable HTTP Model Context
-Protocol endpoint. Every tool is read-only and wraps existing procedures via
-`appRouter.createCaller(ctx)`, so validation, visibility checks, the anonymous
-search rate limit and the AI-budget admission all still apply. The context is
+Protocol endpoint. Every tool wraps existing procedures via
+`appRouter.createCaller(ctx)`. All are read-only except `request_study_guide`,
+which starts the same shared, cached generation any anonymous viewer can start
+on the media page. Validation, visibility checks, the anonymous search rate
+limit and the AI-budget admission therefore all still apply. Because sessions
+raise the per-network AI ceiling (below), guide starts from all MCP sessions
+together also have their own daily cap (100), inside the site-wide one (300),
+so that raised ceiling can't use up the media page's share. Requests without a
+session skip that cap but get only the ordinary per-IP quota, like a web
+visitor. One abusive client can still use up the sessions' cap for the day. The
+context is
 **always anonymous** (`session: null`): the endpoint ignores the `lc-session`
 cookie, so a cross-site request can't act as a signed-in user and the endpoint
 needs no Origin check. Request bodies are capped (`MCP_MAX_BODY_BYTES`, 64 KiB)

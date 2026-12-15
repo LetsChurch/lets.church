@@ -3,12 +3,20 @@ import {
   MEDIA_SEARCH_MAX_CANDIDATES,
   osSearch,
 } from '@letschurch/opensearch';
+import type {
+  StudyGuideContent,
+  StudyGuideRef,
+} from '@letschurch/temporal/util/study-guide';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
 import { IncomingIdSchema } from '@/schemas/common';
 import type { appRouter } from '@/trpc/router';
-import { formatVerseRef, parseBibleMetadata } from '@/util/bible-url';
+import {
+  formatBibleRef,
+  formatVerseRef,
+  parseBibleMetadata,
+} from '@/util/bible-url';
 import logger from '@/util/logger';
 
 import type {
@@ -23,9 +31,13 @@ import type {
   getSeriesTool,
   getSermonOutput,
   getSermonTool,
+  getStudyGuideOutput,
+  getStudyGuideTool,
   getTranscriptOutput,
   getTranscriptTool,
   listChurchTagsOutput,
+  requestStudyGuideOutput,
+  requestStudyGuideTool,
   searchSermonsOutput,
   searchSermonsTool,
   FilterKind,
@@ -515,6 +527,112 @@ export async function getTranscript(
     totalParagraphs: ordered.length,
     nextParagraph: after?.order ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// request_study_guide / get_study_guide
+// ---------------------------------------------------------------------------
+
+// Agents can't pace their own polling, so get_study_guide holds the call while
+// a guide is being written. Kept well under common client and proxy timeouts.
+const STUDY_GUIDE_WAIT_MS = 25_000;
+const STUDY_GUIDE_POLL_MS = 3_000;
+
+type StudyGuideStatus = Awaited<ReturnType<Caller['studyGuide']['status']>>;
+
+const studyGuidePdfUrl = (status: StudyGuideStatus) =>
+  status.status === 'ready' ? `${WEB_URL}${status.url}` : null;
+
+/** Turn the procedures' expected refusals into errors the agent can relay. */
+function studyGuideError(id: string, error: unknown): unknown {
+  if (!(error instanceof TRPCError)) return error;
+  switch (error.code) {
+    case 'NOT_FOUND':
+      return new ToolError(`No sermon with id "${id}".`);
+    case 'FORBIDDEN':
+    case 'PRECONDITION_FAILED':
+      return new ToolError(error.message);
+    default:
+      return error;
+  }
+}
+
+export async function requestStudyGuide(
+  caller: Caller,
+  { id }: Input<typeof requestStudyGuideTool>,
+): Promise<z.infer<typeof requestStudyGuideOutput>> {
+  mediaUuid(id);
+  try {
+    const status = await caller.studyGuide.request({ mediaId: id });
+    return { id, status: status.status, pdfUrl: studyGuidePdfUrl(status) };
+  } catch (error) {
+    throw studyGuideError(id, error);
+  }
+}
+
+function shapeStudyGuide(
+  id: string,
+  content: StudyGuideContent,
+): NonNullable<z.infer<typeof getStudyGuideOutput>['guide']> {
+  const label = (ref: StudyGuideRef) => formatBibleRef(ref);
+  const passage = (p: StudyGuideContent['keyPassage']) =>
+    p && {
+      label: label(p.ref),
+      translation: p.translation,
+      text: p.verses.map((v) => v.text).join(' '),
+    };
+  return {
+    ...content,
+    keyPassage: passage(content.keyPassage),
+    memoryVerse: passage(content.memoryVerse),
+    outline: content.outline.map((point) => ({
+      marker: point.marker,
+      // An empty answer is a blank the generator left unanswered; keep it
+      // visible, as the PDF does, rather than closing up the sentence.
+      text: `${point.before}${point.answer === '' ? '____' : (point.answer ?? '')}${point.after}`,
+      blank: point.answer || null,
+      startSec: point.startSec,
+      url: point.startSec === null ? null : timestampUrl(id, point.startSec),
+    })),
+    quotes: content.quotes.map((quote) => ({
+      ...quote,
+      url: timestampUrl(id, quote.startSec),
+    })),
+    passages: content.passages.map(label),
+    echoes: content.echoes.map(label),
+  };
+}
+
+export async function getStudyGuide(
+  caller: Caller,
+  { id }: Input<typeof getStudyGuideTool>,
+): Promise<z.infer<typeof getStudyGuideOutput>> {
+  mediaUuid(id);
+  try {
+    const deadline = Date.now() + STUDY_GUIDE_WAIT_MS;
+    let status = await caller.studyGuide.status({ mediaId: id });
+    while (
+      status.status === 'pending' &&
+      Date.now() + STUDY_GUIDE_POLL_MS <= deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, STUDY_GUIDE_POLL_MS));
+      status = await caller.studyGuide.status({ mediaId: id });
+    }
+    if (status.status !== 'ready') {
+      return { id, status: status.status, pdfUrl: null, guide: null };
+    }
+    const content = await caller.studyGuide.content({ mediaId: id });
+    // Discarded between the two reads (its transcript changed).
+    if (!content) return { id, status: 'none', pdfUrl: null, guide: null };
+    return {
+      id,
+      status: 'ready',
+      pdfUrl: studyGuidePdfUrl(status),
+      guide: shapeStudyGuide(id, content),
+    };
+  } catch (error) {
+    throw studyGuideError(id, error);
+  }
 }
 
 // ---------------------------------------------------------------------------

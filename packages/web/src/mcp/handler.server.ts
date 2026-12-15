@@ -18,8 +18,10 @@ import {
   getRelatedSermons,
   getSeries,
   getSermon,
+  getStudyGuide,
   getTranscript,
   listChurchTags,
+  requestStudyGuide,
   searchSermons,
   ToolError,
 } from './handlers';
@@ -34,8 +36,10 @@ import {
   getRelatedSermonsTool,
   getSeriesTool,
   getSermonTool,
+  getStudyGuideTool,
   getTranscriptTool,
   listChurchTagsTool,
+  requestStudyGuideTool,
   searchSermonsTool,
 } from './tools';
 
@@ -103,6 +107,7 @@ type ToolDefinition<I extends z.ZodObject> = {
   annotations: {
     readOnlyHint: boolean;
     destructiveHint: boolean;
+    idempotentHint?: boolean;
     openWorldHint: boolean;
   };
 };
@@ -158,6 +163,8 @@ function createServer(ctx: Context) {
   register(searchSermonsTool, searchSermons);
   register(getSermonTool, getSermon);
   register(getTranscriptTool, getTranscript);
+  register(requestStudyGuideTool, requestStudyGuide);
+  register(getStudyGuideTool, getStudyGuide);
   register(getRelatedSermonsTool, getRelatedSermons);
   register(getChannelTool, getChannel);
   register(getSeriesTool, getSeries);
@@ -206,7 +213,7 @@ async function isInitializeRequest(request: Request): Promise<boolean> {
  * a hosted MCP client don't share one IP's budget. Requests without a session
  * fall back to plain per-IP limits.
  *
- * Every tool is read-only and public, so the tRPC context is always anonymous —
+ * Every tool is public and acts for no user, so the tRPC context is always anonymous —
  * ambient cookies are ignored, which also means a cross-site request can't act
  * as a signed-in user.
  */

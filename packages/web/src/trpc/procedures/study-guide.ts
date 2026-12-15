@@ -2,6 +2,8 @@ import { db } from '@letschurch/db';
 import {
   STUDY_GUIDE_MIN_SECONDS,
   STUDY_GUIDE_VERSION,
+  type StudyGuideContent,
+  StudyGuideContentSchema,
 } from '@letschurch/temporal/util/study-guide';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
@@ -29,6 +31,16 @@ const GLOBAL_BUCKET = {
   key: 'study-guide:global',
   capacity: 300,
   refillTokensPerSecond: 300 / 86_400,
+};
+
+// Callers with a verified `rateLimitSubject` (MCP sessions) share a per-network
+// ceiling many times the normal one, enough for one network to spend the whole
+// site-wide cap at once. Together they get only part of it, so the media page
+// keeps the rest.
+const SUBJECT_BUCKET = {
+  key: 'study-guide:subjects',
+  capacity: 100,
+  refillTokensPerSecond: 100 / 86_400,
 };
 
 export type StudyGuideStatus =
@@ -131,6 +143,16 @@ async function consumeGenerationBudget(ctx: Context, mediaId: string) {
     );
     rateLimited(decision.retryAfterSeconds, ctx.resHeaders);
   }
+  if (ctx.rateLimitSubject) {
+    const subjects = await consumeTokenBucketWithFallback({
+      ...SUBJECT_BUCKET,
+      cost: 1,
+    });
+    if (!subjects.allowed) {
+      moduleLogger.warn('Study guide generation hit the MCP cap');
+      rateLimited(subjects.retryAfterSeconds, ctx.resHeaders);
+    }
+  }
   const global = await consumeTokenBucketWithFallback({
     ...GLOBAL_BUCKET,
     cost: 1,
@@ -147,6 +169,19 @@ export const studyGuideProcedures = router({
     .query(async ({ input, ctx }): Promise<StudyGuideStatus> => {
       await assertGuideable(input.mediaId, ctx);
       return currentStatus(input.mediaId);
+    }),
+
+  /** The stored guide's text, or null when there's no current guide. */
+  content: publicProcedure
+    .input(inputSchema)
+    .query(async ({ input, ctx }): Promise<StudyGuideContent | null> => {
+      await assertGuideable(input.mediaId, ctx);
+      const guide = await db.query.StudyGuide.findFirst({
+        columns: { version: true, content: true },
+        where: (t, { eq }) => eq(t.uploadRecordId, input.mediaId),
+      });
+      if (!guide || guide.version < STUDY_GUIDE_VERSION) return null;
+      return StudyGuideContentSchema.parse(guide.content);
     }),
 
   /** Return the guide if it's ready, otherwise start (or join) generating it. */

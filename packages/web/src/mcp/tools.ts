@@ -6,7 +6,8 @@
 // ./handler.server.ts.
 //
 // Conventions shared by every tool:
-// - All v1 tools are read-only and public. `ctx` is built from the MCP request
+// - Every tool is public, and all but `request_study_guide` (which starts
+//   generating a shared, cached guide) are read-only. `ctx` is built from the MCP request
 //   (anonymous for now), never from a client-supplied user id — see
 //   docs/security.md. Private/unlisted media stay invisible because the wrapped
 //   procedures already run `canViewMedia`.
@@ -397,6 +398,138 @@ export const getTranscriptTool = {
     'Keep reading by passing nextParagraph as fromParagraph.',
   inputSchema: getTranscriptInput,
   outputSchema: getTranscriptOutput,
+  annotations: {
+    readOnlyHint: true,
+    destructiveHint: false,
+    openWorldHint: false,
+  },
+} as const;
+
+// ---------------------------------------------------------------------------
+// request_study_guide / get_study_guide  — studyGuide.request/status/content
+//
+// Two tools rather than one so that checking on a guide never starts (and
+// pays for) another generation, and a failed one is reported instead of being
+// silently retried.
+// ---------------------------------------------------------------------------
+
+const StudyGuideState = z.enum(['ready', 'pending', 'failed', 'none']);
+
+const StudyGuidePdfUrl = Url.nullable().describe(
+  'Link to download the printable two-page PDF. Set when status is "ready".',
+);
+
+export const requestStudyGuideInput = z.object({ id: MediaId });
+
+export const requestStudyGuideOutput = z.object({
+  id: z.string(),
+  status: StudyGuideState.describe(
+    '"ready": read it with get_study_guide. "pending": being written, ' +
+      'usually for about a minute; call get_study_guide to wait for it.',
+  ),
+  pdfUrl: StudyGuidePdfUrl,
+});
+
+export const requestStudyGuideTool = {
+  name: 'request_study_guide',
+  title: 'Request a study guide',
+  description:
+    'Ask for a study guide to a sermon: a printable handout with an outline, ' +
+    'discussion questions, a memory verse, key terms and a prayer. Starts ' +
+    'writing one if the sermon has none yet (about a minute), then read it ' +
+    'with get_study_guide. Needs a transcribed sermon of at least 10 minutes ' +
+    'whose ministry allows downloads. New guides are limited, so request ' +
+    'only the ones the user wants.',
+  inputSchema: requestStudyGuideInput,
+  outputSchema: requestStudyGuideOutput,
+  annotations: {
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+} as const;
+
+export const getStudyGuideInput = z.object({ id: MediaId });
+
+const GuidePassage = z.object({
+  label: z.string(),
+  translation: z.string(),
+  text: z.string(),
+});
+
+export const getStudyGuideOutput = z.object({
+  id: z.string(),
+  status: StudyGuideState.describe(
+    '"pending": still being written; call get_study_guide again. "none" or ' +
+      '"failed": call request_study_guide to start one, at most once more ' +
+      'after a failure.',
+  ),
+  pdfUrl: StudyGuidePdfUrl,
+  guide: z
+    .object({
+      title: z.string(),
+      seriesLabel: z.string().nullable(),
+      bigIdea: z.string(),
+      opening: z.string().nullable(),
+      keyPassage: GuidePassage.nullable(),
+      outline: z.array(
+        z.object({
+          marker: z.string().describe('"Intro", "I.", "II.", "Apply", …'),
+          text: z.string(),
+          blank: z
+            .string()
+            .nullable()
+            .describe(
+              'The words in `text` left blank on the printed handout. A "____" in ' +
+                '`text` is a blank with no recorded answer.',
+            ),
+          startSec: Seconds.nullable(),
+          url: Url.nullable(),
+        }),
+      ),
+      questions: z.object({
+        observe: z.array(z.string()),
+        interpret: z.array(z.string()),
+        apply: z.array(z.string()),
+      }),
+      family: z
+        .object({ intro: z.string(), prompts: z.array(z.string()) })
+        .nullable()
+        .describe('Discussion prompts for families with children.'),
+      memoryVerse: GuidePassage.nullable(),
+      keyTerms: z.array(z.object({ term: z.string(), definition: z.string() })),
+      timeline: z
+        .object({
+          heading: z.string(),
+          items: z.array(z.object({ label: z.string(), text: z.string() })),
+        })
+        .nullable(),
+      quotes: z.array(
+        z.object({ text: z.string(), startSec: Seconds, url: Url }),
+      ),
+      prayer: z.string(),
+      passages: z.array(z.string()).describe('Passages the sermon cites.'),
+      echoes: z
+        .array(z.string())
+        .describe('Passages the sermon echoes without citing.'),
+    })
+    .nullable()
+    .describe(
+      'Machine-generated from the transcript. Set when status is "ready".',
+    ),
+});
+
+export const getStudyGuideTool = {
+  name: 'get_study_guide',
+  title: 'Get a study guide',
+  description:
+    'Read a sermon’s study guide and get its PDF link. While the guide is ' +
+    'being written this waits up to 25 seconds for it, then returns ' +
+    '"pending"; call again to keep waiting. Never starts a new guide: use ' +
+    'request_study_guide for that.',
+  inputSchema: getStudyGuideInput,
+  outputSchema: getStudyGuideOutput,
   annotations: {
     readOnlyHint: true,
     destructiveHint: false,
