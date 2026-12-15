@@ -73,9 +73,9 @@ export function makeAnnotateTranscriptWorkflowId(uploadRecordId: string) {
 }
 
 // Admin re-screen of one comment (`moderateCommentWorkflow`); one at a time
-// per comment. The screen on posting (`moderateComment:post:<id>`) and the
-// backfill (`moderateComment:backfill:<id>`) use their own prefixes so a run
-// waiting on the Flex second opinion doesn't block a re-screen.
+// per comment. The screen on posting uses its own prefix
+// (`moderateComment:post:<id>`) so a run waiting on the Flex second opinion
+// doesn't block a re-screen.
 export function makeModerateCommentWorkflowId(commentId: string) {
   return `moderateComment:${commentId}`;
 }

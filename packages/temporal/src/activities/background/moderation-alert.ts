@@ -205,36 +205,6 @@ export async function buildModerationAlertEmail(
 }
 
 /**
- * One email when a library backfill finishes, in place of an email per
- * flagged upload (a policy change can flag hundreds at once). Null when
- * nothing is waiting.
- */
-export async function buildModerationBackfillAlertEmail(totals: {
-  screened: number;
-  flagged: number;
-  failed: number;
-}): Promise<SendMailOptions | null> {
-  const { ADMIN_EMAIL, WEB_URL } = envSchema.parse(process.env);
-  const waiting = await db.$count(
-    UploadModeration,
-    eq(UploadModeration.status, 'PENDING'),
-  );
-  if (waiting === 0) return null;
-  const queueUrl = `${WEB_URL}/dashboard/admin/moderation`;
-  const summary = `The moderation backfill screened ${totals.screened} uploads and flagged ${totals.flagged}${totals.failed > 0 ? ` (${totals.failed} could not be screened)` : ''}. ${waiting} ${waiting === 1 ? 'upload is' : 'uploads are'} waiting for review.`;
-  return {
-    from: MODERATION_ALERT_FROM,
-    to: ADMIN_EMAIL,
-    subject: `Moderation backfill: ${waiting} waiting for review`,
-    text: `${summary}\n\nReview them at ${queueUrl}`,
-    html: emailHtml(
-      'Moderation backfill finished',
-      `${sanitizeForHtml(summary)}<br><br><a href="${sanitizeForHtml(queueUrl)}">Open the moderation queue</a>`,
-    ).html,
-  };
-}
-
-/**
  * The email telling the site admin that a comment is waiting in the
  * moderation queue, or null when it no longer is or was already announced.
  * Same rules and hourly cap as buildModerationAlertEmail. It quotes the
@@ -346,31 +316,5 @@ export async function buildCommentModerationAlertEmail(
     subject: `Comment needs review: ${author} on ${title}`,
     text,
     html,
-  };
-}
-
-/** Like buildModerationBackfillAlertEmail, for the comment backfill. */
-export async function buildCommentModerationBackfillAlertEmail(totals: {
-  screened: number;
-  flagged: number;
-  failed: number;
-}): Promise<SendMailOptions | null> {
-  const { ADMIN_EMAIL, WEB_URL } = envSchema.parse(process.env);
-  const waiting = await db.$count(
-    CommentModeration,
-    eq(CommentModeration.status, 'PENDING'),
-  );
-  if (waiting === 0) return null;
-  const queueUrl = `${WEB_URL}/dashboard/admin/moderation?kind=comments`;
-  const summary = `The comment moderation backfill screened ${totals.screened} comments and flagged ${totals.flagged}${totals.failed > 0 ? ` (${totals.failed} could not be screened)` : ''}. ${waiting} ${waiting === 1 ? 'comment is' : 'comments are'} waiting for review.`;
-  return {
-    from: MODERATION_ALERT_FROM,
-    to: ADMIN_EMAIL,
-    subject: `Comment moderation backfill: ${waiting} waiting for review`,
-    text: `${summary}\n\nReview them at ${queueUrl}`,
-    html: emailHtml(
-      'Comment moderation backfill finished',
-      `${sanitizeForHtml(summary)}<br><br><a href="${sanitizeForHtml(queueUrl)}">Open the moderation queue</a>`,
-    ).html,
   };
 }

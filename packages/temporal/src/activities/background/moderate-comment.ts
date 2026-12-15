@@ -5,29 +5,19 @@ import {
   UploadRecord,
   UploadUserComment,
 } from '@letschurch/db';
-import { ApplicationFailure, Context } from '@temporalio/activity';
 import {
   and,
-  asc,
-  count,
   eq,
-  gt,
-  gte,
   isNotNull,
   isNull,
   lt,
-  lte,
   notExists,
   or,
   sql,
 } from 'drizzle-orm';
 
 import { whileHeartbeating } from '../../util/heartbeat';
-import {
-  isJevConfigured,
-  JEV_MODEL_ID,
-  JevRateLimitedError,
-} from '../../util/jev';
+import { isJevConfigured, JEV_MODEL_ID } from '../../util/jev';
 import {
   createChatCompletionTracked,
   MODERATION_MODEL,
@@ -46,7 +36,6 @@ import {
 } from '../../util/moderation-policy';
 import {
   JUDGEMENT_PARSE_FAILED,
-  type JevUsage,
   rethrowJevFailure,
   rethrowPersistentParseFailure,
   screenWithJev,
@@ -124,13 +113,12 @@ export type ScreenCommentModerationResult =
  * Screen one comment with Jev against the comment policy and store it in
  * comment_moderation: CLEAR, or PENDING for an admin when flagged. Comments
  * can't be edited, so a comment the current policy already screened is left
- * alone unless forced; an automatic re-screen (the backfill after a policy
- * change) refreshes the screen but keeps an admin's review.
+ * alone unless forced; an automatic re-screen of one screened under an older
+ * policy refreshes the screen but keeps an admin's review.
  */
 export async function screenComment(
   commentId: string,
   { force = false }: ScreenCommentOptions,
-  usage?: JevUsage,
 ): Promise<ScreenCommentModerationResult> {
   if (!isJevConfigured()) {
     moduleLogger.warn('TYPESAFE_AI_API_KEY is not set; skipping screen');
@@ -164,7 +152,6 @@ export async function screenComment(
       uploadRecordId: loaded.uploadRecordId,
       state: jevCommentState(loaded.comment),
       questions: jevCommentModerationQuestions(),
-      usage,
     });
   } catch (error) {
     rethrowJevFailure(error);
@@ -352,194 +339,4 @@ async function judgeComment(
       ),
     );
   return { outcome: 'judged', decision: judgement.decision };
-}
-
-// ---------------------------------------------------------------- backfill
-
-const CLOCK_SKEW_MARGIN_MS = 5 * 60_000;
-
-// Comments the current comment policy hasn't screened: every comment on a
-// live upload, hidden ones included. Comments can't be edited, so a screen
-// under the current policy stays current.
-function commentNeedsScreen() {
-  return and(
-    isNull(UploadRecord.deletedAt),
-    notExists(
-      db
-        .select({ one: sql`1` })
-        .from(CommentModeration)
-        .where(
-          and(
-            sql`${CommentModeration.commentId} = ${UploadUserComment.id}`,
-            eq(CommentModeration.policyVersion, COMMENT_POLICY_VERSION),
-          ),
-        ),
-    ),
-  );
-}
-
-export async function getCommentModerationBackfillCount(): Promise<number> {
-  const [row] = await db
-    .select({ count: count() })
-    .from(UploadUserComment)
-    .innerJoin(
-      UploadRecord,
-      eq(UploadRecord.id, UploadUserComment.uploadRecordId),
-    )
-    .where(commentNeedsScreen());
-  return row?.count ?? 0;
-}
-
-export type CommentModerationBackfillBatchResult = {
-  screened: number;
-  flagged: number;
-  failed: number;
-  /** Comments this batch flagged, for the second opinion. */
-  needsJudgement: string[];
-  lastId: string | null;
-  hasMore: boolean;
-  /** Set when the batch stopped on a transient error, as in the upload backfill. */
-  transientFailureId?: string;
-  /** Set when Jev rate-limited the batch: Retry-After in ms, or 0. */
-  rateLimitedForMs?: number;
-  inputTokens: number;
-};
-
-/**
- * Screen the next batch of comments in id order, one at a time. Like the
- * upload backfill: a failure specific to one comment is counted and left
- * for a later run, a transient error or a rate limit stops the batch at
- * that comment, and a refused key stops the backfill.
- */
-export async function backfillCommentModerationBatch(params: {
-  after: string | null;
-  batchSize: number;
-  /** A comment that kept failing transiently: count it and move on. */
-  skipId?: string | null;
-}): Promise<CommentModerationBackfillBatchResult> {
-  if (!isJevConfigured()) {
-    throw ApplicationFailure.nonRetryable(
-      'TYPESAFE_AI_API_KEY is not set; the comment moderation backfill needs it',
-      'JevNotConfigured',
-    );
-  }
-  return whileHeartbeating(() => runCommentBatch(params));
-}
-
-async function runCommentBatch({
-  after,
-  batchSize,
-  skipId,
-}: {
-  after: string | null;
-  batchSize: number;
-  skipId?: string | null;
-}): Promise<CommentModerationBackfillBatchResult> {
-  // A little before the first attempt of this batch was scheduled: a retry
-  // after a crash still finds what the earlier attempt flagged, and the
-  // margin covers the worker's clock (screenedAt) running behind the
-  // Temporal server's (scheduledTimestampMs).
-  const batchScheduledAt = new Date(
-    Context.current().info.scheduledTimestampMs - CLOCK_SKEW_MARGIN_MS,
-  );
-  const rows = await db
-    .select({ id: UploadUserComment.id })
-    .from(UploadUserComment)
-    .innerJoin(
-      UploadRecord,
-      eq(UploadRecord.id, UploadUserComment.uploadRecordId),
-    )
-    .where(
-      and(
-        commentNeedsScreen(),
-        after ? gt(UploadUserComment.id, after) : undefined,
-      ),
-    )
-    .orderBy(asc(UploadUserComment.id))
-    .limit(batchSize);
-
-  let screened = 0;
-  let flagged = 0;
-  let failed = 0;
-  let lastId = after;
-  let transientFailureId: string | undefined;
-  let rateLimitedForMs: number | undefined;
-  const usage: JevUsage = { inputTokens: 0 };
-  for (const { id } of rows) {
-    if (id === skipId) {
-      failed += 1;
-      lastId = id;
-      continue;
-    }
-    try {
-      const result = await screenComment(id, {}, usage);
-      if (result.outcome === 'screened') {
-        screened += 1;
-        if (result.flagged) flagged += 1;
-      }
-    } catch (error) {
-      if (error instanceof JevRateLimitedError) {
-        rateLimitedForMs = error.retryAfterMs ?? 0;
-        break;
-      }
-      if (!(error instanceof ApplicationFailure)) {
-        transientFailureId = id;
-        moduleLogger.warn(
-          {
-            targetId: id,
-            err: error instanceof Error ? error : new Error(String(error)),
-          },
-          'Comment moderation backfill paused on a transient error',
-        );
-        break;
-      }
-      if (error.type === 'JevAuthRejected') throw error;
-      failed += 1;
-      moduleLogger.warn(
-        { targetId: id, err: error },
-        'Comment moderation backfill could not screen a comment',
-      );
-    }
-    lastId = id;
-  }
-  const hasMore =
-    transientFailureId !== undefined ||
-    rateLimitedForMs !== undefined ||
-    rows.length === batchSize;
-  // Read from the table, so a retry of a batch that died partway still finds
-  // the comments it flagged before dying: everything after the cursor up to
-  // where this batch got (or to the end, when it finished).
-  const needsJudgement =
-    hasMore && (lastId === null || lastId === after)
-      ? []
-      : await db
-          .select({ id: CommentModeration.commentId })
-          .from(CommentModeration)
-          .where(
-            and(
-              eq(CommentModeration.status, 'PENDING'),
-              isNull(CommentModeration.llmJudgedAt),
-              // Screened since this batch started (any attempt of it). A
-              // comment in the range that its own post-time or re-screen
-              // workflow screened meanwhile can match too, and get a second
-              // judgement; judgements only apply to the screen they're for.
-              gte(CommentModeration.screenedAt, batchScheduledAt),
-              after ? gt(CommentModeration.commentId, after) : undefined,
-              hasMore && lastId
-                ? lte(CommentModeration.commentId, lastId)
-                : undefined,
-            ),
-          )
-          .then((r) => r.map((x) => x.id));
-  return {
-    screened,
-    flagged,
-    failed,
-    needsJudgement,
-    lastId,
-    hasMore,
-    ...(transientFailureId ? { transientFailureId } : {}),
-    ...(rateLimitedForMs !== undefined ? { rateLimitedForMs } : {}),
-    inputTokens: usage.inputTokens,
-  };
 }

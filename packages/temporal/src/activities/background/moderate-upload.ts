@@ -205,9 +205,6 @@ function activitySignal(): AbortSignal | undefined {
   }
 }
 
-/** Input tokens sent to Jev, for callers that pace themselves (the backfill). */
-export type JevUsage = { inputTokens: number };
-
 /**
  * One Jev screen, audited in llm_call like every model call. Shared by the
  * upload and comment screens; the state holds the item under the key the
@@ -218,13 +215,11 @@ export async function screenWithJev({
   uploadRecordId,
   state,
   questions,
-  usage,
 }: {
   activity: string;
   uploadRecordId: string | null;
   state: Record<string, unknown>;
   questions: Record<string, JevQuestion>;
-  usage?: JevUsage;
 }): Promise<ScreenResult> {
   const started = await startLlmCall({
     model: JEV_MODEL_ID,
@@ -236,7 +231,6 @@ export async function screenWithJev({
     const response = await decideWithJev(state, questions, {
       signal: activitySignal(),
     });
-    if (usage) usage.inputTokens += response.usage.input_tokens;
     await completeLlmCall(started, {
       promptTokens: response.usage.input_tokens,
       completionTokens: response.usage.output_tokens,
@@ -263,20 +257,18 @@ export async function screenWithJev({
 function screenChunk(
   uploadRecordId: string,
   upload: ModerationUpload,
-  usage?: JevUsage,
 ): Promise<ScreenResult> {
   return screenWithJev({
     activity: 'screenUploadModeration',
     uploadRecordId,
     state: { upload },
     questions: jevModerationQuestions(),
-    usage,
   });
 }
 
 /**
  * Jev failures that asking again won't fix, as the non-retryable activity
- * failures the workflows and backfills expect. Anything else (an outage, a
+ * failures the workflows expect. Anything else (an outage, a
  * rate limit, a timeout) is rethrown as is, to be retried.
  */
 export function rethrowJevFailure(error: unknown): never {
@@ -314,7 +306,6 @@ export function charsPerToken(text: string): number {
 async function screenAll(
   uploadRecordId: string,
   loaded: LoadedUpload,
-  usage?: JevUsage,
 ): Promise<{ screen: ScreenResult; chunks: number }> {
   const overheadTokens =
     JSON.stringify(jevModerationQuestions()).length / CHARS_PER_TOKEN +
@@ -333,11 +324,10 @@ async function screenAll(
       const results: ScreenResult[] = [];
       for (const transcript of chunks) {
         results.push(
-          await screenChunk(
-            uploadRecordId,
-            { ...loaded.upload, transcript },
-            usage,
-          ),
+          await screenChunk(uploadRecordId, {
+            ...loaded.upload,
+            transcript,
+          }),
         );
       }
       return { screen: aggregateScreens(results), chunks: chunks.length };
@@ -364,7 +354,7 @@ export type ScreenUploadModerationResult =
  * result in `upload_moderation`. A flagged upload lands in the admin queue as
  * PENDING; anything else is CLEAR.
  *
- * Without `force` (the automatic post-transcribe run, the backfill), an
+ * Without `force` (the automatic post-transcribe and edit runs), an
  * upload already screened under the current policy since its latest
  * transcript is left as is, so workflow retries are free. When it is stale
  * (re-transcribed, or the policy changed) the screen is refreshed; an
@@ -373,15 +363,13 @@ export type ScreenUploadModerationResult =
  * and any review are replaced.
  *
  * Channels a site admin excluded from moderation are skipped unless the
- * caller is an admin's re-screen (`force`) or the library backfill
- * (`includeExcludedChannels`).
+ * caller is an admin's re-screen (`force`).
  */
 export type ScreenUploadOptions = {
   force?: boolean;
-  includeExcludedChannels?: boolean;
   /**
    * Screen even if a screen already looks current. The post-transcribe run
-   * sets this: an earlier screen (the backfill) can have run after
+   * sets this: an earlier screen (an edit's) can have run after
    * transcription finished but before the paragraphs or their English
    * translation were stored, and would otherwise hide the transcript from
    * the screen. Unlike `force`, an admin review is kept unless the content
@@ -397,15 +385,9 @@ export default async function screenUploadModeration(
   return whileHeartbeating(() => screenUpload(uploadRecordId, options));
 }
 
-/** `screenUploadModeration` without its own heartbeat loop, for batch callers. */
-export async function screenUpload(
+async function screenUpload(
   uploadRecordId: string,
-  {
-    force = false,
-    includeExcludedChannels = false,
-    refresh = false,
-  }: ScreenUploadOptions,
-  usage?: JevUsage,
+  { force = false, refresh = false }: ScreenUploadOptions,
 ): Promise<ScreenUploadModerationResult> {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'screenUploadModeration',
@@ -423,7 +405,7 @@ export async function screenUpload(
   if (!loaded || loaded.deleted) {
     return { outcome: 'skipped', reason: 'upload-missing-or-deleted' };
   }
-  if (loaded.channelExcluded && !force && !includeExcludedChannels) {
+  if (loaded.channelExcluded && !force) {
     return { outcome: 'skipped', reason: 'channel-excluded' };
   }
 
@@ -459,11 +441,7 @@ export async function screenUpload(
     }
   }
 
-  const { screen: result, chunks } = await screenAll(
-    uploadRecordId,
-    loaded,
-    usage,
-  );
+  const { screen: result, chunks } = await screenAll(uploadRecordId, loaded);
   const flagged = isFlagged(result);
   const now = new Date();
   const screenValues = {
@@ -481,8 +459,8 @@ export async function screenUpload(
     lt(UploadModeration.screenedAt, startedAt),
   );
 
-  // An automatic re-screen of content an admin already reviewed (a policy
-  // edit picked up by the backfill) refreshes the screen but keeps the
+  // An automatic re-screen of content an admin already reviewed (after a
+  // policy change) refreshes the screen but keeps the
   // admin's decision, along with the second opinion it was made with. A
   // transcript newer than the review starts over, so a dismissal can't
   // shelter a replaced file. A reprocess of the same file looks the same and

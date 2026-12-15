@@ -67,7 +67,7 @@ export async function pageModerationFailure({
   uploadId,
   details = {},
 }: {
-  /** e.g. 'screen-upload', 'judge-comment', 'backfill-uploads'. */
+  /** e.g. 'screen-upload', 'judge-comment', 'alert-email'. */
   step: string;
   error: unknown;
   severity?: PagerDutySeverity;

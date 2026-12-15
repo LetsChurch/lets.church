@@ -55,18 +55,12 @@ export type ModerateUploadOptions = {
    * admin "Re-screen" action.
    */
   force?: boolean;
-  /**
-   * Screen even when a site admin excluded the upload's channel from
-   * moderation. Set by the library backfill, which covers every channel.
-   */
-  includeExcludedChannels?: boolean;
   /** Skip the "already current" shortcut; see ScreenUploadOptions.refresh. */
   refresh?: boolean;
   /**
    * Email the site admin (ADMIN_EMAIL) when this screen puts the upload in
    * the review queue. Set by the automatic screens (new transcript, no-audio
-   * upload, metadata edit); not by an admin's re-screen or the library
-   * backfill, which sends one summary instead.
+   * upload, metadata edit); not by an admin's re-screen.
    */
   notify?: boolean;
 };
@@ -84,7 +78,6 @@ export async function moderateUploadWorkflow(
   uploadRecordId: string,
   {
     force = false,
-    includeExcludedChannels = false,
     refresh = false,
     notify = false,
   }: ModerateUploadOptions = {},
@@ -94,7 +87,6 @@ export async function moderateUploadWorkflow(
   try {
     screen = await screenUploadModeration(uploadRecordId, {
       force,
-      includeExcludedChannels,
       refresh,
     });
   } catch (error) {

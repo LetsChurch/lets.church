@@ -115,22 +115,6 @@ export const getBackfillScriptureRefsProgressQuery = query<
   'getBackfillScriptureRefsProgress'
 >('getBackfillScriptureRefsProgress');
 
-export type BackfillModerationProgress = {
-  /** Uploads screened by this backfill (not counting ones already current). */
-  screened: number;
-  flagged: number;
-  failed: number;
-  activeShards: number;
-  /** Uploads that needed a screen when the backfill started. */
-  total: number;
-};
-
-export const getBackfillModerationProgressQuery = query<
-  BackfillModerationProgress,
-  [],
-  'getBackfillModerationProgress'
->('getBackfillModerationProgress');
-
 export type BackfillSizesProgress = {
   totalUpdated: number;
   totalSkipped: number;

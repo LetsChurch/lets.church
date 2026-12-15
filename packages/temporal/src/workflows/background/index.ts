@@ -71,18 +71,9 @@ export {
 } from './import-feed';
 export { importMediaWorkflow } from './import-media';
 export {
-  backfillModerationWorkflow,
-  type BackfillModerationWorkflowParams,
-  getBackfillModerationProgressQuery,
-} from './backfill-moderation';
-export {
   type ModerateUploadOptions,
   moderateUploadWorkflow,
 } from './moderate-upload';
-export {
-  backfillCommentModerationWorkflow,
-  type BackfillCommentModerationWorkflowParams,
-} from './backfill-comment-moderation';
 export {
   type ModerateCommentOptions,
   moderateCommentWorkflow,

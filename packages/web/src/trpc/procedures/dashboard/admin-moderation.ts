@@ -250,8 +250,8 @@ export const adminModerationRouter = router({
 
   /**
    * Exclude a channel from (or return it to) the automatic post-transcribe
-   * screen. Site admins only; the library backfill and manual re-screens
-   * still cover excluded channels.
+   * screen. Site admins only; an admin's manual re-screen still covers
+   * excluded channels.
    */
   setChannelExclusion: adminProcedure
     .input(z.object({ channelId: z.uuid(), exclude: z.boolean() }))

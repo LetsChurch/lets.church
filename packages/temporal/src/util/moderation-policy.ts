@@ -10,7 +10,8 @@ import { z } from 'zod';
 //
 // Changing the policy text, the Jev questions, the flag threshold or the
 // pinned model changes POLICY_VERSION, which is stored with every screen, so
-// the backfill re-screens the library. (The LLM second-opinion prompt doesn't
+// an upload's next automatic screen (new transcript or edit) replaces its
+// stale one; existing screens aren't redone on their own. (The LLM second-opinion prompt doesn't
 // count: it never changes a screen.) Re-run the evaluation harness
 // (seed-data/eval/moderation-20261214) before shipping a material change: a
 // minimal prompt without the "not a violation" exceptions scored far worse.
@@ -397,7 +398,7 @@ export const JEV_SCREEN_MODEL = 'jev-1.14.0';
 /**
  * Short hash of everything that shapes a screen: the policy text, the Jev
  * question set, the flag threshold and the model. Stored with each screen,
- * so changing any of them makes every screen stale for the backfill.
+ * so changing any of them makes every earlier screen stale.
  */
 export const POLICY_VERSION = createHash('sha256')
   .update(

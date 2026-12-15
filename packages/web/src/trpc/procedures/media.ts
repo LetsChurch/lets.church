@@ -75,7 +75,7 @@ const COMMENT_RATE_LIMIT_SHARED_IP_MULTIPLIER = 10;
 /**
  * Screen a new comment against the moderation policy, emailing the site
  * admin if it's flagged. A failure to start is logged, not thrown: the
- * comment is posted, and the comment backfill picks up unscreened ones.
+ * comment is posted unscreened.
  */
 async function startCommentModeration(commentId: string, mediaId: string) {
   try {

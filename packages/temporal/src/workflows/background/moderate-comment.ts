@@ -11,8 +11,7 @@ import { judgeCommentModerationFlex } from './llm-flex';
 import { pageModerationFailure } from './moderation-pagerduty';
 
 // One short Jev call. Retries cover provider blips for a few hours, after
-// which the comment stays unscreened until `just backfill-comment-moderation`
-// is run.
+// which the workflow fails (and pages) and the comment stays unscreened.
 const { screenCommentModeration } = proxyActivities<
   typeof backgroundActivities
 >({
@@ -52,7 +51,7 @@ export type ModerateCommentOptions = {
   force?: boolean;
   /**
    * Email the site admin when this screen puts the comment in the queue.
-   * Set when a comment is posted; not by a re-screen or the backfill.
+   * Set when a comment is posted; not by an admin's re-screen.
    */
   notify?: boolean;
 };
@@ -101,8 +100,8 @@ export async function moderateCommentWorkflow(
   // Handled here so a failed second opinion isn't an unhandled rejection
   // while the email goes out; awaiting `judging` below still throws it.
   judging.catch(() => undefined);
-  // Also when the screen found its own earlier write (a retried activity) or
-  // the backfill's: alertedAt keeps it to one email per admin decision.
+  // Also when the screen found its own earlier write (a retried activity):
+  // alertedAt keeps it to one email per admin decision.
   if (notify) {
     await condition(() => judged, ALERT_WAITS_FOR_JUDGEMENT);
     try {
