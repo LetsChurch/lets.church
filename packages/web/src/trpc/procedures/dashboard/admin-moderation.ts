@@ -15,7 +15,7 @@ import {
 } from '@letschurch/temporal/util/dashboard-links';
 import { POLICY_AREAS } from '@letschurch/temporal/util/moderation-policy';
 import { TRPCError } from '@trpc/server';
-import { and, count, desc, eq, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
@@ -256,12 +256,35 @@ export const adminModerationRouter = router({
   setChannelExclusion: adminProcedure
     .input(z.object({ channelId: z.uuid(), exclude: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
-      const updated = await db
-        .update(Channel)
-        .set({ excludeFromModeration: input.exclude, updatedAt: new Date() })
-        .where(eq(Channel.id, input.channelId))
-        .returning({ id: Channel.id });
-      if (updated.length === 0) {
+      const result = await db.transaction(async (tx) => {
+        const updated = await tx
+          .update(Channel)
+          .set({ excludeFromModeration: input.exclude, updatedAt: new Date() })
+          .where(eq(Channel.id, input.channelId))
+          .returning({ id: Channel.id });
+        if (updated.length === 0) return null;
+        if (!input.exclude) return { dequeued: 0 };
+        // An excluded channel shouldn't be screened at all, so its uploads
+        // still waiting for a decision leave the queue with it. Reviewed
+        // ones keep their record.
+        const dequeued = await tx
+          .delete(UploadModeration)
+          .where(
+            and(
+              eq(UploadModeration.status, 'PENDING'),
+              inArray(
+                UploadModeration.uploadRecordId,
+                tx
+                  .select({ id: UploadRecord.id })
+                  .from(UploadRecord)
+                  .where(eq(UploadRecord.channelId, input.channelId)),
+              ),
+            ),
+          )
+          .returning({ id: UploadModeration.uploadRecordId });
+        return { dequeued: dequeued.length };
+      });
+      if (!result) {
         throw new TRPCError({
           code: 'NOT_FOUND',
           message: 'Channel not found',
@@ -271,11 +294,11 @@ export const adminModerationRouter = router({
         {
           appUserId: ctx.session.appUserId,
           targetId: input.channelId,
-          context: { exclude: input.exclude },
+          context: { exclude: input.exclude, dequeued: result.dequeued },
         },
         'Changed channel moderation exclusion',
       );
-      return { success: true };
+      return { success: true, dequeued: result.dequeued };
     }),
 
   /**

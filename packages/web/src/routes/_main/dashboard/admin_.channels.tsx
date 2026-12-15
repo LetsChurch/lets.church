@@ -143,16 +143,23 @@ function ChannelApprovalsPage() {
 
   const moderationExclusionMutation = useMutation(
     trpc.dashboard.admin.moderation.setChannelExclusion.mutationOptions({
-      onSuccess: (_data, vars) => {
+      onSuccess: (data, vars) => {
+        const dequeued =
+          data.dequeued > 0
+            ? ` and ${data.dequeued} queued ${data.dequeued === 1 ? 'upload has' : 'uploads have'} left the moderation queue`
+            : '';
         notifications.show({
           title: 'Success',
           message: vars.exclude
-            ? 'New uploads in this channel will skip the moderation screen'
+            ? `New uploads in this channel will skip the moderation screen${dequeued}`
             : 'New uploads in this channel will be screened again',
           color: 'green',
         });
         queryClient.invalidateQueries({
           queryKey: trpc.dashboard.admin.getAllChannels.queryKey(),
+        });
+        queryClient.invalidateQueries({
+          queryKey: trpc.dashboard.admin.moderation.pathKey(),
         });
       },
       onError: (error) => {
