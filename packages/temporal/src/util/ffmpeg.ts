@@ -575,7 +575,11 @@ const AMA_DECODERS: Record<string, string> = {
 // Codecs decoded on the card only in the pixel formats verified there; others
 // are decoded in software and uploaded. vp9_ama was checked on the MA35D with
 // 4K 8-bit 4:2:0 (Profile 0): same output as the software decoder, about a
-// seventeenth of the CPU time. 10-bit Profile 2 is untested.
+// seventeenth of the CPU time. 10-bit Profile 2 decodes there too, but the
+// frames stay 10-bit and h264_ama then encodes H.264 High 10, which most
+// browsers and phones can't play. Neither the decoder's -out_fmt nor
+// h264_ama's -profile gets 8-bit out of it (AMA SDK 1.5.0), so 10-bit is
+// converted to 8-bit in software before the upload.
 const AMA_DECODER_PIX_FMTS: Partial<Record<string, ReadonlySet<string>>> = {
   vp9: new Set(['yuv420p']),
 };
