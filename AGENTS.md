@@ -88,17 +88,21 @@ Kubernetes rollout. (temporalio/sdk-typescript#2098.)
 
 Nitro bundles almost every server dependency of `packages/web` and
 `packages/lets.bible` into `.output`, and some packages break when bundled.
-Type checks, tests, the dev server and even `vite build` all still pass, and CI
-builds the server but never starts it, so the first failure is a production pod
-returning 500 on every route.
+Type checks, tests, the dev server and even `vite build` all still pass, while
+the built server returns 500 on every route. CI's `boot-check` job starts each
+built image and loads one page before deploying it, but it runs only after a
+push to `kyrios`, and that page may never call the new package.
 
 **After adding or upgrading a package that server code imports, directly or
 through a workspace package, build that app, start it, and use it:**
 
-1. `pnpm --filter <app> run build`, then `pnpm --filter <app> run start` with
-   the app's dev environment set.
-2. Request a normal page, then something that calls the new package. A page
-   that loads shows the server starts, not that the package works.
+1. `pnpm --filter <app> run build`, then
+   `node scripts/ci/boot-check.mjs <web|letsbible>`, the same check CI runs. It
+   needs no database or environment. When it names a setting the app now
+   requires, add a made-up value to the script and the real one to production.
+2. `pnpm --filter <app> run start` with the app's dev environment set, and
+   request something that calls the new package. A page that loads shows the
+   server starts, not that the package works.
 
 Look through the package **and its transitive dependencies** (`pnpm why`, the
 lockfile) for these signs that it won't survive bundling:

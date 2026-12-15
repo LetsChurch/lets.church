@@ -10,6 +10,7 @@ variables:
     - package.json
     - patches/**/*
     - packages/**/*
+    - scripts/ci/**/*
     - services/**/*
     - pnpm-lock.yaml
     - pnpm-workspace.yaml
@@ -19,6 +20,7 @@ stages:
   - setup
   - verify
   - build
+  - smoke
   - deploy
   - notify
 
@@ -146,6 +148,29 @@ build-all:
   script:
     - TAG=${CI_COMMIT_SHORT_SHA} depot bake -f docker-bake.hcl --push
 
+#  ____  __  __  ___  _  _______
+# / ___||  \/  |/ _ \| |/ / ____|
+# \___ \| |\/| | | | | ' /|  _|
+#  ___) | |  | | |_| | . \| |___
+# |____/|_|  |_|\___/|_|\_\_____|
+
+# Starts each web server from the image about to be deployed and loads a page.
+# Some packages break only once bundled, which no check before this can see.
+boot-check:
+  image: $CI_REGISTRY_IMAGE/$APP:$CI_COMMIT_SHORT_SHA
+  stage: smoke
+  needs:
+    - build-all
+  parallel:
+    matrix:
+      - APP: [web, letsbible]
+  only:
+    refs:
+      - kyrios
+    changes: !reference [.build-changes, changes]
+  script:
+    - node scripts/ci/boot-check.mjs $APP /usr/src/app
+
 #  ____             _
 # |  _ \  ___ _ __ | | ___  _   _
 # | | | |/ _ \ '_ \| |/ _ \| | | |
@@ -158,6 +183,8 @@ deploy-manifests:
   stage: deploy
   needs:
     - job: build-all
+      optional: true
+    - job: boot-check
       optional: true
   only:
     refs:
