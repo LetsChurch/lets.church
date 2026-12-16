@@ -1561,6 +1561,17 @@ function ChannelUploadPage() {
                 </form.AppField>
               </div>
             </form>
+
+            {/* Outside the form: it saves on change, not with the Save button. */}
+            <UploadLanguage
+              channelId={channelId}
+              uploadId={uploadId}
+              transcriptLanguage={upload.transcriptLanguage}
+              languageOverride={upload.languageOverride}
+              channelDefaultLanguage={channel.defaultLanguage}
+              transcribed={upload.transcribingFinishedAt !== null}
+              hasAudio={upload.hasAudio}
+            />
           </div>
         </div>
 
@@ -1694,16 +1705,6 @@ function ChannelUploadPage() {
                 </Tooltip>
               )
             ) : null}
-
-            <UploadLanguage
-              channelId={channelId}
-              uploadId={uploadId}
-              transcriptLanguage={upload.transcriptLanguage}
-              languageOverride={upload.languageOverride}
-              channelDefaultLanguage={channel.defaultLanguage}
-              transcribed={upload.transcribingFinishedAt !== null}
-              hasAudio={upload.hasAudio}
-            />
 
             {/* Download the original uploaded file — same permission as the
                 uploads list (admins or members with download permission). */}
