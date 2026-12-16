@@ -76,6 +76,7 @@ export async function bulkImportMediaWorkflow({
           title: item.title,
           description: item.description ?? null,
           publishedAt: item.publishedAt ?? new Date(),
+          ...(item.publishedAt ? {} : { dateUnknown: true }),
           license,
           visibility,
           userCommentsEnabled,

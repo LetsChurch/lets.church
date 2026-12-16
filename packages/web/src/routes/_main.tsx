@@ -5,6 +5,7 @@ import {
   PersistentPlayerHost,
   useIsMiniPlayerOpen,
 } from '@/components/persistent-player';
+import { PushPrompt } from '@/components/push-prompt';
 import Sidebar from '@/components/sidebar';
 import { cn } from '@/util/cn';
 
@@ -36,6 +37,7 @@ function RouteComponent() {
       {isDashboard ? null : <BottomTabBar />}
       {/* Outside the Outlet so playback outlives the media page. */}
       <PersistentPlayerHost />
+      <PushPrompt />
     </div>
   );
 }

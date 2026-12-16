@@ -19,6 +19,7 @@ import { getPublicUrlWithFilename } from '@letschurch/s3';
 import { getLocation } from '@letschurch/s3/locations';
 import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { UPLOAD_ID_KEY } from '@letschurch/temporal/search-attributes';
+import { notifyAboutComment } from '@letschurch/temporal/util/notification-store';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
 import { xxh64 } from '@node-rs/xxhash';
 import { getRequest } from '@tanstack/react-start/server';
@@ -1923,6 +1924,15 @@ export const mediaProcedures = {
       );
 
       await startCommentModeration(comment.id, mediaId);
+      try {
+        await notifyAboutComment(comment.id);
+      } catch (err) {
+        // The comment is posted either way.
+        moduleLogger.error(
+          { err: err instanceof Error ? err : new Error(String(err)) },
+          'Failed to create comment notifications',
+        );
+      }
 
       return {
         ...comment,

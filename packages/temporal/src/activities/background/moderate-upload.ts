@@ -376,13 +376,40 @@ export type ScreenUploadOptions = {
    * is newer than it.
    */
   refresh?: boolean;
+  /**
+   * The upload has finished processing, so this screen reads everything there
+   * is to read. Recorded, because followers aren't told about an upload until
+   * such a screen has run (announce-new-uploads.ts).
+   */
+  processed?: boolean;
 };
 
 export default async function screenUploadModeration(
   uploadRecordId: string,
   options: ScreenUploadOptions = {},
 ): Promise<ScreenUploadModerationResult> {
-  return whileHeartbeating(() => screenUpload(uploadRecordId, options));
+  const startedAt = new Date();
+  const result = await whileHeartbeating(() =>
+    screenUpload(uploadRecordId, options),
+  );
+  // On its own, after the verdict: it holds even when a newer screen or an
+  // admin's review kept this one's verdict from being written.
+  if (options.processed && result.outcome === 'screened') {
+    await db
+      .update(UploadModeration)
+      .set({ transcriptScreenedAt: startedAt })
+      .where(
+        and(
+          eq(UploadModeration.uploadRecordId, uploadRecordId),
+          // A slow screen from an earlier run can finish after a newer one.
+          or(
+            isNull(UploadModeration.transcriptScreenedAt),
+            lt(UploadModeration.transcriptScreenedAt, startedAt),
+          ),
+        ),
+      );
+  }
+  return result;
 }
 
 async function screenUpload(

@@ -20,6 +20,7 @@ import { useEffect } from 'react';
 
 import { DashboardUserMenu } from '@/components/dashboard/dashboard-user-menu';
 import EmailVerificationBanner from '@/components/email-verification-banner';
+import { NotificationBell } from '@/components/notification-bell';
 import PendingInvitationsBanner from '@/components/pending-invitations-banner';
 import { useDisclosure } from '@/hooks/use-disclosure';
 import { useTRPC } from '@/trpc/react';
@@ -144,7 +145,8 @@ function DashboardLayout() {
           </div>
         </div>
 
-        <div className="border-dashboard-rule flex h-full items-center border-l px-3 md:px-5">
+        <div className="border-dashboard-rule flex h-full items-center gap-2 border-l px-3 md:px-5">
+          <NotificationBell className="text-secondary hover:bg-dashboard-accent-soft hover:text-dashboard-ink size-9 rounded-lg" />
           <DashboardUserMenu
             profile={profile}
             isAdmin={currentUser?.role === 'ADMIN'}

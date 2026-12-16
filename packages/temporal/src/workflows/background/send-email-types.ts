@@ -7,6 +7,7 @@ export type CredentialEmailArgs = {
   subject: string;
   text: string;
   html: string;
+  headers?: Record<string, string>;
 };
 
 export type PlaintextEmailInput = {

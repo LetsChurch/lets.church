@@ -132,6 +132,7 @@ export async function scrapeRumble(
           title,
           description,
           publishedAt,
+          ...(dateStr ? {} : { dateUnknown: true }),
         });
       }
     },

@@ -11,9 +11,7 @@ import { createFileRoute, redirect } from '@tanstack/react-router';
 import {
   DashboardLinkCard,
   DashboardPageHeader,
-  DashboardPanel,
 } from '@/components/dashboard/dashboard-ui';
-import { Badge, Text } from '@/components/ui';
 
 export const Route = createFileRoute('/_main/dashboard/account')({
   component: AccountPage,
@@ -73,22 +71,12 @@ function AccountPage() {
           description="Choose whether to receive the Let’s Church newsletter."
           icon={<IconMail size={18} />}
         />
-        <DashboardPanel className="flex min-h-32 items-start gap-3.5">
-          <span className="bg-dashboard-accent-soft text-brand flex size-9 shrink-0 items-center justify-center rounded-lg">
-            <IconBell size={18} />
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <Text fw={600} className="text-dashboard-ink">
-                Notifications
-              </Text>
-              <Badge color="gray">Coming soon</Badge>
-            </div>
-            <Text size="sm" c="dimmed" className="mt-1">
-              Choose which activity and publishing updates you receive.
-            </Text>
-          </div>
-        </DashboardPanel>
+        <DashboardLinkCard
+          to="/dashboard/account/notifications"
+          title="Notifications"
+          description="Choose which activity and publishing updates you receive."
+          icon={<IconBell size={18} />}
+        />
       </div>
     </>
   );

@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-router';
 import { createServerFn } from '@tanstack/react-start';
 import posthog, { type CaptureResult } from 'posthog-js';
-import { type ReactNode, useEffect } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 import '@fontsource-variable/inter';
 
 import { ModalsProvider } from '@/components/ui/confirm-modal';
@@ -177,6 +177,14 @@ function RootComponent() {
   const isEmbedRoute = matches.some((match) =>
     match.routeId.startsWith('/embed'),
   );
+  // An unsubscribe link holds a token that doesn't expire. PostHog records URLs,
+  // including the one the page was loaded with, so after arriving on one it
+  // stays off until the next full page load.
+  const [arrivedToUnsubscribe] = useState(() =>
+    matches.some(
+      (match) => match.routeId === '/_main/notifications/unsubscribe',
+    ),
+  );
 
   useEffect(() => {
     // Initialize theme (skip for embed routes as they're always light)
@@ -184,6 +192,22 @@ function RootComponent() {
       initializeTheme();
     }
 
+    // Set browser size cookie on mount and when window resizes
+    const updateBrowserSize = () => {
+      setBrowserSize({
+        width: window.innerWidth,
+        height: window.innerHeight,
+      });
+    };
+
+    updateBrowserSize();
+
+    window.addEventListener('resize', updateBrowserSize);
+    return () => window.removeEventListener('resize', updateBrowserSize);
+  }, [isEmbedRoute]);
+
+  useEffect(() => {
+    if (arrivedToUnsubscribe) return;
     // Initialize PostHog
     posthog.init('phc_nrdBwyxcJ3Tc0g1Gq1J5Gd2w1nmpx0IIK4HQBusIu6P', {
       defaults: '2026-01-30',
@@ -216,20 +240,7 @@ function RootComponent() {
       flac_supported: canPlay('audio/mp4; codecs="flac"'),
       vorbis_supported: canPlay('audio/webm; codecs="vorbis"'),
     });
-
-    // Set browser size cookie on mount and when window resizes
-    const updateBrowserSize = () => {
-      setBrowserSize({
-        width: window.innerWidth,
-        height: window.innerHeight,
-      });
-    };
-
-    updateBrowserSize();
-
-    window.addEventListener('resize', updateBrowserSize);
-    return () => window.removeEventListener('resize', updateBrowserSize);
-  }, [isEmbedRoute]);
+  }, [isEmbedRoute, arrivedToUnsubscribe]);
 
   return (
     <RootDocument>

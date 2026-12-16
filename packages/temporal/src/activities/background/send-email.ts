@@ -42,6 +42,7 @@ const credentialEmailSchema = z
     subject: z.string(),
     text: z.string(),
     html: z.string(),
+    headers: z.record(z.string(), z.string()).optional(),
   })
   .strict();
 

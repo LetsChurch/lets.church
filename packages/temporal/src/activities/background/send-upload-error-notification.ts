@@ -7,7 +7,9 @@ import {
 } from '@letschurch/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 
+import { absoluteWebUrl, dashboardPaths } from '../../util/dashboard-links';
 import logger from '../../util/logger';
+import { notifyAboutFailure } from '../../util/notification-store';
 import sendEmail from './send-email';
 
 const moduleLogger = logger.child({
@@ -66,15 +68,33 @@ export async function sendUploadErrorNotification(
 
   const title = record.title ?? record.originalFileName ?? uploadRecordId;
 
+  // In-app and push; also says which admins still want the email. If that
+  // fails, email everyone rather than let a failure go unnoticed.
+  const adminIds = adminMemberships.map((m) => m.appUserId);
+  let emailAdminIds = adminIds;
+  try {
+    ({ emailAdminIds } = await notifyAboutFailure({
+      adminIds,
+      channelId: record.channelId,
+      uploadRecordId,
+      dedupeKey: `upload-failed:${uploadRecordId}:${new Date().toISOString().slice(0, 10)}`,
+    }));
+  } catch (err) {
+    moduleLogger.error(
+      { err: err instanceof Error ? err : new Error(String(err)) },
+      'Failed to create failure notifications',
+    );
+  }
+
   // Collect admin emails
   const adminEmails: string[] = [];
-  for (const membership of adminMemberships) {
+  for (const appUserId of emailAdminIds) {
     const emailRow = await db
       .select({ email: AppUserEmail.email })
       .from(AppUserEmail)
       .where(
         and(
-          eq(AppUserEmail.appUserId, membership.appUserId),
+          eq(AppUserEmail.appUserId, appUserId),
           isNotNull(AppUserEmail.verifiedAt),
         ),
       )
@@ -86,6 +106,11 @@ export async function sendUploadErrorNotification(
     }
   }
 
+  const manageUrl = absoluteWebUrl(dashboardPaths.accountNotifications());
+  const manageLine = manageUrl
+    ? `\n\nChoose which emails you get: ${manageUrl}`
+    : '';
+
   // Send to channel admins
   if (adminEmails.length > 0) {
     try {
@@ -93,7 +118,7 @@ export async function sendUploadErrorNotification(
         from: 'hello@lets.church',
         to: adminEmails,
         subject: `Upload Failed to Process: ${title}`,
-        text: `An upload for your channel "${channel.name}" failed to process.\n\nTitle: ${title}\nUpload ID: ${uploadRecordId}\n\nError: ${error}\n\nPlease contact support if this problem persists.`,
+        text: `An upload for your channel "${channel.name}" failed to process.\n\nTitle: ${title}\nUpload ID: ${uploadRecordId}\n\nError: ${error}\n\nPlease contact support if this problem persists.${manageLine}`,
       });
 
       moduleLogger.info('Sent error notification to channel admins');

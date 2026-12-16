@@ -788,6 +788,36 @@ Documented so contributors don't assume coverage that isn't there:
 
 ---
 
+## Notifications and web push
+
+See `docs/notifications.md` for the feature.
+
+- **Push endpoints are hostile URLs (principle 2).** The browser tells us where
+  to send. `registerPush` accepts only bounded https URLs and correctly sized
+  keys, and `sendWebPush` uses the `web-push` library only to build the request
+  (`generateRequestDetails`), sending it through `safeFetch` with no redirects.
+  Never call the library's own `sendNotification`.
+- **Endpoints are capabilities (principle 5).** `endpoint`, `p256dh` and `auth`
+  are redacted from tRPC logs, and send failures log only the error's name.
+- **Subscriptions follow the session (principle 4).** Delivery joins a live
+  `app_session`, so sign-out, password reset, ban and deletion all stop push.
+  `refreshPush` only moves a subscription its own user already had.
+- **Visibility is re-checked** on every read and delivery by
+  `visibleNotification` (`packages/temporal/src/util/notification-store.ts`), the
+  SQL counterpart of `canViewMedia`. Change them together.
+- **Unsubscribe tokens** (`util/notification-unsubscribe.ts`) are HMAC-signed,
+  don't expire, and can only turn one kind's email off for one user. The
+  `POST /notifications/unsubscribe` route skips the Origin gate on purpose:
+  mail providers call it (RFC 8058), and it ignores the session cookie. A GET
+  changes nothing, so link scanners can't unsubscribe anyone. PostHog, which
+  records URLs, stays off after arriving on that page until the next full page
+  load (`__root.tsx`), and the page drops the token from its history entry.
+- **Output (principle 3).** Email HTML escapes every user-written value
+  (`escape` in `notification-email.ts`; not `sanitizeForHtml`, which deletes
+  text such as "<3"); the service worker opens only same-origin URLs.
+
+---
+
 ## Contributor checklist
 
 When adding or changing an endpoint or a render path, ask:

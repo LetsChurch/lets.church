@@ -407,6 +407,20 @@
       "when": 1797302195009,
       "tag": "0057_backfill_session_authenticated_at",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1797435918097,
+      "tag": "0058_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1797435919003,
+      "tag": "0059_announce_new_uploads",
+      "breakpoints": true
     }
   ]
 }

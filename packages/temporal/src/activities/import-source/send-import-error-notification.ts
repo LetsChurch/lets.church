@@ -7,8 +7,10 @@ import {
 } from '@letschurch/db';
 import { and, eq, isNotNull } from 'drizzle-orm';
 
+import { absoluteWebUrl, dashboardPaths } from '../../util/dashboard-links';
 import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
+import { notifyAboutFailure } from '../../util/notification-store';
 import sendEmail from '../background/send-email';
 
 const moduleLogger = logger.child({
@@ -21,6 +23,7 @@ const moduleLogger = logger.child({
 async function sendImportErrorNotificationUnheartbeated(
   importSourceId: string,
   error: string,
+  { willRetry = false }: { willRetry?: boolean } = {},
 ) {
   const source = await db
     .select({
@@ -61,15 +64,33 @@ async function sendImportErrorNotificationUnheartbeated(
       ),
     );
 
+  // In-app and push; also says which admins still want the email. If that
+  // fails, email everyone rather than let a failure go unnoticed.
+  const adminIds = adminMemberships.map((m) => m.appUserId);
+  let emailAdminIds = adminIds;
+  try {
+    ({ emailAdminIds } = await notifyAboutFailure({
+      adminIds,
+      channelId: source.channelId,
+      dedupeKey: `import-failed:${importSourceId}:${new Date().toISOString().slice(0, 10)}`,
+      willRetry,
+    }));
+  } catch (err) {
+    moduleLogger.error(
+      { err: err instanceof Error ? err : new Error(String(err)) },
+      'Failed to create failure notifications',
+    );
+  }
+
   // Collect admin emails
   const adminEmails: string[] = [];
-  for (const membership of adminMemberships) {
+  for (const appUserId of emailAdminIds) {
     const emailRow = await db
       .select({ email: AppUserEmail.email })
       .from(AppUserEmail)
       .where(
         and(
-          eq(AppUserEmail.appUserId, membership.appUserId),
+          eq(AppUserEmail.appUserId, appUserId),
           isNotNull(AppUserEmail.verifiedAt),
         ),
       )
@@ -81,13 +102,18 @@ async function sendImportErrorNotificationUnheartbeated(
     }
   }
 
+  const manageUrl = absoluteWebUrl(dashboardPaths.accountNotifications());
+  const manageLine = manageUrl
+    ? `\n\nChoose which emails you get: ${manageUrl}`
+    : '';
+
   // Send to channel admins
   if (adminEmails.length > 0) {
     try {
       await sendEmail({
         to: adminEmails,
         subject: `Import Failed: ${channel.name}`,
-        text: `An import source for your channel "${channel.name}" has failed.\n\nSource URL: ${source.url}\n\nError: ${error}\n\nPlease check your channel's import sources in the admin dashboard.`,
+        text: `An import source for your channel "${channel.name}" has failed.\n\nSource URL: ${source.url}\n\nError: ${error}\n\nPlease check your channel's import sources in the admin dashboard.${manageLine}`,
       });
 
       moduleLogger.info('Sent error notification to channel admins');

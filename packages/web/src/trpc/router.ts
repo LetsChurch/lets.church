@@ -11,6 +11,7 @@ import { libraryProcedures } from './procedures/library';
 import { listProcedures } from './procedures/list';
 import { mediaProcedures } from './procedures/media';
 import { newsletterProcedures } from './procedures/newsletter';
+import { notificationProcedures } from './procedures/notifications';
 import { playlistProcedures } from './procedures/playlist';
 import { searchProcedures } from './procedures/search';
 import { seriesProcedures } from './procedures/series';
@@ -35,6 +36,7 @@ export const appRouter = router({
   list: listProcedures,
   media: mediaProcedures,
   newsletter: newsletterProcedures,
+  notifications: notificationProcedures,
   playlist: playlistProcedures,
   search: searchProcedures,
   series: seriesProcedures,

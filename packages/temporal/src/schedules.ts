@@ -35,6 +35,17 @@ export const SCHEDULES: ScheduleDefinition[] = [
     spec: { intervals: [{ every: '5m' }] },
   },
   {
+    // Announce new uploads to followers, then send due email and push.
+    scheduleId: 'process-notifications',
+    workflowType: 'processNotificationsWorkflow',
+    spec: { intervals: [{ every: '1m' }] },
+  },
+  {
+    scheduleId: 'prune-notifications',
+    workflowType: 'pruneNotificationsWorkflow',
+    spec: { cronExpressions: ['@daily'] },
+  },
+  {
     // Uploads from the public API / mirror extension whose file was never
     // finished, and expired API idempotency records.
     scheduleId: 'sweep-abandoned-uploads',

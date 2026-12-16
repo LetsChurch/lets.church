@@ -11,6 +11,8 @@ export type ScrapedMediaItem = {
   title?: string;
   description?: string;
   publishedAt?: Date | string;
+  /** The source gave no date; `publishedAt`, if set, is when we looked. */
+  dateUnknown?: boolean;
   /** `itunes:episode`, when the feed numbers its items. */
   episode?: number;
   /** `itunes:season`; episode numbers usually restart each season. */

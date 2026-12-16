@@ -1,0 +1,1 @@
+ALTER TABLE "upload_record" ALTER COLUMN "announcement" SET DEFAULT 'PENDING';

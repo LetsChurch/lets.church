@@ -10,6 +10,7 @@ import { Comment } from '@/components/comment';
 import { CommentInput } from '@/components/comment-input';
 import LcButton from '@/components/lc-button';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
+import { offerPush } from '@/stores/push-prompt';
 import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 
@@ -54,6 +55,7 @@ export function CommentsSection({
     mutationFn: trpc.media.createComment.mutationOptions().mutationFn,
     onSuccess: () => {
       setErrorMessage(null);
+      offerPush('comment');
       queryClient.invalidateQueries({
         queryKey: trpc.media.getComments.queryKey({
           mediaId,

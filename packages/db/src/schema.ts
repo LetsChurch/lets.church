@@ -188,6 +188,24 @@ export const UploadModerationStatus = pgEnum('upload_moderation_status', [
   'ACTIONED',
 ]);
 
+// Whether followers have been told about an upload (docs/notifications.md).
+// SUPPRESSED: never announce it (backdated uploads, and everything that
+// existed before notifications did).
+export const UploadAnnouncement = pgEnum('upload_announcement', [
+  'PENDING',
+  'ANNOUNCED',
+  'SUPPRESSED',
+]);
+
+export const NotificationKind = pgEnum('notification_kind', [
+  'NEW_UPLOAD',
+  'COMMENT_REPLY',
+  'UPLOAD_COMMENT',
+  'PROCESSING_FAILED',
+]);
+
+export const PushPlatform = pgEnum('push_platform', ['WEB', 'IOS']);
+
 export const UploadVisibility = pgEnum('upload_visibility', [
   'PUBLIC',
   'PRIVATE',
@@ -2092,8 +2110,24 @@ export const UploadRecord = pgTable(
     muxPlaybackId: text('mux_playback_id'),
     liveStartedAt: timestamp('live_started_at', { precision: 3 }),
     liveEndedAt: timestamp('live_ended_at', { precision: 3 }),
+    announcement: UploadAnnouncement('announcement')
+      .notNull()
+      .default('PENDING'),
+    // The title is still a guess from the file name: nobody has saved the
+    // details yet. Followers aren't told about it until then.
+    awaitingDetails: boolean('awaiting_details').notNull().default(false),
+    // While `announcement` is PENDING: since when it could have been announced,
+    // if not for waiting to be screened and saved. Set by the sweep, which
+    // stops waiting after a day.
+    announceableSince: timestamp('announceable_since', { precision: 3 }),
   },
   (UploadRecord) => ({
+    // The sweep looks for the few uploads not announced yet.
+    upload_record_announcement_pending_idx: index(
+      'upload_record_announcement_pending_idx',
+    )
+      .on(UploadRecord.publishedAt)
+      .where(sql`${UploadRecord.announcement} = 'PENDING'`),
     upload_record_storageMove_fkey: foreignKey({
       name: 'upload_record_storageMove_fkey',
       columns: [UploadRecord.storageMoveId],
@@ -2392,6 +2426,9 @@ export const UploadModeration = pgTable(
       .notNull(),
     screenChunks: integer('screen_chunks').notNull(),
     screenedAt: timestamp('screened_at', { precision: 3 }).notNull(),
+    // When the screen that follows processing began: the first sure to have
+    // read the whole transcript. An edit's screen can come before it.
+    transcriptScreenedAt: timestamp('transcript_screened_at', { precision: 3 }),
     llmModel: text('llm_model'),
     // 'allow' | 'review' | 'reject'
     llmDecision: text('llm_decision'),
@@ -2859,6 +2896,169 @@ export const UploadUserComment = pgTable(
     })
       .onDelete('set null')
       .onUpdate('cascade'),
+  }),
+);
+
+// One row per recipient. It is the in-app notification and also the delivery
+// queue: `emailDueAt` / `pushDueAt` are set while that channel still owes the
+// recipient a message, and cleared once it is sent or no longer wanted. Text
+// isn't stored; it is rendered from the linked rows, and rows whose subject the
+// recipient can no longer see are left out. See docs/notifications.md.
+export const Notification = pgTable(
+  'notification',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull(),
+    kind: NotificationKind('kind').notNull(),
+    // False when the recipient turned the in-app channel off for this kind and
+    // the row exists only to deliver email or push.
+    inApp: boolean('in_app').notNull().default(true),
+    channelId: uuid('channel_id').notNull(),
+    // Null for a failed import, which has no upload, and for NEW_UPLOAD.
+    uploadRecordId: uuid('upload_record_id'),
+    // NEW_UPLOAD: the uploads it groups, oldest first. Which of them to show is
+    // decided when reading, since any of them can go private or be deleted.
+    uploadRecordIds: uuid('upload_record_ids').array(),
+    commentId: uuid('comment_id'),
+    actorId: uuid('actor_id'),
+    // Makes creation idempotent, per recipient.
+    dedupeKey: text('dedupe_key').notNull(),
+    emailDueAt: timestamp('email_due_at', { precision: 3 }),
+    pushDueAt: timestamp('push_due_at', { precision: 3 }),
+    readAt: timestamp('read_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (Notification) => ({
+    notification_appUser_fkey: foreignKey({
+      name: 'notification_appUser_fkey',
+      columns: [Notification.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    notification_channel_fkey: foreignKey({
+      name: 'notification_channel_fkey',
+      columns: [Notification.channelId],
+      foreignColumns: [Channel.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    notification_uploadRecord_fkey: foreignKey({
+      name: 'notification_uploadRecord_fkey',
+      columns: [Notification.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    notification_comment_fkey: foreignKey({
+      name: 'notification_comment_fkey',
+      columns: [Notification.commentId],
+      foreignColumns: [UploadUserComment.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    notification_actor_fkey: foreignKey({
+      name: 'notification_actor_fkey',
+      columns: [Notification.actorId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    notification_appUserId_dedupeKey_key: uniqueIndex(
+      'notification_appUserId_dedupeKey_key',
+    ).on(Notification.appUserId, Notification.dedupeKey),
+    notification_appUserId_createdAt_idx: index(
+      'notification_appUserId_createdAt_idx',
+    ).on(Notification.appUserId, Notification.createdAt, Notification.id),
+    notification_unread_idx: index('notification_unread_idx')
+      .on(Notification.appUserId)
+      .where(sql`${Notification.readAt} is null and ${Notification.inApp}`),
+    notification_emailDueAt_idx: index('notification_emailDueAt_idx')
+      .on(Notification.emailDueAt)
+      .where(sql`${Notification.emailDueAt} is not null`),
+    notification_pushDueAt_idx: index('notification_pushDueAt_idx')
+      .on(Notification.pushDueAt)
+      .where(sql`${Notification.pushDueAt} is not null`),
+    // Postgres doesn't index foreign keys; these keep cascading deletes of
+    // uploads, channels, comments and the retention sweep from scanning.
+    notification_uploadRecordId_idx: index(
+      'notification_uploadRecordId_idx',
+    ).on(Notification.uploadRecordId),
+    notification_channelId_idx: index('notification_channelId_idx').on(
+      Notification.channelId,
+    ),
+    notification_commentId_idx: index('notification_commentId_idx').on(
+      Notification.commentId,
+    ),
+    notification_createdAt_idx: index('notification_createdAt_idx').on(
+      Notification.createdAt,
+    ),
+  }),
+);
+
+// A user's choices for one kind. No row means the defaults in
+// @letschurch/temporal's util/notifications.
+export const NotificationPreference = pgTable(
+  'notification_preference',
+  {
+    appUserId: uuid('app_user_id').notNull(),
+    kind: NotificationKind('kind').notNull(),
+    inApp: boolean('in_app').notNull(),
+    email: boolean('email').notNull(),
+    push: boolean('push').notNull(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (NotificationPreference) => ({
+    NotificationPreference_cpk: primaryKey({
+      name: 'NotificationPreference_cpk',
+      columns: [NotificationPreference.appUserId, NotificationPreference.kind],
+    }),
+    notification_preference_appUser_fkey: foreignKey({
+      name: 'notification_preference_appUser_fkey',
+      columns: [NotificationPreference.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+  }),
+);
+
+// A browser (later: a device) that agreed to push. Tied to the sign-in session
+// that registered it: nothing is sent once that session is signed out, revoked
+// or expired.
+export const PushSubscription = pgTable(
+  'push_subscription',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    appUserId: uuid('app_user_id').notNull(),
+    sessionId: uuid('session_id').notNull(),
+    platform: PushPlatform('platform').notNull(),
+    // Web: the push service URL the browser gave us. Untrusted: only ever
+    // requested through safeFetch.
+    endpoint: text('endpoint').notNull().unique(),
+    p256dh: text('p256dh').notNull(),
+    auth: text('auth').notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (PushSubscription) => ({
+    push_subscription_appUser_fkey: foreignKey({
+      name: 'push_subscription_appUser_fkey',
+      columns: [PushSubscription.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    push_subscription_session_fkey: foreignKey({
+      name: 'push_subscription_session_fkey',
+      columns: [PushSubscription.sessionId],
+      foreignColumns: [AppSession.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    push_subscription_appUserId_idx: index(
+      'push_subscription_appUserId_idx',
+    ).on(PushSubscription.appUserId),
   }),
 );
 

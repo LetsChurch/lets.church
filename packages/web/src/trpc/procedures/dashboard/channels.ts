@@ -254,6 +254,7 @@ async function persistUploadMetadata({
       description: fields.description,
       license: fields.license,
       ...schedule,
+      awaitingDetails: false,
       userCommentsEnabled: fields.userCommentsEnabled,
       downloadsEnabled: fields.downloadsEnabled,
       // Stamped in the same statement only when the title or description
@@ -2975,6 +2976,7 @@ export const channelRouter = router({
           title: input.originalFileName
             ? titleFromFileName(input.originalFileName) || null
             : null,
+          awaitingDetails: true,
           channelId: input.channelId,
           appUserId: ctx.session.appUser.id,
           uploadFinalized: false,
@@ -3086,6 +3088,8 @@ export const channelRouter = router({
           // stale timer finds the schedule gone when it wakes and exits.
           scheduledPublishAt: null,
           scheduledVisibility: null,
+          // Publishing from the list, where the titles show, accepts them.
+          ...(input.visibility === 'PUBLIC' ? { awaitingDetails: false } : {}),
           updatedAt: new Date(),
         })
         .where(
@@ -3119,6 +3123,8 @@ export const channelRouter = router({
           scheduledVisibility: true,
           userCommentsEnabled: true,
           downloadsEnabled: true,
+          awaitingDetails: true,
+          announcement: true,
           defaultThumbnailPath: true,
           overrideThumbnailPath: true,
           autoThumbnailPath: true,
@@ -3234,6 +3240,8 @@ export const channelRouter = router({
         transcribingStartedAt,
         pipelineVersion,
         transcodeEncoder,
+        awaitingDetails,
+        announcement,
         ...uploadRest
       } = upload;
       const thumbnailPath = overrideThumbnailPath ?? defaultThumbnailPath;
@@ -3393,6 +3401,8 @@ export const channelRouter = router({
       return {
         upload: {
           ...uploadRest,
+          // Followers will be told about it once someone saves its details.
+          awaitingDetails: awaitingDetails && announcement === 'PENDING',
           thumbnailUrl,
           overrideThumbnailUrl,
           channelDefaultThumbnailUrl,

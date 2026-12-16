@@ -7,6 +7,7 @@ import { Avatar } from '@/components/avatar';
 import { CommentInput } from '@/components/comment-input';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
 import { seekTo } from '@/stores/player';
+import { offerPush } from '@/stores/push-prompt';
 import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 
@@ -175,6 +176,7 @@ export function Comment({
     onError: (error) => setReplyError(error.message),
     onSuccess: () => {
       setReplyError(null);
+      offerPush('comment');
       setShowReplyInput(false);
       queryClient.invalidateQueries({
         queryKey: trpc.media.getComments.queryKey({ mediaId }),

@@ -38,6 +38,7 @@ The following are only required when specific features are exercised at runtime:
 | Variable                | Description                                 |
 | ----------------------- | ------------------------------------------- |
 | `ADMIN_EMAIL`           | Recipient for admin notifications           |
+| `VAPID_PUBLIC_KEY`      | Web push key (`docs/notifications.md`)      |
 | `SENTRY_WEB_SERVER_DSN` | Sentry DSN for server-side error tracking   |
 | `SMTP_URL`              | SMTP connection URL for transactional email |
 | `LISTMONK_INTERNAL_URL` | Listmonk newsletter service URL             |

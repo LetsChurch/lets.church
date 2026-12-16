@@ -58,6 +58,7 @@ import { IncomingIdSchema, idTranslator } from '@/schemas/common';
 import { useBrowserSize } from '@/stores/browser-size';
 import { $nowPlaying, type NowPlayingMedia } from '@/stores/now-playing';
 import { $currentTime, $setPlayAt } from '@/stores/player';
+import { offerPush } from '@/stores/push-prompt';
 import { requestShareSeries } from '@/stores/share';
 import {
   $isSearchActive,
@@ -955,6 +956,7 @@ function RouteComponent() {
 
   const followMutation = useMutation({
     mutationFn: trpc.home.followChannel.mutationOptions().mutationFn,
+    onSuccess: () => offerPush('follow'),
     onMutate: async () => {
       const queryKey = trpc.media.getMediaById.queryKey({
         mediaId: params.mediaId,

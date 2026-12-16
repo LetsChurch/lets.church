@@ -13,16 +13,17 @@ This worker runs two separate workers:
 
 ### Environment Variables
 
-| Variable                       | Description                                | Required |
-| ------------------------------ | ------------------------------------------ | -------- |
-| `IDENTITY`                     | Unique identifier for this worker instance | Yes      |
-| `TEMPORAL_ADDRESS`             | Temporal server address                    | Yes      |
-| `TEMPORAL_SHUTDOWN_GRACE_TIME` | Grace period before shutdown (e.g., "30s") | Yes      |
-| `SENTRY_DSN`                   | Sentry error tracking DSN                  | Yes      |
-| `DATABASE_URL`                 | PostgreSQL connection string               | Yes      |
-| `ELASTICSEARCH_NODE`           | Elasticsearch node URL                     | Yes      |
-| `MAPBOX_GEOCODING_TOKEN`       | Mapbox API token for geocoding             | Yes      |
-| `SMTP_*`                       | SMTP configuration for sending emails      | Yes      |
+| Variable                                | Description                                 | Required |
+| --------------------------------------- | ------------------------------------------- | -------- |
+| `IDENTITY`                              | Unique identifier for this worker instance  | Yes      |
+| `TEMPORAL_ADDRESS`                      | Temporal server address                     | Yes      |
+| `TEMPORAL_SHUTDOWN_GRACE_TIME`          | Grace period before shutdown (e.g., "30s")  | Yes      |
+| `SENTRY_DSN`                            | Sentry error tracking DSN                   | Yes      |
+| `DATABASE_URL`                          | PostgreSQL connection string                | Yes      |
+| `ELASTICSEARCH_NODE`                    | Elasticsearch node URL                      | Yes      |
+| `MAPBOX_GEOCODING_TOKEN`                | Mapbox API token for geocoding              | Yes      |
+| `SMTP_*`                                | SMTP configuration for sending emails       | Yes      |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | Web push key pair (`docs/notifications.md`) | No       |
 
 ### S3 Configuration
 

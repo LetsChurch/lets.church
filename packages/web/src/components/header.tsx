@@ -16,6 +16,7 @@ import { cn } from '@/util/cn';
 
 import Logo from './logo';
 import MobileMenu from './mobile-menu';
+import { NotificationBell } from './notification-bell';
 import SearchBar from './search-bar';
 
 type Channel = {
@@ -221,6 +222,16 @@ export default function Header({
             >
               <IconSearch />
             </button>
+          ) : null}
+          {hasSessionQuery.data ? (
+            <NotificationBell
+              className={cn(
+                'size-8 rounded-lg',
+                variant === 'light'
+                  ? 'border border-white/20 bg-white/10 text-white hover:bg-white/20'
+                  : 'border-fancy-pants bg-white/15 text-primary hover:bg-white/25',
+              )}
+            />
           ) : null}
           {hasSessionQuery.data ? (
             <LcMenu.Root>

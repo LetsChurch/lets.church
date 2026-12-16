@@ -73,6 +73,7 @@ import { Route as MainDashboardInvitationsRouteImport } from './routes/_main/das
 import { Route as MainDashboardOrganizationsRouteImport } from './routes/_main/dashboard/organizations'
 import { Route as MainDonateSuccessRouteImport } from './routes/_main/donate_.success'
 import { Route as MainMediaMediaIdRouteImport } from './routes/_main/media/$mediaId'
+import { Route as MainNotificationsUnsubscribeRouteImport } from './routes/_main/notifications.unsubscribe'
 import { Route as MainPlaylistPlaylistIdRouteImport } from './routes/_main/playlist.$playlistId'
 import { Route as MainSeriesSeriesIdRouteImport } from './routes/_main/series.$seriesId'
 import { Route as AboutApiLlmsDottxtRouteImport } from './routes/about.api.llms[.]txt'
@@ -98,6 +99,7 @@ import { Route as SeriesSeriesIdRssDotxmlRouteImport } from './routes/series.$se
 import { Route as MainChannelSlugLiveRouteImport } from './routes/_main/channel.$slug_.live'
 import { Route as MainDashboardAccountDonationsRouteImport } from './routes/_main/dashboard/account_.donations'
 import { Route as MainDashboardAccountNewsletterRouteImport } from './routes/_main/dashboard/account_.newsletter'
+import { Route as MainDashboardAccountNotificationsRouteImport } from './routes/_main/dashboard/account_.notifications'
 import { Route as MainDashboardAccountParticipationRouteImport } from './routes/_main/dashboard/account_.participation'
 import { Route as MainDashboardAccountProfileRouteImport } from './routes/_main/dashboard/account_.profile'
 import { Route as MainDashboardAccountSecurityRouteImport } from './routes/_main/dashboard/account_.security'
@@ -475,6 +477,12 @@ const MainMediaMediaIdRoute = MainMediaMediaIdRouteImport.update({
   path: '/media/$mediaId',
   getParentRoute: () => MainRoute,
 } as any)
+const MainNotificationsUnsubscribeRoute =
+  MainNotificationsUnsubscribeRouteImport.update({
+    id: '/notifications/unsubscribe',
+    path: '/notifications/unsubscribe',
+    getParentRoute: () => MainRoute,
+  } as any)
 const MainPlaylistPlaylistIdRoute = MainPlaylistPlaylistIdRouteImport.update({
   id: '/playlist/$playlistId',
   path: '/playlist/$playlistId',
@@ -609,6 +617,12 @@ const MainDashboardAccountNewsletterRoute =
   MainDashboardAccountNewsletterRouteImport.update({
     id: '/account_/newsletter',
     path: '/account/newsletter',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
+const MainDashboardAccountNotificationsRoute =
+  MainDashboardAccountNotificationsRouteImport.update({
+    id: '/account_/notifications',
+    path: '/account/notifications',
     getParentRoute: () => MainDashboardRoute,
   } as any)
 const MainDashboardAccountParticipationRoute =
@@ -991,6 +1005,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/organizations': typeof MainDashboardOrganizationsRoute
   '/donate/success': typeof MainDonateSuccessRoute
   '/media/$mediaId': typeof MainMediaMediaIdRoute
+  '/notifications/unsubscribe': typeof MainNotificationsUnsubscribeRoute
   '/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/series/$seriesId': typeof MainSeriesSeriesIdRoute
   '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
@@ -1018,6 +1033,7 @@ export interface FileRoutesByFullPath {
   '/channel/$slug/live': typeof MainChannelSlugLiveRoute
   '/dashboard/account/donations': typeof MainDashboardAccountDonationsRoute
   '/dashboard/account/newsletter': typeof MainDashboardAccountNewsletterRoute
+  '/dashboard/account/notifications': typeof MainDashboardAccountNotificationsRoute
   '/dashboard/account/participation': typeof MainDashboardAccountParticipationRoute
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
@@ -1132,6 +1148,7 @@ export interface FileRoutesByTo {
   '/dashboard/organizations': typeof MainDashboardOrganizationsRoute
   '/donate/success': typeof MainDonateSuccessRoute
   '/media/$mediaId': typeof MainMediaMediaIdRoute
+  '/notifications/unsubscribe': typeof MainNotificationsUnsubscribeRoute
   '/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/series/$seriesId': typeof MainSeriesSeriesIdRoute
   '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
@@ -1159,6 +1176,7 @@ export interface FileRoutesByTo {
   '/channel/$slug/live': typeof MainChannelSlugLiveRoute
   '/dashboard/account/donations': typeof MainDashboardAccountDonationsRoute
   '/dashboard/account/newsletter': typeof MainDashboardAccountNewsletterRoute
+  '/dashboard/account/notifications': typeof MainDashboardAccountNotificationsRoute
   '/dashboard/account/participation': typeof MainDashboardAccountParticipationRoute
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
@@ -1277,6 +1295,7 @@ export interface FileRoutesById {
   '/_main/dashboard/organizations': typeof MainDashboardOrganizationsRoute
   '/_main/donate_/success': typeof MainDonateSuccessRoute
   '/_main/media/$mediaId': typeof MainMediaMediaIdRoute
+  '/_main/notifications/unsubscribe': typeof MainNotificationsUnsubscribeRoute
   '/_main/playlist/$playlistId': typeof MainPlaylistPlaylistIdRoute
   '/_main/series/$seriesId': typeof MainSeriesSeriesIdRoute
   '/about/api/llms.txt': typeof AboutApiLlmsDottxtRoute
@@ -1304,6 +1323,7 @@ export interface FileRoutesById {
   '/_main/channel/$slug_/live': typeof MainChannelSlugLiveRoute
   '/_main/dashboard/account_/donations': typeof MainDashboardAccountDonationsRoute
   '/_main/dashboard/account_/newsletter': typeof MainDashboardAccountNewsletterRoute
+  '/_main/dashboard/account_/notifications': typeof MainDashboardAccountNotificationsRoute
   '/_main/dashboard/account_/participation': typeof MainDashboardAccountParticipationRoute
   '/_main/dashboard/account_/profile': typeof MainDashboardAccountProfileRoute
   '/_main/dashboard/account_/security': typeof MainDashboardAccountSecurityRoute
@@ -1422,6 +1442,7 @@ export interface FileRouteTypes {
     | '/dashboard/organizations'
     | '/donate/success'
     | '/media/$mediaId'
+    | '/notifications/unsubscribe'
     | '/playlist/$playlistId'
     | '/series/$seriesId'
     | '/about/api/llms.txt'
@@ -1449,6 +1470,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/live'
     | '/dashboard/account/donations'
     | '/dashboard/account/newsletter'
+    | '/dashboard/account/notifications'
     | '/dashboard/account/participation'
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
@@ -1563,6 +1585,7 @@ export interface FileRouteTypes {
     | '/dashboard/organizations'
     | '/donate/success'
     | '/media/$mediaId'
+    | '/notifications/unsubscribe'
     | '/playlist/$playlistId'
     | '/series/$seriesId'
     | '/about/api/llms.txt'
@@ -1590,6 +1613,7 @@ export interface FileRouteTypes {
     | '/channel/$slug/live'
     | '/dashboard/account/donations'
     | '/dashboard/account/newsletter'
+    | '/dashboard/account/notifications'
     | '/dashboard/account/participation'
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
@@ -1707,6 +1731,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/organizations'
     | '/_main/donate_/success'
     | '/_main/media/$mediaId'
+    | '/_main/notifications/unsubscribe'
     | '/_main/playlist/$playlistId'
     | '/_main/series/$seriesId'
     | '/about/api/llms.txt'
@@ -1734,6 +1759,7 @@ export interface FileRouteTypes {
     | '/_main/channel/$slug_/live'
     | '/_main/dashboard/account_/donations'
     | '/_main/dashboard/account_/newsletter'
+    | '/_main/dashboard/account_/notifications'
     | '/_main/dashboard/account_/participation'
     | '/_main/dashboard/account_/profile'
     | '/_main/dashboard/account_/security'
@@ -2283,6 +2309,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainMediaMediaIdRouteImport
       parentRoute: typeof MainRoute
     }
+    '/_main/notifications/unsubscribe': {
+      id: '/_main/notifications/unsubscribe'
+      path: '/notifications/unsubscribe'
+      fullPath: '/notifications/unsubscribe'
+      preLoaderRoute: typeof MainNotificationsUnsubscribeRouteImport
+      parentRoute: typeof MainRoute
+    }
     '/_main/playlist/$playlistId': {
       id: '/_main/playlist/$playlistId'
       path: '/playlist/$playlistId'
@@ -2456,6 +2489,13 @@ declare module '@tanstack/react-router' {
       path: '/account/newsletter'
       fullPath: '/dashboard/account/newsletter'
       preLoaderRoute: typeof MainDashboardAccountNewsletterRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
+    '/_main/dashboard/account_/notifications': {
+      id: '/_main/dashboard/account_/notifications'
+      path: '/account/notifications'
+      fullPath: '/dashboard/account/notifications'
+      preLoaderRoute: typeof MainDashboardAccountNotificationsRouteImport
       parentRoute: typeof MainDashboardRoute
     }
     '/_main/dashboard/account_/participation': {
@@ -2872,6 +2912,7 @@ interface MainDashboardRouteChildren {
   MainDashboardIndexRoute: typeof MainDashboardIndexRoute
   MainDashboardAccountDonationsRoute: typeof MainDashboardAccountDonationsRoute
   MainDashboardAccountNewsletterRoute: typeof MainDashboardAccountNewsletterRoute
+  MainDashboardAccountNotificationsRoute: typeof MainDashboardAccountNotificationsRoute
   MainDashboardAccountParticipationRoute: typeof MainDashboardAccountParticipationRoute
   MainDashboardAccountProfileRoute: typeof MainDashboardAccountProfileRoute
   MainDashboardAccountSecurityRoute: typeof MainDashboardAccountSecurityRoute
@@ -2937,6 +2978,8 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
   MainDashboardIndexRoute: MainDashboardIndexRoute,
   MainDashboardAccountDonationsRoute: MainDashboardAccountDonationsRoute,
   MainDashboardAccountNewsletterRoute: MainDashboardAccountNewsletterRoute,
+  MainDashboardAccountNotificationsRoute:
+    MainDashboardAccountNotificationsRoute,
   MainDashboardAccountParticipationRoute:
     MainDashboardAccountParticipationRoute,
   MainDashboardAccountProfileRoute: MainDashboardAccountProfileRoute,
@@ -3041,6 +3084,7 @@ interface MainRouteChildren {
   MainChurchesSlugRoute: typeof MainChurchesSlugRoute
   MainDonateSuccessRoute: typeof MainDonateSuccessRoute
   MainMediaMediaIdRoute: typeof MainMediaMediaIdRoute
+  MainNotificationsUnsubscribeRoute: typeof MainNotificationsUnsubscribeRoute
   MainPlaylistPlaylistIdRoute: typeof MainPlaylistPlaylistIdRoute
   MainSeriesSeriesIdRoute: typeof MainSeriesSeriesIdRoute
   MainChannelSlugLiveRoute: typeof MainChannelSlugLiveRoute
@@ -3064,6 +3108,7 @@ const MainRouteChildren: MainRouteChildren = {
   MainChurchesSlugRoute: MainChurchesSlugRoute,
   MainDonateSuccessRoute: MainDonateSuccessRoute,
   MainMediaMediaIdRoute: MainMediaMediaIdRoute,
+  MainNotificationsUnsubscribeRoute: MainNotificationsUnsubscribeRoute,
   MainPlaylistPlaylistIdRoute: MainPlaylistPlaylistIdRoute,
   MainSeriesSeriesIdRoute: MainSeriesSeriesIdRoute,
   MainChannelSlugLiveRoute: MainChannelSlugLiveRoute,

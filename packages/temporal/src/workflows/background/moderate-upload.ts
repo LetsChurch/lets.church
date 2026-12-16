@@ -57,6 +57,8 @@ export type ModerateUploadOptions = {
   force?: boolean;
   /** Skip the "already current" shortcut; see ScreenUploadOptions.refresh. */
   refresh?: boolean;
+  /** The run after processing; see ScreenUploadOptions.processed. */
+  processed?: boolean;
   /**
    * Email the site admin (ADMIN_EMAIL) when this screen puts the upload in
    * the review queue. Set by the automatic screens (new transcript, no-audio
@@ -79,6 +81,7 @@ export async function moderateUploadWorkflow(
   {
     force = false,
     refresh = false,
+    processed = false,
     notify = false,
   }: ModerateUploadOptions = {},
 ) {
@@ -88,6 +91,7 @@ export async function moderateUploadWorkflow(
     screen = await screenUploadModeration(uploadRecordId, {
       force,
       refresh,
+      processed,
     });
   } catch (error) {
     await pageModerationFailure({

@@ -1593,7 +1593,10 @@ function ChannelUploadPage() {
                       size="sm"
                       className="flex-1"
                       disabled={
-                        (!isDirty && !hasStagedThumbnailChange) || !isValid
+                        (!isDirty &&
+                          !hasStagedThumbnailChange &&
+                          !upload.awaitingDetails) ||
+                        !isValid
                       }
                       loading={
                         updateMutation.isPending ||
@@ -1607,6 +1610,12 @@ function ChannelUploadPage() {
                   </>
                 )}
               </form.Subscribe>
+              {upload.awaitingDetails && (
+                <Text size="sm" className="text-secondary w-full">
+                  Save these details, even unchanged, to let followers know
+                  about this upload once it’s public.
+                </Text>
+              )}
             </div>
 
             {/* View Media Page + copy shareable link, joined as one split

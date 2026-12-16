@@ -15,6 +15,7 @@ import MainLayout from '@/components/main-layout';
 import { MediaCard } from '@/components/media-card';
 import { MediaGrid } from '@/components/media-grid';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
+import { offerPush } from '@/stores/push-prompt';
 import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
@@ -181,6 +182,7 @@ function RouteComponent() {
 
     try {
       await trpcClient.home.followChannel.mutate({ channelId });
+      offerPush('follow');
       void markCacheStale(queryClient);
       await queryClient.invalidateQueries({
         queryKey: trpc.home.getFollowedChannels.queryKey(),

@@ -22,6 +22,7 @@ export {
 export { Pagination } from './pagination';
 export { Progress } from './progress';
 export { Slider } from './slider';
+export { Switch } from './switch';
 export { Table } from './table';
 export { Tabs } from './tabs';
 export { Tooltip } from './tooltip';

@@ -4,6 +4,9 @@ export type UploadRecordCreateData = {
   license?: string;
   visibility?: string;
   publishedAt?: Date | string;
+  // The source gave no date, so `publishedAt` is only a stand-in. Such an
+  // upload may be years old and is never announced to followers.
+  dateUnknown?: boolean;
   userCommentsEnabled?: boolean;
   uploadFinalized?: boolean;
   uploadFinalizedAt?: Date | string;

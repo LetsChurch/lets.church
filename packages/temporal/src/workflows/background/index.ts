@@ -97,6 +97,10 @@ export { remakeThumbnailsWorkflow } from './remake-thumbnails';
 export { reprocessAllWorkflow } from './reprocess-all';
 export { resetPasswordWorkflow } from './reset-password';
 export { scrapeAndImportWorkflow } from './scrape-and-import';
+export {
+  processNotificationsWorkflow,
+  pruneNotificationsWorkflow,
+} from './notifications';
 export { sendEmailWorkflow } from './send-email';
 export { sendInvitationEmailWorkflow } from './send-invitation-email';
 export {

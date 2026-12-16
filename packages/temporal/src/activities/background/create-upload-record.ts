@@ -102,6 +102,7 @@ export default async function createUploadRecord({
           const d = new Date(data.publishedAt as string | Date);
           return Number.isNaN(d.getTime()) ? new Date() : d;
         })(),
+        ...(data.dateUnknown ? { announcement: 'SUPPRESSED' as const } : {}),
         userCommentsEnabled:
           (data.userCommentsEnabled as boolean | undefined) ?? true,
         transcodingProgress: 0,

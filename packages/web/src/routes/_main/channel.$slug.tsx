@@ -35,6 +35,7 @@ import { MediaGrid } from '@/components/media-grid';
 import { getPillButtonClasses } from '@/components/pill-button';
 import { useIsLoggedIn } from '@/hooks/use-is-logged-in';
 import { idTranslator } from '@/schemas/common';
+import { offerPush } from '@/stores/push-prompt';
 import { markCacheStale } from '@/trpc/query-client';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { formatTime } from '@/util/format';
@@ -384,6 +385,7 @@ function RouteComponent() {
         await trpcClient.home.unfollowChannel.mutate({ channelId: channel.id });
       } else {
         await trpcClient.home.followChannel.mutate({ channelId: channel.id });
+        offerPush('follow');
       }
 
       // Mark other pages stale (follower counts, the home feed), then refresh

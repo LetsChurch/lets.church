@@ -122,6 +122,12 @@ export {
   reindexBatch,
   refreshReindexTargets,
 } from './reindex';
+export { announceNewUploads } from './announce-new-uploads';
+export {
+  deliverNotificationEmails,
+  pruneNotifications,
+} from './deliver-notification-emails';
+export { deliverNotificationPushes } from './deliver-notification-pushes';
 export { default as sendEmail, validateSendEmailConfig } from './send-email';
 export {
   default as sendInvitationEmail,

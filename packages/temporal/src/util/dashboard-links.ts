@@ -33,6 +33,7 @@ export const dashboardPaths = {
   upload: (channelId: string, uploadId: string) =>
     `/dashboard/channels/${channelId}/uploads/${uploadId}`,
   channel: (channelId: string) => `/dashboard/channels/${channelId}`,
+  accountNotifications: () => '/dashboard/account/notifications',
   adminImportSources: () => '/dashboard/admin/import-sources',
   adminLinkSuggestions: () => '/dashboard/admin/link-suggestions',
   adminDonations: () => '/dashboard/admin/donations',

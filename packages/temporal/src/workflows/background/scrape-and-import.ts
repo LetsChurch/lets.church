@@ -2,6 +2,7 @@ import {
   ParentClosePolicy,
   proxyActivities,
   startChild,
+  workflowInfo,
 } from '@temporalio/workflow';
 
 import type * as backgroundActivities from '../../activities/background';
@@ -130,6 +131,9 @@ export async function scrapeAndImportWorkflow(
               title: item.title || 'Imported Media',
               description: item.description || null,
               publishedAt: item.publishedAt || new Date(),
+              ...(item.dateUnknown || !item.publishedAt
+                ? { dateUnknown: true }
+                : {}),
               license: 'STANDARD',
               visibility: 'PUBLIC',
               userCommentsEnabled: true,
@@ -224,7 +228,10 @@ export async function scrapeAndImportWorkflow(
       errorMessage,
     });
 
-    await sendImportErrorNotification(importSourceId, errorMessage);
+    const { attempt, retryPolicy } = workflowInfo();
+    await sendImportErrorNotification(importSourceId, errorMessage, {
+      willRetry: attempt < (retryPolicy?.maximumAttempts ?? 1),
+    });
 
     // Best-effort ops alert on scrape failure.
     try {

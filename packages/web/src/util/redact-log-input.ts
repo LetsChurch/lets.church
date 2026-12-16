@@ -1,4 +1,8 @@
 const REDACTED_KEYS = new Set([
+  // A push subscription (endpoint URL and keys): enough to message the device.
+  'auth',
+  'endpoint',
+  'p256dh',
   'authorization',
   // Two-factor codes (TOTP or recovery) and WebAuthn responses.
   'code',

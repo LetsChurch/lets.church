@@ -73,6 +73,7 @@ export async function importMediaWorkflow({
   license = 'STANDARD',
   visibility = 'PUBLIC',
   publishedAt,
+  dateUnknown = false,
   userCommentsEnabled = true,
   trimSilence = false,
   thumbnailUrl = null,
@@ -88,6 +89,7 @@ export async function importMediaWorkflow({
     | 'visibility'
     | 'description'
     | 'publishedAt'
+    | 'dateUnknown'
     | 'userCommentsEnabled'
   >
 > & {
@@ -132,6 +134,7 @@ export async function importMediaWorkflow({
       userCommentsEnabled,
       trimSilence,
       thumbnailUrl,
+      ...(dateUnknown ? { dateUnknown } : {}),
       ...(publishedAt
         ? { publishedAt: new Date(publishedAt as string | Date) }
         : {}),
@@ -212,6 +215,8 @@ export async function importMediaWorkflow({
     return uploadRecordId;
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
+    const { attempt, retryPolicy } = workflowInfo();
+    const maxAttempts = retryPolicy?.maximumAttempts ?? 1;
 
     // Send notification if this is part of an import source
     if (importSourceId) {
@@ -219,6 +224,7 @@ export async function importMediaWorkflow({
         await sendImportErrorNotification(
           importSourceId,
           `Failed to import media from ${url}: ${errorMessage}`,
+          { willRetry: attempt < maxAttempts },
         );
       } catch (_notificationError) {
         // Don't fail workflow if notification fails
@@ -226,8 +232,6 @@ export async function importMediaWorkflow({
     }
 
     // Best-effort ops alert once retries are exhausted.
-    const { attempt, retryPolicy } = workflowInfo();
-    const maxAttempts = retryPolicy?.maximumAttempts ?? 1;
     if (attempt >= maxAttempts) {
       setCurrentDetails('Failed');
       try {
