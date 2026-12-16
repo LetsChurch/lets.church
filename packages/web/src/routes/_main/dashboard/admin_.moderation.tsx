@@ -1,3 +1,4 @@
+import { Combobox } from '@base-ui/react/combobox';
 import {
   IconCheck,
   IconChevronDown,
@@ -51,6 +52,7 @@ import {
   Tooltip,
 } from '@/components/ui';
 import { modals } from '@/components/ui/confirm-modal';
+import { controlClasses } from '@/components/ui/input';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import {
   AREA_PROBABILITY_THRESHOLD,
@@ -61,6 +63,7 @@ import {
 } from '@/schemas/dashboard/moderation';
 import { useTRPC } from '@/trpc/react';
 import type { AppRouter } from '@/trpc/types';
+import { cn } from '@/util/cn';
 import { formatDate } from '@/util/format';
 
 const STATUSES: ReadonlyArray<{ value: ModerationStatus; label: string }> = [
@@ -80,6 +83,13 @@ function listInput(search: ModerationSearch) {
     status: search.status ?? ('PENDING' as const),
     page: search.page ?? 1,
   };
+}
+
+function channelsInput({
+  kind = 'uploads',
+  status = 'PENDING',
+}: ModerationSearch) {
+  return { kind, status };
 }
 
 function uploadListInput(search: ModerationSearch) {
@@ -109,6 +119,9 @@ export const Route = createFileRoute('/_main/dashboard/admin_/moderation')({
     const { moderation } = trpc.dashboard.admin;
     await Promise.all([
       queryClient.ensureQueryData(moderation.areas.queryOptions()),
+      queryClient.ensureQueryData(
+        moderation.channels.queryOptions(channelsInput(deps)),
+      ),
       deps.kind === 'comments'
         ? queryClient.ensureQueryData(
             moderation.commentList.queryOptions(listInput(deps)),
@@ -321,6 +334,110 @@ function useQueueColumns<TItem>(
 /** The URL params filtered from a column's header; also those columns' ids. */
 const COLUMN_FILTERS = ['screen', 'llm', 'area', 'visibility'] as const;
 
+type ChannelOption = ModerationOutputs['channels'][number];
+
+/** Holds the queue to one channel, found by its name or slug. */
+function ChannelFilter() {
+  const trpc = useTRPC();
+  const setFilters = useSetFilters();
+  const { channel } = useLatestSearch();
+  const { contains } = Combobox.useFilter();
+  const { data } = useSuspenseQuery({
+    ...trpc.dashboard.admin.moderation.channels.queryOptions(
+      channelsInput(Route.useSearch()),
+    ),
+    refetchInterval: 30_000,
+  });
+  // The list as it was when the popup opened. A refetch meanwhile would move
+  // options under the highlight, or reset what's being typed.
+  const [openedWith, setOpenedWith] = useState<ChannelOption[] | null>(null);
+  const channels = openedWith ?? data;
+  const selected = useMemo<ChannelOption | null>(
+    () =>
+      channel
+        ? // A hand-edited URL can name a channel with nothing screened.
+          (channels.find((c) => c.id === channel) ?? {
+            id: channel,
+            name: 'Unknown channel',
+            slug: '',
+            count: 0,
+          })
+        : null,
+    [channels, channel],
+  );
+  return (
+    <Combobox.Root
+      items={channels}
+      value={selected}
+      onOpenChange={(open) => setOpenedWith(open ? data : null)}
+      onValueChange={(next) => {
+        // Also called when nothing changed, which shouldn't reset the page.
+        if (next?.id !== channel) void setFilters({ channel: next?.id });
+      }}
+      isItemEqualToValue={(a, b) => a.id === b.id}
+      itemToStringLabel={(item) => item.name}
+      filter={(item, query) =>
+        contains(item.name, query) ||
+        contains(item.slug, query.replace(/^@/, ''))
+      }
+      autoHighlight
+    >
+      <div className="relative w-full sm:w-64">
+        <Combobox.Input
+          aria-label="Filter by channel"
+          placeholder="All channels"
+          className={cn(controlClasses(), 'bg-dashboard-surface pr-8')}
+        />
+        {selected ? (
+          <Combobox.Clear
+            aria-label="Clear channel filter"
+            className="text-muted hover:text-primary absolute inset-y-0 right-0 flex items-center pr-2"
+          >
+            <IconX size={16} />
+          </Combobox.Clear>
+        ) : (
+          <Combobox.Trigger
+            aria-label="Show channels"
+            className="text-muted hover:text-primary absolute inset-y-0 right-0 flex items-center pr-2"
+          >
+            <IconChevronDown size={16} />
+          </Combobox.Trigger>
+        )}
+      </div>
+      <Combobox.Portal>
+        <Combobox.Positioner sideOffset={4} className="z-[60]">
+          <Combobox.Popup className="border-fancy-pants max-h-72 w-[var(--anchor-width)] overflow-y-auto rounded-lg bg-white p-1 shadow-lg dark:bg-zinc-900">
+            <Combobox.Empty className="text-secondary px-3 py-2 text-xs empty:hidden">
+              No channels found.
+            </Combobox.Empty>
+            <Combobox.List>
+              {(item: ChannelOption) => (
+                <Combobox.Item
+                  key={item.id}
+                  value={item}
+                  className="data-[highlighted]:bg-brand/10 flex cursor-default items-center justify-between gap-3 rounded-md px-2 py-1.5"
+                >
+                  <div className="min-w-0">
+                    <Text size="sm" truncate>
+                      {item.name}
+                    </Text>
+                    <Text size="xs" c="dimmed" truncate>
+                      @{item.slug}
+                    </Text>
+                  </div>
+                  <Text size="xs" c="dimmed" className="tabular-nums">
+                    {item.count.toLocaleString()}
+                  </Text>
+                </Combobox.Item>
+              )}
+            </Combobox.List>
+          </Combobox.Popup>
+        </Combobox.Positioner>
+      </Combobox.Portal>
+    </Combobox.Root>
+  );
+}
+
 function QueueToolbar<TItem>({
   table,
   searchPlaceholder,
@@ -328,7 +445,7 @@ function QueueToolbar<TItem>({
   table: TanStackTable<TItem>;
   searchPlaceholder: string;
 }) {
-  const { q } = Route.useSearch();
+  const { q, channel } = Route.useSearch();
   const setFilters = useSetFilters();
   const search = useSearchDraft();
   // Listed here too: a header can be scrolled out of sight.
@@ -352,6 +469,7 @@ function QueueToolbar<TItem>({
         className="bg-dashboard-surface"
         wrapperClassName="w-full sm:w-80"
       />
+      <ChannelFilter />
       {active.map(({ column, label }) => (
         <Button
           key={column.id}
@@ -364,7 +482,7 @@ function QueueToolbar<TItem>({
           {label}
         </Button>
       ))}
-      {q || active.length > 0 ? (
+      {q || channel || active.length > 0 ? (
         <Button
           variant="subtle"
           size="xs"
@@ -375,6 +493,7 @@ function QueueToolbar<TItem>({
               screen: undefined,
               llm: undefined,
               area: undefined,
+              channel: undefined,
               visibility: undefined,
             });
           }}
@@ -523,7 +642,7 @@ function ModerationTable<TItem>({
           <QueueToolbar table={table} searchPlaceholder={searchPlaceholder} />
         }
         emptyState={
-          search.q || columnFilters.length > 0
+          search.q || search.channel || columnFilters.length > 0
             ? `No ${noun}s in this list match these filters`
             : status === 'PENDING'
               ? 'Nothing waiting for review'

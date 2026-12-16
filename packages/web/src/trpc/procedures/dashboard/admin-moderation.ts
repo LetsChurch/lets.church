@@ -15,11 +15,12 @@ import {
 } from '@letschurch/temporal/util/dashboard-links';
 import { POLICY_AREAS } from '@letschurch/temporal/util/moderation-policy';
 import { TRPCError } from '@trpc/server';
-import { and, count, eq, inArray, isNull } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
 import {
+  moderationChannelsInputSchema,
   moderationCommentListInputSchema,
   moderationListInputSchema,
 } from '@/schemas/dashboard/moderation';
@@ -86,6 +87,50 @@ export const adminModerationRouter = router({
   areas: adminProcedure.query(() =>
     POLICY_AREAS.map((a) => ({ id: a.id, label: a.label })),
   ),
+
+  /**
+   * Channels to filter a queue by, those with the most in the given status
+   * first. Every channel ever screened is listed, so one whose last item was
+   * just resolved keeps its name in the filter.
+   */
+  channels: adminProcedure
+    .input(moderationChannelsInputSchema)
+    .query(({ input }) => {
+      const table =
+        input.kind === 'comments' ? CommentModeration : UploadModeration;
+      const matching = count(
+        sql`case when ${table.status} = ${input.status} then 1 end`,
+      );
+      const query = db
+        .select({
+          id: Channel.id,
+          name: Channel.name,
+          slug: Channel.slug,
+          count: matching,
+        })
+        .from(UploadRecord)
+        .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
+        .$dynamic();
+      const screened =
+        input.kind === 'comments'
+          ? query
+              .innerJoin(
+                UploadUserComment,
+                eq(UploadUserComment.uploadRecordId, UploadRecord.id),
+              )
+              .innerJoin(
+                CommentModeration,
+                eq(CommentModeration.commentId, UploadUserComment.id),
+              )
+          : query.innerJoin(
+              UploadModeration,
+              eq(UploadModeration.uploadRecordId, UploadRecord.id),
+            );
+      return screened
+        .where(isNull(UploadRecord.deletedAt))
+        .groupBy(Channel.id)
+        .orderBy(desc(matching), sql`lower(${Channel.name})`, Channel.id);
+    }),
 
   /** Flagged uploads waiting for an admin, for the admin index card. */
   pendingCount: adminProcedure.query(() =>

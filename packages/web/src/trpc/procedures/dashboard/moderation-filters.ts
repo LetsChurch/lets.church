@@ -49,6 +49,10 @@ function verdictFilters(
   ];
 }
 
+function channelFilter({ channel }: ModerationCommentListInput) {
+  return channel ? eq(UploadRecord.channelId, channel) : undefined;
+}
+
 function searchFilter(q: string | undefined, columns: AnyColumn[]) {
   // The page shows usernames and channel slugs with an @.
   const term = q?.replace(/^@/, '');
@@ -65,6 +69,7 @@ export function uploadModerationFilters(input: ModerationListInput) {
   return and(
     isNull(UploadRecord.deletedAt),
     ...verdictFilters(UploadModeration, input),
+    channelFilter(input),
     input.visibility
       ? eq(UploadRecord.visibility, input.visibility)
       : undefined,
@@ -77,6 +82,7 @@ export function commentModerationFilters(input: ModerationCommentListInput) {
   return and(
     isNull(UploadRecord.deletedAt),
     ...verdictFilters(CommentModeration, input),
+    channelFilter(input),
     searchFilter(input.q, [
       UploadUserComment.text,
       AppUser.username,

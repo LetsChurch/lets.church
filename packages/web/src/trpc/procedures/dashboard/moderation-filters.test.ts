@@ -74,6 +74,15 @@ describe('moderation filter SQL', () => {
     expect(params).toEqual(Array(3).fill('%100\\%\\_grace%'));
   });
 
+  test('holds both queues to one channel', () => {
+    const channel = crypto.randomUUID();
+    for (const query of [uploadQuery({ channel }), commentQuery({ channel })]) {
+      const { sql, params } = query.toSQL();
+      expect(sql).toContain('"upload_record"."channel_id" = $1');
+      expect(params).toEqual([channel]);
+    }
+  });
+
   test('lists reviewed items by when they last changed', () => {
     expect(commentQuery({ status: 'ACTIONED' }).toSQL().sql).toContain(
       'order by "comment_moderation"."updated_at" desc, "comment_moderation"."comment_id" asc',
@@ -194,6 +203,8 @@ describe.skipIf(!runDatabaseTests)('moderation filters on Postgres', () => {
         expect(await list({ area: 'prosperity' })).toEqual([0]);
         // From either the second opinion or the screen.
         expect(await list({ area: 'scripture' })).toEqual([0, 1]);
+        expect(await list({ channel: channel.id })).toEqual([0, 1, 2]);
+        expect(await list({ channel: crypto.randomUUID() })).toEqual([]);
         expect(await list({ q: '100%' })).toEqual([0]);
         expect(await list({ q: `@mod-test-${suffix}` })).toEqual([0, 1, 2]);
         expect(await list({ q: 'alpha', screen: 'reject' })).toEqual([]);

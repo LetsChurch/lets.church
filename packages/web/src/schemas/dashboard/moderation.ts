@@ -26,6 +26,7 @@ const filterShape = {
   llm: z.enum([...decisionSchema.options, 'none']),
   // A policy area id. Not an enum: stored screens can name retired areas.
   area: z.string().min(1).max(64),
+  channel: z.uuid(),
   sort: z.enum(['title', 'channel', 'screen', 'screenedAt']),
   dir: z.enum(['asc', 'desc']),
 };
@@ -47,6 +48,11 @@ export const moderationListInputSchema =
   });
 export type ModerationListInput = z.infer<typeof moderationListInputSchema>;
 
+export const moderationChannelsInputSchema = z.object({
+  kind: z.enum(['uploads', 'comments']),
+  status: moderationStatusSchema,
+});
+
 /** An invalid param is dropped rather than breaking the page. */
 function lenient<T extends z.ZodType>(schema: T) {
   return schema.optional().catch(undefined);
@@ -64,6 +70,7 @@ export const moderationSearchSchema = z.object({
   screen: lenient(filterShape.screen),
   llm: lenient(filterShape.llm),
   area: lenient(filterShape.area),
+  channel: lenient(filterShape.channel),
   visibility: lenient(visibilitySchema),
   sort: lenient(filterShape.sort),
   dir: lenient(filterShape.dir),

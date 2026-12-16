@@ -13,6 +13,7 @@ describe('moderation page search params', () => {
         screen: 'reject',
         llm: 'none',
         area: 'prosperity',
+        channel: '6b1f0c3e-6c0b-4c55-9d2c-0d6a5d1f7a10',
         visibility: 'PUBLIC',
         sort: 'screen',
         dir: 'desc',
@@ -25,6 +26,7 @@ describe('moderation page search params', () => {
       screen: 'reject',
       llm: 'none',
       area: 'prosperity',
+      channel: '6b1f0c3e-6c0b-4c55-9d2c-0d6a5d1f7a10',
       visibility: 'PUBLIC',
       sort: 'screen',
       dir: 'desc',
@@ -39,6 +41,7 @@ describe('moderation page search params', () => {
       q: '   ',
       screen: 'none',
       area: 'x'.repeat(65),
+      channel: 'grace-church',
       sort: 'password',
       dir: 'asc',
     });
