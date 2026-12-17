@@ -10,6 +10,7 @@ import { and, eq, isNotNull } from 'drizzle-orm';
 import { absoluteWebUrl, dashboardPaths } from '../../util/dashboard-links';
 import logger from '../../util/logger';
 import { notifyAboutFailure } from '../../util/notification-store';
+import { wakeDelivery } from '../../util/notification-wake';
 import sendEmail from './send-email';
 
 const moduleLogger = logger.child({
@@ -85,6 +86,8 @@ export async function sendUploadErrorNotification(
       'Failed to create failure notifications',
     );
   }
+  // Even then: it may have told one admin before failing on another.
+  await wakeDelivery();
 
   // Collect admin emails
   const adminEmails: string[] = [];

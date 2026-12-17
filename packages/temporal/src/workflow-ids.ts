@@ -50,6 +50,20 @@ export function makeScheduledPublishWorkflowId(uploadRecordId: string) {
   return `scheduledPublish:${uploadRecordId}`;
 }
 
+// Waits for one upload to be ready, then tells its followers. Signal-with-start
+// wakes a waiting run, or starts one.
+export function makeAnnounceUploadWorkflowId(uploadRecordId: string) {
+  return `announceUpload:${uploadRecordId}`;
+}
+
+// The single run that sends due push and email. One at a time, so two runs
+// can't send the same email.
+export const DELIVER_NOTIFICATIONS_WORKFLOW_ID = 'deliverNotifications';
+
+export function makeAnnounceChannelWorkflowId(channelId: string) {
+  return `announceChannel:${channelId}:${Date.now()}`;
+}
+
 // Per-upload run of the LLM summary + embeddings + lc_media_v1 indexer
 // pipeline (`summarizeUploadWorkflow`). No timestamp suffix: we want
 // Temporal to refuse a second concurrent run for the same upload (the admin

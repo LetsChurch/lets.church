@@ -39,6 +39,7 @@ describe('processingRetryReset', () => {
     expect(processingRetryReset('transcode')).toEqual({
       transcodingStartedAt: null,
       transcodingFinishedAt: null,
+      announceableSince: null,
     });
   });
 
@@ -46,6 +47,7 @@ describe('processingRetryReset', () => {
     expect(processingRetryReset('everything')).toEqual({
       transcodingStartedAt: null,
       transcodingFinishedAt: null,
+      announceableSince: null,
       transcribingStartedAt: null,
       transcribingFinishedAt: null,
     });

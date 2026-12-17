@@ -129,6 +129,7 @@ import {
   setMaintenanceConfig,
 } from '@/util/maintenance';
 import { escapeLikePattern } from '@/util/misc';
+import { announceChannelUploads } from '@/util/notification-wake';
 import { sendBackchannelLogout } from '@/util/oidc/backchannel-logout';
 import { sendPasswordResetEmail } from '@/util/password-reset';
 import {
@@ -1158,6 +1159,7 @@ export const adminRouter = router({
         // channelApprovedAt is copied onto every upload's media doc and the
         // media access filter reads it.
         await syncChannelSearch(input.channelId);
+        await announceChannelUploads(input.channelId);
 
         return { success: true };
       } catch (error) {

@@ -98,6 +98,9 @@ export { reprocessAllWorkflow } from './reprocess-all';
 export { resetPasswordWorkflow } from './reset-password';
 export { scrapeAndImportWorkflow } from './scrape-and-import';
 export {
+  announceChannelWorkflow,
+  announceUploadWorkflow,
+  deliverNotificationsWorkflow,
   processNotificationsWorkflow,
   pruneNotificationsWorkflow,
 } from './notifications';

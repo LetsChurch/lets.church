@@ -43,6 +43,7 @@ import {
   POLICY_VERSION,
   type ScreenResult,
 } from '../../util/moderation-policy';
+import { wakeAnnouncer } from '../../util/notification-wake';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/moderate-upload',
@@ -409,6 +410,8 @@ export default async function screenUploadModeration(
         ),
       );
   }
+  // 'unchanged' too: it may be a retry of an attempt that died right here.
+  if (result.outcome !== 'skipped') await wakeAnnouncer(uploadRecordId);
   return result;
 }
 

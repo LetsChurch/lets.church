@@ -21,6 +21,7 @@ import {
   deliverableBy,
   notificationSubjects,
   visibleNotification,
+  withNotificationQueue,
 } from '../../util/notification-store';
 import { signUnsubscribeToken } from '../../util/notification-unsubscribe';
 import { nextDigestAt } from '../../util/notifications';
@@ -63,17 +64,19 @@ export async function deliverNotificationEmails(): Promise<number> {
     if (Date.now() - now.getTime() > MAX_BATCH_MS) break;
     // Claim the group before sending: a second attempt at this activity can
     // overlap the first, and a crash or failure below retries by itself.
-    const claimed = await db
-      .update(Notification)
-      .set({ emailDueAt: new Date(Date.now() + RETRY_DELAY_MS) })
-      .where(
-        and(
-          eq(Notification.appUserId, appUserId),
-          eq(Notification.kind, kind),
-          lte(Notification.emailDueAt, now),
-        ),
-      )
-      .returning({ id: Notification.id, createdAt: Notification.createdAt });
+    const claimed = await withNotificationQueue((tx) =>
+      tx
+        .update(Notification)
+        .set({ emailDueAt: new Date(Date.now() + RETRY_DELAY_MS) })
+        .where(
+          and(
+            eq(Notification.appUserId, appUserId),
+            eq(Notification.kind, kind),
+            lte(Notification.emailDueAt, now),
+          ),
+        )
+        .returning({ id: Notification.id, createdAt: Notification.createdAt }),
+    );
     const ids = claimed.map((row) => row.id);
     if (ids.length === 0) continue;
 
@@ -139,15 +142,17 @@ export async function deliverNotificationEmails(): Promise<number> {
         );
         if (!permanent) {
           const stillFresh = new Date(now.getTime() - MAX_AGE_MS);
-          await db
-            .update(Notification)
-            .set({ emailDueAt: null })
-            .where(
-              and(
-                inArray(Notification.id, ids),
-                lt(Notification.createdAt, stillFresh),
+          await withNotificationQueue((tx) =>
+            tx
+              .update(Notification)
+              .set({ emailDueAt: null })
+              .where(
+                and(
+                  inArray(Notification.id, ids),
+                  lt(Notification.createdAt, stillFresh),
+                ),
               ),
-            );
+          );
           // Wait as long again as they have already waited, so an address
           // that keeps refusing us isn't tried every 15 minutes for days.
           const waited =
@@ -164,15 +169,17 @@ export async function deliverNotificationEmails(): Promise<number> {
             Math.max(waited, RETRY_DELAY_MS),
             MAX_RETRY_DELAY_MS,
           );
-          await db
-            .update(Notification)
-            .set({ emailDueAt: new Date(Date.now() + delay) })
-            .where(
-              and(
-                inArray(Notification.id, ids),
-                isNotNull(Notification.emailDueAt),
+          await withNotificationQueue((tx) =>
+            tx
+              .update(Notification)
+              .set({ emailDueAt: new Date(Date.now() + delay) })
+              .where(
+                and(
+                  inArray(Notification.id, ids),
+                  isNotNull(Notification.emailDueAt),
+                ),
               ),
-            );
+          );
           failures += 1;
           if (failures >= MAX_FAILURES_PER_BATCH) break;
           continue;
@@ -180,10 +187,12 @@ export async function deliverNotificationEmails(): Promise<number> {
       }
     }
 
-    await db
-      .update(Notification)
-      .set({ emailDueAt: null })
-      .where(inArray(Notification.id, ids));
+    await withNotificationQueue((tx) =>
+      tx
+        .update(Notification)
+        .set({ emailDueAt: null })
+        .where(inArray(Notification.id, ids)),
+    );
     settled += 1;
   }
   if (settled > 0 || failures > 0) {
@@ -194,6 +203,24 @@ export async function deliverNotificationEmails(): Promise<number> {
   }
   // Failing: stop, and let the next scheduled run pick up the rest.
   return failures >= MAX_FAILURES_PER_BATCH ? 0 : settled;
+}
+
+/** When the next push or email is owed, or null when none is. */
+export async function getNextNotificationDue(): Promise<string | null> {
+  // Two queries, so each can use its own index.
+  const due = await Promise.all(
+    [Notification.emailDueAt, Notification.pushDueAt].map((column) =>
+      db
+        .select({ at: column })
+        .from(Notification)
+        .where(isNotNull(column))
+        .orderBy(asc(column))
+        .limit(1)
+        .then((rows) => rows[0]?.at?.getTime()),
+    ),
+  );
+  const times = due.filter((time) => time !== undefined);
+  return times.length > 0 ? new Date(Math.min(...times)).toISOString() : null;
 }
 
 /** Notifications are kept for 90 days. */

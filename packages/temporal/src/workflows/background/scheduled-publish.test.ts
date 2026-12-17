@@ -4,17 +4,21 @@ const mocks = vi.hoisted(() => ({
   getScheduledPublish: vi.fn(),
   publishScheduledUpload: vi.fn(),
   indexDocument: vi.fn(),
+  wakeUploadAnnouncer: vi.fn(),
   // Each condition() call: resolve true (signalled) or false (timed out).
   conditionResults: [] as boolean[],
   conditionTimeouts: [] as number[],
+  patched: true,
   signalHandler: null as null | (() => void),
 }));
 
 vi.mock('@temporalio/workflow', () => ({
+  patched: () => mocks.patched,
   proxyActivities: () => ({
     getScheduledPublish: mocks.getScheduledPublish,
     publishScheduledUpload: mocks.publishScheduledUpload,
     indexDocument: mocks.indexDocument,
+    wakeUploadAnnouncer: mocks.wakeUploadAnnouncer,
   }),
   setHandler: (_signal: unknown, handler: () => void) => {
     mocks.signalHandler = handler;
@@ -38,9 +42,11 @@ beforeEach(() => {
   mocks.getScheduledPublish.mockReset();
   mocks.publishScheduledUpload.mockReset().mockResolvedValue(true);
   mocks.indexDocument.mockReset();
+  mocks.wakeUploadAnnouncer.mockReset();
   mocks.conditionResults = [];
   mocks.conditionTimeouts = [];
   mocks.signalHandler = null;
+  mocks.patched = true;
 });
 
 describe('scheduledPublishUploadWorkflow', () => {
@@ -56,6 +62,7 @@ describe('scheduledPublishUploadWorkflow', () => {
       'upload-1',
       LATER,
     );
+    expect(mocks.wakeUploadAnnouncer).toHaveBeenCalledWith('upload-1');
     expect(mocks.indexDocument).toHaveBeenCalledWith('media', 'upload-1');
   });
 
@@ -102,7 +109,7 @@ describe('scheduledPublishUploadWorkflow', () => {
     expect(mocks.publishScheduledUpload).toHaveBeenCalledTimes(1);
   });
 
-  test('skips the reindex when the guarded publish matched nothing', async () => {
+  test('does nothing more when there was nothing to publish', async () => {
     mocks.getScheduledPublish
       .mockResolvedValueOnce(LATER)
       .mockResolvedValueOnce(null);
@@ -110,6 +117,23 @@ describe('scheduledPublishUploadWorkflow', () => {
 
     await scheduledPublishUploadWorkflow('upload-1');
 
+    expect(mocks.wakeUploadAnnouncer).not.toHaveBeenCalled();
     expect(mocks.indexDocument).not.toHaveBeenCalled();
+  });
+
+  test('replays a run from before the announcer as it was', async () => {
+    mocks.patched = false;
+    mocks.getScheduledPublish
+      .mockResolvedValueOnce(LATER)
+      .mockResolvedValueOnce(LATER)
+      .mockResolvedValueOnce(null);
+    mocks.publishScheduledUpload
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+
+    await scheduledPublishUploadWorkflow('upload-1');
+
+    expect(mocks.wakeUploadAnnouncer).not.toHaveBeenCalled();
+    expect(mocks.indexDocument).toHaveBeenCalledTimes(1);
   });
 });

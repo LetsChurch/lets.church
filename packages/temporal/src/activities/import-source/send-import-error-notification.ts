@@ -11,6 +11,7 @@ import { absoluteWebUrl, dashboardPaths } from '../../util/dashboard-links';
 import { withHeartbeat } from '../../util/heartbeat';
 import logger from '../../util/logger';
 import { notifyAboutFailure } from '../../util/notification-store';
+import { wakeDelivery } from '../../util/notification-wake';
 import sendEmail from '../background/send-email';
 
 const moduleLogger = logger.child({
@@ -81,6 +82,8 @@ async function sendImportErrorNotificationUnheartbeated(
       'Failed to create failure notifications',
     );
   }
+  // Even then: it may have told one admin before failing on another.
+  await wakeDelivery();
 
   // Collect admin emails
   const adminEmails: string[] = [];

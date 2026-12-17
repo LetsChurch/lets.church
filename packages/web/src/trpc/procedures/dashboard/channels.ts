@@ -140,6 +140,10 @@ import {
   thumbnailObjectKeyBase,
 } from '@/util/media-multipart';
 import { escapeLikePattern } from '@/util/misc';
+import {
+  announceChannelUploads,
+  wakeAnnouncers,
+} from '@/util/notification-wake';
 import { consumeTokenBucketWithFallback } from '@/util/rate-limit';
 import { reindexUploads, syncChannelSearch } from '@/util/search-sync';
 import {
@@ -369,6 +373,7 @@ async function finalizeUploadMetadataSideEffects({
   if (metadataEditedAt) {
     await startModerationAfterEdit(uploadId, channelId, metadataEditedAt);
   }
+  await wakeAnnouncers([uploadId]);
   if (scheduleChanged) {
     try {
       await syncScheduledPublish(uploadId, channelId);
@@ -1314,6 +1319,12 @@ export const channelRouter = router({
         previous?.visibility !== updatedChannel.visibility
       ) {
         await syncChannelSearch(updatedChannel.id);
+      }
+      if (
+        previous?.visibility === 'PRIVATE' &&
+        updatedChannel.visibility !== 'PRIVATE'
+      ) {
+        await announceChannelUploads(updatedChannel.id);
       }
 
       // Search falls back to the default for uploads with no detected or
@@ -3099,6 +3110,7 @@ export const channelRouter = router({
           ),
         );
 
+      await wakeAnnouncers(input.uploadIds);
       await reindexUploads(input.uploadIds);
 
       return {
@@ -4898,6 +4910,7 @@ export const channelRouter = router({
         // channelApprovedAt is copied onto every upload's media doc and the
         // media access filter reads it.
         await syncChannelSearch(input.channelId);
+        await announceChannelUploads(input.channelId);
 
         return { success: true };
       } catch (error) {

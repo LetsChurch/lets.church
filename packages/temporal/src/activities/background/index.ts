@@ -122,9 +122,20 @@ export {
   reindexBatch,
   refreshReindexTargets,
 } from './reindex';
-export { announceNewUploads } from './announce-new-uploads';
+export {
+  announceChannel,
+  announceNewUploads,
+  announceUpload,
+  deleteNotificationSchedule,
+  startPendingAnnouncers,
+} from './announce-new-uploads';
+export {
+  wakeUploadAnnouncer,
+  wakeNotificationDelivery,
+} from '../../util/notification-wake';
 export {
   deliverNotificationEmails,
+  getNextNotificationDue,
   pruneNotifications,
 } from './deliver-notification-emails';
 export { deliverNotificationPushes } from './deliver-notification-pushes';

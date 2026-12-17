@@ -1,15 +1,24 @@
-import { condition, proxyActivities, setHandler } from '@temporalio/workflow';
+import {
+  condition,
+  patched,
+  proxyActivities,
+  setHandler,
+} from '@temporalio/workflow';
 
 import type * as activities from '../../activities/background';
 import { BACKGROUND_QUEUE } from '../../queues';
 import { emptySignal } from '../../refs';
 
-const { getScheduledPublish, publishScheduledUpload, indexDocument } =
-  proxyActivities<typeof activities>({
-    startToCloseTimeout: '1 minute',
-    taskQueue: BACKGROUND_QUEUE,
-    retry: { maximumInterval: '5 minutes' },
-  });
+const {
+  getScheduledPublish,
+  publishScheduledUpload,
+  indexDocument,
+  wakeUploadAnnouncer,
+} = proxyActivities<typeof activities>({
+  startToCloseTimeout: '1 minute',
+  taskQueue: BACKGROUND_QUEUE,
+  retry: { maximumInterval: '5 minutes' },
+});
 
 /**
  * Durable timer for an upload's scheduled publish. One per upload (stable
@@ -38,6 +47,9 @@ export async function scheduledPublishUploadWorkflow(uploadRecordId: string) {
     }
 
     if (await publishScheduledUpload(uploadRecordId, at)) {
+      if (patched('scheduled-publish-wakes-announcer-v1')) {
+        await wakeUploadAnnouncer(uploadRecordId);
+      }
       await indexDocument('media', uploadRecordId);
     }
   }

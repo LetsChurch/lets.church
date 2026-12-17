@@ -12,6 +12,7 @@ import {
   liveSubscriptionFor,
   notificationSubjects,
   visibleNotification,
+  withNotificationQueue,
 } from '../../util/notification-store';
 import { describeNotification } from '../../util/notifications';
 
@@ -111,21 +112,23 @@ export async function deliverNotificationPushes(): Promise<number> {
   // Claim them first: if this run dies or runs out of time they come back
   // later, instead of being picked first again and blocking everyone else's.
   const ids = (
-    await db
-      .update(Notification)
-      .set({ pushDueAt: new Date(now.getTime() + RETRY_DELAY_MS) })
-      .where(
-        inArray(
-          Notification.id,
-          db
-            .select({ id: Notification.id })
-            .from(Notification)
-            .where(lte(Notification.pushDueAt, now))
-            .orderBy(asc(Notification.pushDueAt))
-            .limit(BATCH_SIZE),
-        ),
-      )
-      .returning({ id: Notification.id })
+    await withNotificationQueue((tx) =>
+      tx
+        .update(Notification)
+        .set({ pushDueAt: new Date(now.getTime() + RETRY_DELAY_MS) })
+        .where(
+          inArray(
+            Notification.id,
+            db
+              .select({ id: Notification.id })
+              .from(Notification)
+              .where(lte(Notification.pushDueAt, now))
+              .orderBy(asc(Notification.pushDueAt))
+              .limit(BATCH_SIZE),
+          ),
+        )
+        .returning({ id: Notification.id }),
+    )
   ).map((row) => row.id);
   if (ids.length === 0) return 0;
 
@@ -217,10 +220,12 @@ export async function deliverNotificationPushes(): Promise<number> {
 
   const doneIds = ids.filter((id) => !retryIds.has(id));
   if (doneIds.length > 0) {
-    await db
-      .update(Notification)
-      .set({ pushDueAt: null })
-      .where(inArray(Notification.id, doneIds));
+    await withNotificationQueue((tx) =>
+      tx
+        .update(Notification)
+        .set({ pushDueAt: null })
+        .where(inArray(Notification.id, doneIds)),
+    );
   }
   moduleLogger.info(
     { context: { settled: doneIds.length, retrying: retryIds.size } },

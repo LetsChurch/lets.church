@@ -19,9 +19,16 @@ vi.hoisted(() => {
 
 const sendEmail = vi.hoisted(() => vi.fn());
 const safeFetch = vi.hoisted(() => vi.fn());
+const wake = vi.hoisted(() => ({
+  wakeAnnouncer: vi.fn(),
+  wakeDelivery: vi.fn(),
+}));
 const jev = vi.hoisted(() => ({ configured: vi.fn(() => false) }));
 vi.mock('../../util/jev', () => ({ isJevConfigured: jev.configured }));
 vi.mock('./send-email', () => ({ default: sendEmail }));
+const client = vi.hoisted(() => ({ signalAnnounceUpload: vi.fn() }));
+vi.mock('../../client', () => client);
+vi.mock('../../util/notification-wake', () => wake);
 vi.mock('../../util/import/safe-url', () => ({ safeFetch }));
 
 import {
@@ -49,12 +56,22 @@ import {
   notifyAboutFailure,
   setNotificationChannels,
   visibleNotification,
+  withNotificationQueue,
 } from '../../util/notification-store';
 import { nextDigestAt } from '../../util/notifications';
-import { announceNewUploads } from './announce-new-uploads';
+import {
+  announceChannel,
+  announceNewUploads,
+  announceUpload,
+} from './announce-new-uploads';
 import createUploadRecord from './create-upload-record';
-import { deliverNotificationEmails } from './deliver-notification-emails';
+import {
+  deliverNotificationEmails,
+  getNextNotificationDue,
+} from './deliver-notification-emails';
 import { deliverNotificationPushes } from './deliver-notification-pushes';
+import { publishScheduledUpload } from './scheduled-publish';
+import updateUploadRecord from './update-upload-record';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -104,7 +121,7 @@ describe.skipIf(process.env.RUN_DATABASE_INTEGRATION_TESTS !== '1')(
       return id;
     };
     const sweep = async () => {
-      while ((await announceNewUploads()) > 0);
+      while ((await announceNewUploads({ channelId })) > 0);
     };
     const inboxOf = (appUserId: string) =>
       db
@@ -193,6 +210,217 @@ describe.skipIf(process.env.RUN_DATABASE_INTEGRATION_TESTS !== '1')(
         },
       ]);
       expect(await inboxOf(uploader)).toEqual([]);
+    });
+
+    test('announces one upload, and says how long to wait for another', async () => {
+      const ready = await addUpload();
+      const since = new Date(Date.now() - 0.5 * DAY);
+      const draft = await addUpload({
+        awaitingDetails: true,
+        announceableSince: since,
+      });
+      expect(await announceUpload(draft)).toEqual({
+        waitUntil: new Date(since.getTime() + DAY).toISOString(),
+        announced: false,
+      });
+      expect(await inboxOf(follower)).toEqual([]);
+      expect(await announceUpload(ready)).toEqual({
+        waitUntil: null,
+        announced: true,
+      });
+      expect(await inboxOf(follower)).toMatchObject([
+        { uploadRecordIds: [ready] },
+      ]);
+      // As a retry would find it.
+      expect(await announceUpload(ready)).toMatchObject({ announced: true });
+      // Settled, deleted, gone.
+      for (const id of [
+        await addUpload({ announcement: 'SUPPRESSED' }),
+        await addUpload({ deletedAt: new Date() }),
+        randomUUID(),
+      ]) {
+        expect(await announceUpload(id)).toEqual({
+          waitUntil: null,
+          announced: false,
+        });
+      }
+    });
+
+    test('gives up on an upload that is not public in time', async () => {
+      const stateOf = async (id: string) =>
+        (
+          await db
+            .select({ state: UploadRecord.announcement })
+            .from(UploadRecord)
+            .where(eq(UploadRecord.id, id))
+        )[0]!.state;
+      const ago = (days: number) => new Date(Date.now() - days * DAY);
+
+      const draft = await addUpload({
+        visibility: 'PRIVATE',
+        createdAt: ago(29),
+        publishedAt: ago(29),
+      });
+      expect(await announceUpload(draft)).toEqual({
+        waitUntil: expect.any(String),
+        announced: false,
+      });
+      // Made public too late, whichever path finds it.
+      const old = { createdAt: ago(31), publishedAt: ago(31) };
+      const late = await addUpload(old);
+      const alsoLate = await addUpload(old);
+      expect(await announceUpload(late)).toEqual({
+        waitUntil: null,
+        announced: false,
+      });
+      await sweep();
+      expect(await stateOf(late)).toBe('SUPPRESSED');
+      expect(await stateOf(alsoLate)).toBe('SUPPRESSED');
+      expect(await inboxOf(follower)).toEqual([]);
+
+      // Scheduled for later, and published on that schedule.
+      const scheduledPublishAt = new Date(Date.now() + 5 * DAY);
+      const scheduled = await addUpload({
+        ...old,
+        visibility: 'PRIVATE',
+        scheduledPublishAt,
+      });
+      expect(await announceUpload(scheduled)).toEqual({
+        waitUntil: new Date(
+          scheduledPublishAt.getTime() + 30 * DAY,
+        ).toISOString(),
+        announced: false,
+      });
+      const published = await addUpload({ ...old, publishedAt: new Date() });
+      // Public in time, and only waiting for its details.
+      const waiting = await addUpload({
+        ...old,
+        awaitingDetails: true,
+        announceableSince: new Date(Date.now() - 1.5 * DAY),
+      });
+      expect((await announceUpload(published)).announced).toBe(true);
+      expect((await announceUpload(waiting)).announced).toBe(true);
+    });
+
+    test("announces a channel's ready uploads and wakes the rest", async () => {
+      const ready = await addUpload();
+      const draft = await addUpload({ visibility: 'PRIVATE' });
+      await addUpload({ announcement: 'SUPPRESSED' });
+      client.signalAnnounceUpload.mockClear();
+      await announceChannel(channelId);
+      expect(await inboxOf(follower)).toMatchObject([
+        { uploadRecordIds: [ready] },
+      ]);
+      expect(
+        client.signalAnnounceUpload.mock.calls.map(([id]) => id).sort(),
+      ).toEqual([ready, draft].sort());
+    });
+
+    test('announces uploads published together in one notification', async () => {
+      const ids = await Promise.all([1, 2, 3, 4, 5].map(() => addUpload()));
+      await Promise.all(ids.map((id) => announceUpload(id)));
+      const [notification, ...rest] = await inboxOf(follower);
+      expect(rest).toEqual([]);
+      expect([...notification!.uploadRecordIds!].sort()).toEqual(ids.sort());
+      // Later than before, so marking the earlier state read leaves it unread.
+      await announceUpload(await addUpload());
+      const [later] = await inboxOf(follower);
+      expect(later!.createdAt.getTime()).toBeGreaterThan(
+        notification!.createdAt.getTime(),
+      );
+    });
+
+    test('retries an upload that was being edited', async () => {
+      const id = await addUpload();
+      await db.transaction(async (tx) => {
+        await tx
+          .select({ id: UploadRecord.id })
+          .from(UploadRecord)
+          .where(eq(UploadRecord.id, id))
+          .for('update');
+        await expect(announceNewUploads({ channelId })).rejects.toThrow(
+          'being edited',
+        );
+      });
+      await sweep();
+      expect(await inboxOf(follower)).toHaveLength(1);
+    });
+
+    test('a new transcode starts its wait over', async () => {
+      const id = await addUpload({ announceableSince: new Date() });
+      await updateUploadRecord(id, { transcodingFinishedAt: null });
+      const [row] = await db
+        .select({ since: UploadRecord.announceableSince })
+        .from(UploadRecord)
+        .where(eq(UploadRecord.id, id));
+      expect(row!.since).toBeNull();
+    });
+
+    test('a retried scheduled publish says it was done', async () => {
+      const at = new Date(Date.now() - 1000);
+      const id = await addUpload({
+        visibility: 'PRIVATE',
+        scheduledPublishAt: at,
+        scheduledVisibility: 'PUBLIC',
+      });
+      const publish = () => publishScheduledUpload(id, at.toISOString());
+      expect(await publish()).toBe(true);
+      expect(await publish()).toBe(true);
+      await db.delete(UploadRecord).where(eq(UploadRecord.id, id));
+      expect(await publish()).toBe(false);
+    });
+
+    test('announcing and delivering take turns', async () => {
+      const id = await addUpload();
+      const finished: string[] = [];
+      let work: Promise<unknown>[] = [];
+      await withNotificationQueue(async () => {
+        work = [
+          announceUpload(id).then(() => finished.push('announce')),
+          deliverNotificationPushes().then(() => finished.push('push')),
+        ];
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(finished).toEqual([]);
+      });
+      await Promise.all(work);
+      expect(finished.sort()).toEqual(['announce', 'push']);
+    });
+
+    test('wakes the announcer when an upload becomes playable or public', async () => {
+      const id = await addUpload({
+        visibility: 'PRIVATE',
+        transcodingFinishedAt: null,
+      });
+      wake.wakeAnnouncer.mockClear();
+      await updateUploadRecord(id, { transcodingProgress: 0.5 });
+      expect(wake.wakeAnnouncer).not.toHaveBeenCalled();
+      await updateUploadRecord(id, { transcodingFinishedAt: new Date() });
+      expect(wake.wakeAnnouncer).toHaveBeenCalledWith(id);
+      await updateUploadRecord(id, { transcribingFinishedAt: new Date() });
+      await updateUploadRecord(id, {
+        transcribingStartedAt: null,
+        transcribingFinishedAt: null,
+      });
+      await updateUploadRecord(id, { visibility: 'PUBLIC' });
+      expect(wake.wakeAnnouncer).toHaveBeenCalledTimes(4);
+    });
+
+    test('says when the next push or email is due', async () => {
+      await setNotificationChannels(follower, 'COMMENT_REPLY', { email: true });
+      const upload = await addUpload({ announcement: 'SUPPRESSED' });
+      await addComment(upload, follower);
+      const [row] = await inboxOf(uploader);
+      const at = (ms: number) => new Date(Date.now() - 9 * DAY + ms);
+      const setDue = (emailDueAt: Date | null, pushDueAt: Date | null) =>
+        db
+          .update(Notification)
+          .set({ emailDueAt, pushDueAt })
+          .where(eq(Notification.id, row!.id));
+      const [first, second] = [at(0), at(1000)];
+      await setDue(second, first);
+      expect(await getNextNotificationDue()).toBe(first.toISOString());
+      await setDue(first, null);
+      expect(await getNextNotificationDue()).toBe(first.toISOString());
     });
 
     test('waits until the upload is public and playable', async () => {

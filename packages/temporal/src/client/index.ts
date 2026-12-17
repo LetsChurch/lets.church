@@ -10,12 +10,16 @@ import { UPLOAD_ID_KEY } from '../search-attributes';
 import { staticMeta } from '../util/dashboard-links';
 import logger from '../util/logger';
 import {
+  DELIVER_NOTIFICATIONS_WORKFLOW_ID,
+  makeAnnounceUploadWorkflowId,
   makeCreateUploadRecordWorkflowId,
   makeIndexDocumentWorkflowId,
   makeUpdateUploadRecordWorkflowId,
 } from '../workflow-ids';
 import {
+  announceUploadWorkflow,
   createUploadRecordWorkflow,
+  deliverNotificationsWorkflow,
   indexDocumentWorkflow,
   updateUploadRecordSignal,
   updateUploadRecordWorkflow,
@@ -141,5 +145,32 @@ export async function indexDocument(kind: DocumentKind, uploadId: string) {
     retry: {
       maximumAttempts: 8,
     },
+  });
+}
+
+/** Have the upload's announcer check again whether it can be announced. */
+export async function signalAnnounceUpload(uploadRecordId: string) {
+  return (await client).workflow.signalWithStart(announceUploadWorkflow, {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Announce upload to followers' }),
+    workflowId: makeAnnounceUploadWorkflowId(uploadRecordId),
+    args: [uploadRecordId],
+    signal: emptySignal,
+    signalArgs: [],
+    typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadRecordId }],
+  });
+}
+
+/** Have the delivery workflow look at what is due. */
+export async function signalDeliverNotifications() {
+  return (await client).workflow.signalWithStart(deliverNotificationsWorkflow, {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Deliver notifications' }),
+    workflowId: DELIVER_NOTIFICATIONS_WORKFLOW_ID,
+    args: [],
+    signal: emptySignal,
+    signalArgs: [],
   });
 }

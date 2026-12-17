@@ -22,7 +22,10 @@ import {
   TRANSCRIBE_QUEUE,
 } from '@letschurch/temporal/queues';
 import {
+  DELIVER_NOTIFICATIONS_WORKFLOW_ID,
   makeAnnotateTranscriptWorkflowId,
+  makeAnnounceChannelWorkflowId,
+  makeAnnounceUploadWorkflowId,
   makeBackupToGlacierWorkflowId,
   makeBulkMediaImportWorkflowId,
   makeCreateUploadRecordWorkflowId,
@@ -596,6 +599,45 @@ export async function updateUploadRecord(
     retry: {
       maximumAttempts: 8,
     },
+  });
+}
+
+// Have the upload's announcer check again whether followers can be told.
+export async function signalAnnounceUpload(uploadRecordId: string) {
+  return signalWithStartBackground('announceUploadWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Announce upload to followers' }),
+    workflowId: makeAnnounceUploadWorkflowId(uploadRecordId),
+    args: [uploadRecordId],
+    signal: emptySignal,
+    signalArgs: [],
+    typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadRecordId }],
+  });
+}
+
+// Announce a channel's uploads: all may have become announceable at once.
+export async function startAnnounceChannel(channelId: string) {
+  return startBackground('announceChannelWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Announce uploads after a channel change' }),
+    workflowId: makeAnnounceChannelWorkflowId(channelId),
+    args: [channelId],
+    typedSearchAttributes: [{ key: CHANNEL_ID_KEY, value: channelId }],
+  });
+}
+
+// Have the delivery workflow look at what is due.
+export async function signalDeliverNotifications() {
+  return signalWithStartBackground('deliverNotificationsWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Deliver notifications' }),
+    workflowId: DELIVER_NOTIFICATIONS_WORKFLOW_ID,
+    args: [],
+    signal: emptySignal,
+    signalArgs: [],
   });
 }
 

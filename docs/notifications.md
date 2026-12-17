@@ -18,10 +18,48 @@ and can't be turned off here. Defaults and wording live in
 ## How it works
 
 A `notification` row is both the on-site notification and the delivery queue:
-`email_due_at` and `push_due_at` are set while that message is still owed. The
-`process-notifications` schedule runs `processNotificationsWorkflow` every
-minute, which announces new uploads, then sends due push, then due email. Runs
-never overlap. Rows are deleted after 90 days.
+`email_due_at` and `push_due_at` are set while that message is still owed.
+Everything is driven by events; nothing polls. The workflows are in
+`workflows/background/notifications.ts`:
+
+- `announceUploadWorkflow`, one per upload, tells followers once the upload is
+  ready. Finishing its media starts it, and every other event that could make
+  the upload ready wakes it (signal-with-start). It checks the upload's current
+  state each time, so the order of events doesn't matter. It ends when the
+  upload is announced, or is too old to be (the cutoff below).
+- `announceChannelWorkflow` does that for a channel whose uploads may all have
+  become announceable at once, in one pass over its followers, then wakes each
+  upload's own workflow.
+- `deliverNotificationsWorkflow`, a single run, sends push and email. It sleeps
+  until the next one is due (a comment's two minutes, the morning digest, a
+  retry), is woken when a notification is created, and exits when nothing is
+  owed. There is only one run, so an email isn't sent twice.
+
+`processNotificationsWorkflow` is left from when a schedule did this every
+minute: its last run hands over to the workflows above and deletes the schedule.
+
+Announcing uploads and claiming or settling deliveries each change many rows, so
+they take turns through `withNotificationQueue`, a database lock.
+
+Signals are sent after the database write. The Temporal client retries a failed
+call, and an activity that dies in between is retried, but there is no sweep to
+catch a signal that is lost all the same: that upload waits for its next event,
+or the end of its workflow's current wait. **Code that changes whether an upload can be announced must wake its
+announcer**: `wakeAnnouncers` or `announceChannelUploads` in web
+(`util/notification-wake.ts`), `wakeAnnouncer` in the worker (a workflow step of
+its own if a retry of the write would skip it). Code that creates notifications
+calls `wakeDelivery`.
+
+| Event                                              | Wakes it from                    |
+| -------------------------------------------------- | -------------------------------- |
+| Transcoding finished, transcription finished or failed | `updateUploadRecord` activity    |
+| Moderation screen finished                         | `screenUploadModeration` activity |
+| Scheduled publish                                  | `scheduledPublishUploadWorkflow` |
+| Details saved, visibility changed                  | `channels.ts` (`announceChannelWorkflow` for more than 10 at once) |
+| Moderation review                                  | `admin-moderation.ts`            |
+| Channel approved, made public, or left unscreened  | `announceChannelWorkflow` |
+
+Rows are deleted after 90 days.
 
 Text is not stored. It is rendered from the linked rows, and every read and
 delivery applies `visibleNotification`, so a notification disappears when its
@@ -29,11 +67,9 @@ media goes private or its comment is hidden.
 
 ### New uploads
 
-`announceNewUploads` looks for uploads with `announcement = 'PENDING'` that are
-public, transcoded, in an approved channel, and not flagged by moderation. It
-checks state rather than hooking each way to publish, so direct uploads, edits,
-schedules, imports and the API are all covered, and each upload is announced
-once.
+An upload is announced when it has `announcement = 'PENDING'` and is public,
+transcoded, in an approved channel, and not flagged by moderation. Each upload is
+announced once.
 
 - **Screened and saved first:** an upload waits until moderation has screened it
   as it now reads (the screen after processing, since an edit's can run
@@ -45,14 +81,18 @@ once.
   Imports, the API and live streams come with a title and don't wait for a save.
   After 24 hours from when it became public and playable (`announceableSince`),
   or was last transcribed or edited, it's announced
-  anyway. A flagged upload waits for an admin however long that takes.
+  anyway. A flagged upload waits for an admin, until the cutoff.
+- **Recent only:** an upload that still can't be announced (private, flagged, in
+  an unapproved channel) 30 days after it was added, or after the date it was
+  published or is scheduled for, is marked `SUPPRESSED` and never is.
 - **Back catalogs** aren't announced: an upload dated more than 14 days before
   it was added is marked `SUPPRESSED`. So is everything that existed before this
   feature, and an import whose source gives no date (`dateUnknown`).
 - **Never your own:** people who share a channel hear about each other's
   uploads, not their own.
 - **Grouping:** a follower gets one notification per channel per digest day.
-  Later uploads add to it ("3 new uploads from …") without another push.
+  Later uploads add to it ("3 new uploads from …") without another push. The
+  push waits a minute, so uploads published together are counted in it.
   The row lists the uploads, and reading it counts only those still public and
   not flagged. Unfollowing the channel stops any email or push still due.
 
@@ -103,4 +143,4 @@ docker exec -e RUN_DATABASE_INTEGRATION_TESTS=1 letschurch_dev-web-1 sh -c \
   'cd /usr/src/app/packages/temporal && pnpm exec vitest run notifications.integration'
 ```
 
-Stop the background worker first, or its sweep competes for the test's uploads.
+Stop the background worker first, or its workflows compete for the test's uploads.

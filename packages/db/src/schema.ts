@@ -2117,12 +2117,12 @@ export const UploadRecord = pgTable(
     // details yet. Followers aren't told about it until then.
     awaitingDetails: boolean('awaiting_details').notNull().default(false),
     // While `announcement` is PENDING: since when it could have been announced,
-    // if not for waiting to be screened and saved. Set by the sweep, which
-    // stops waiting after a day.
+    // if not for waiting to be screened and saved. Set by the announcer,
+    // which stops waiting after a day.
     announceableSince: timestamp('announceable_since', { precision: 3 }),
   },
   (UploadRecord) => ({
-    // The sweep looks for the few uploads not announced yet.
+    // For finding a channel's few uploads not announced yet.
     upload_record_announcement_pending_idx: index(
       'upload_record_announcement_pending_idx',
     )

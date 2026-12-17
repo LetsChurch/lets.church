@@ -40,6 +40,23 @@ const COMMENT_DELIVERY_DELAY_MS = 2 * 60 * 1000;
 
 type Executor = typeof db | TransactionClient;
 
+/**
+ * Run `work` while nothing else is announcing uploads or claiming and settling
+ * deliveries. Each of those changes many rows at once, so without this two
+ * could deadlock, or a digest could be marked sent just as an upload is added
+ * to it. Keep it short: no network calls inside.
+ */
+export function withNotificationQueue<T>(
+  work: (tx: TransactionClient) => Promise<T>,
+): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended('notification-queue', 0))`,
+    );
+    return work(tx);
+  });
+}
+
 /** A user's push subscriptions whose sign-in session is still good. */
 export function liveSubscriptionFor(appUserId: SQL | typeof AppUser.id) {
   return and(

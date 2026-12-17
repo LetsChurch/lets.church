@@ -19,13 +19,17 @@ export function processingRetryScope(upload: {
  * reruns, since only those steps set them again. Clearing the transcode
  * timestamps for a transcribe-only retry leaves a transcoded upload looking
  * unprocessed for good, which hides it from channel pages, home, series and
- * playlists.
+ * playlists. A new transcode also starts over the wait to be announced.
  */
 export function processingRetryReset(scope: ProcessingRetryScope) {
   return {
     ...(scope === 'transcribe'
       ? {}
-      : { transcodingStartedAt: null, transcodingFinishedAt: null }),
+      : {
+          transcodingStartedAt: null,
+          transcodingFinishedAt: null,
+          announceableSince: null,
+        }),
     ...(scope === 'transcode'
       ? {}
       : { transcribingStartedAt: null, transcribingFinishedAt: null }),

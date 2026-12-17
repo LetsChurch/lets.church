@@ -40,6 +40,7 @@ import { canExposeListWithoutDirectLink } from '@/util/list-visibility-rules';
 import logger from '@/util/logger';
 import { canViewMediaById } from '@/util/media-visibility';
 import { getMuxLivePlaybackUrl } from '@/util/mux';
+import { wakeDelivery } from '@/util/notification-wake';
 import {
   clientBuckets,
   consumeTokenBucketWithFallback,
@@ -1925,7 +1926,12 @@ export const mediaProcedures = {
 
       await startCommentModeration(comment.id, mediaId);
       try {
-        await notifyAboutComment(comment.id);
+        try {
+          await notifyAboutComment(comment.id);
+        } finally {
+          // It may have told one person before failing on another.
+          await wakeDelivery();
+        }
       } catch (err) {
         // The comment is posted either way.
         moduleLogger.error(

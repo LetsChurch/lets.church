@@ -1,5 +1,5 @@
 import { db, UploadRecord } from '@letschurch/db';
-import { and, eq, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
 
 /**
  * The upload's pending scheduled publish time as an ISO string, or null when
@@ -21,7 +21,8 @@ export async function getScheduledPublish(
  * Flip the upload to its scheduled visibility and clear the schedule — but
  * only if the schedule still matches `expectedAt`. A schedule edited or
  * cleared (or the upload deleted) since the workflow armed its timer makes
- * this a no-op. Returns whether the upload was published.
+ * this a no-op. Returns whether the upload was published, also when an earlier
+ * attempt did it and died before saying so.
  */
 export async function publishScheduledUpload(
   uploadRecordId: string,
@@ -44,5 +45,17 @@ export async function publishScheduledUpload(
       ),
     )
     .returning({ id: UploadRecord.id });
-  return rows.length > 0;
+  if (rows.length > 0) return true;
+  const [published] = await db
+    .select({ id: UploadRecord.id })
+    .from(UploadRecord)
+    .where(
+      and(
+        eq(UploadRecord.id, uploadRecordId),
+        isNull(UploadRecord.scheduledPublishAt),
+        ne(UploadRecord.visibility, 'PRIVATE'),
+        isNull(UploadRecord.deletedAt),
+      ),
+    );
+  return published !== undefined;
 }

@@ -2,6 +2,7 @@ import { db, UploadRecord } from '@letschurch/db';
 import { eq, sql } from 'drizzle-orm';
 
 import type { UploadRecordUpdateData } from '../../client';
+import { wakeAnnouncer } from '../../util/notification-wake';
 
 const DATE_FIELDS: ReadonlyArray<keyof UploadRecordUpdateData> = [
   'publishedAt',
@@ -66,7 +67,18 @@ export default async function updateUploadRecord(
     .update(UploadRecord)
     .set({
       ...guardDefaultThumbnail(coerceDates(data)),
+      // Its wait to be announced starts over when it is playable again.
+      ...(data.transcodingFinishedAt === null && { announceableSince: null }),
       updatedAt: new Date(),
     } as unknown as Partial<typeof UploadRecord.$inferInsert>)
     .where(eq(UploadRecord.id, uploadRecordId));
+  // It became playable or public, or its transcript settled: null when
+  // transcribing failed, which can end the wait for it.
+  if (
+    data.transcodingFinishedAt ||
+    data.transcribingFinishedAt !== undefined ||
+    data.visibility
+  ) {
+    await wakeAnnouncer(uploadRecordId);
+  }
 }

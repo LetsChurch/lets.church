@@ -30,6 +30,10 @@ import {
   startBackground,
 } from '@/temporal';
 import logger from '@/util/logger';
+import {
+  announceChannelUploads,
+  wakeAnnouncers,
+} from '@/util/notification-wake';
 import { reindexUploads } from '@/util/search-sync';
 
 import { authProcedure, router } from '../../trpc';
@@ -274,6 +278,7 @@ export const adminModerationRouter = router({
           message: 'No moderation screen for this upload',
         });
       }
+      await wakeAnnouncers([input.uploadRecordId]);
       if (input.makePrivate) await reindexUploads([input.uploadRecordId]);
 
       moduleLogger.info(
@@ -329,6 +334,8 @@ export const adminModerationRouter = router({
           message: 'Channel not found',
         });
       }
+      // Its uploads no longer wait to be screened.
+      if (input.exclude) await announceChannelUploads(input.channelId);
       moduleLogger.info(
         {
           appUserId: ctx.session.appUserId,
