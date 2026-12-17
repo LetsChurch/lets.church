@@ -122,6 +122,14 @@ function ChannelDetailsPage() {
         ? 'Live'
         : 'Idle';
 
+  // Loaded on its own: counting voices takes longer than the rest of the page.
+  const unlabeledVoicesQuery = useQuery({
+    ...trpc.dashboard.channels.getUnlabeledVoiceCount.queryOptions({
+      channelId: params.channelId,
+    }),
+    enabled: canManageChannel,
+  });
+
   const approveChannelMutation = useMutation(
     trpc.dashboard.channels.approveChannel.mutationOptions({
       onSuccess: () => {
@@ -360,7 +368,7 @@ function ChannelDetailsPage() {
           />
         )}
 
-        {(isChannelAdmin || isSiteAdmin) && (
+        {canManageChannel && (
           <StatCard
             title="Speaker labeling"
             to="/dashboard/channels/$channelId/speaker-queue"
@@ -369,7 +377,7 @@ function ChannelDetailsPage() {
             tooltip="Diarized voices in this channel that still need a speaker"
             value={
               <Text>
-                {channel._count.unlabeledVoices}{' '}
+                {unlabeledVoicesQuery.data?.toLocaleString() ?? '—'}{' '}
                 <Text span size="sm" c="purple">
                   unlabeled voices
                 </Text>

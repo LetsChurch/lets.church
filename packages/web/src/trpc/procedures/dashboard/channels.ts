@@ -42,6 +42,7 @@ import {
   isNotNull,
   isNull,
   ne,
+  notExists,
   or,
   sql,
 } from 'drizzle-orm';
@@ -1044,16 +1045,11 @@ export const channelRouter = router({
       }
     }
 
-    const effectiveLabel = sql<
-      string | null
-    >`coalesce(${SpeakerParagraphLabel.label}, ${TranscriptParagraph.speaker})`;
-
     const [
       viewCountResult,
       subscriberCountResult,
       uploadCountResult,
       speakerCountResult,
-      unlabeledCountResult,
       uploadListCountResult,
     ] = await Promise.all([
       db
@@ -1087,42 +1083,6 @@ export const channelRouter = router({
           ),
         )
         .then((r) => r[0]),
-      // Unlabeled "voices": distinct (upload, effective-label) pairs with no
-      // attribution, across this channel's transcribed uploads. Cheap count for
-      // the dashboard card — no embedding/voice-matching.
-      db
-        .select({
-          count: sql<number>`count(distinct ((${TranscriptParagraph.uploadRecordId})::text || ':' || ${effectiveLabel}))`,
-        })
-        .from(TranscriptParagraph)
-        .innerJoin(
-          UploadRecord,
-          eq(UploadRecord.id, TranscriptParagraph.uploadRecordId),
-        )
-        .leftJoin(
-          SpeakerParagraphLabel,
-          eq(SpeakerParagraphLabel.paragraphId, TranscriptParagraph.id),
-        )
-        .leftJoin(
-          SpeakerAttribution,
-          and(
-            eq(
-              SpeakerAttribution.uploadRecordId,
-              TranscriptParagraph.uploadRecordId,
-            ),
-            eq(SpeakerAttribution.speakerLabel, effectiveLabel),
-          ),
-        )
-        .where(
-          and(
-            eq(UploadRecord.channelId, input.channelId),
-            isNotNull(UploadRecord.transcribingFinishedAt),
-            isNull(UploadRecord.deletedAt),
-            isNull(SpeakerAttribution.speakerId),
-            isNotNull(effectiveLabel),
-          ),
-        )
-        .then((r) => r[0]),
       db
         .select({ count: count() })
         .from(UploadList)
@@ -1135,7 +1095,6 @@ export const channelRouter = router({
     const subscriberCount = Number(subscriberCountResult?.count ?? 0);
     const membershipCount = channel.memberships.length;
     const speakerCount = Number(speakerCountResult?.count ?? 0);
-    const unlabeledVoiceCount = Number(unlabeledCountResult?.count ?? 0);
     const uploadListCount = Number(uploadListCountResult?.count ?? 0);
 
     const { avatarPath, avatarLocation, ...channelWithoutPath } = channel;
@@ -1161,13 +1120,61 @@ export const channelRouter = router({
         subscribers: subscriberCount,
         memberships: membershipCount,
         speakers: speakerCount,
-        unlabeledVoices: unlabeledVoiceCount,
         uploadLists: uploadListCount,
       },
       avatarUrl,
       userMembership: ctx.membership,
       totalViews,
     };
+  }),
+
+  // Diarized voices with no speaker: distinct (upload, effective label) pairs
+  // across the channel's transcribed uploads. Kept out of getChannelDetails so
+  // the dashboard doesn't wait for it. The lateral join reads each upload's
+  // paragraphs through the (upload_record_id, order) index: a plain join
+  // planned a scan of the whole transcript_paragraph table, taking 9 s or more
+  // for a channel with thousands of uploads.
+  getUnlabeledVoiceCount: channelAdminProcedure.query(async ({ input }) => {
+    const voices = db
+      .selectDistinct({
+        label:
+          sql<string>`coalesce(${SpeakerParagraphLabel.label}, ${TranscriptParagraph.speaker})`.as(
+            'label',
+          ),
+      })
+      .from(TranscriptParagraph)
+      .leftJoin(
+        SpeakerParagraphLabel,
+        eq(SpeakerParagraphLabel.paragraphId, TranscriptParagraph.id),
+      )
+      .where(eq(TranscriptParagraph.uploadRecordId, UploadRecord.id))
+      .as('voice');
+
+    const [row] = await db
+      .select({ count: count() })
+      .from(UploadRecord)
+      .crossJoinLateral(voices)
+      .where(
+        and(
+          eq(UploadRecord.channelId, input.channelId),
+          isNotNull(UploadRecord.transcribingFinishedAt),
+          isNull(UploadRecord.deletedAt),
+          isNotNull(voices.label),
+          notExists(
+            db
+              .select({ one: sql`1` })
+              .from(SpeakerAttribution)
+              .where(
+                and(
+                  eq(SpeakerAttribution.uploadRecordId, UploadRecord.id),
+                  eq(SpeakerAttribution.speakerLabel, voices.label),
+                ),
+              ),
+          ),
+        ),
+      );
+
+    return row?.count ?? 0;
   }),
 
   getChannelForEdit: channelAdminProcedure.query(async ({ ctx, input }) => {
