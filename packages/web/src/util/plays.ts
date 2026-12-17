@@ -9,8 +9,7 @@ export const isPlay = sql`${UploadView.isPlay}`;
 
 /**
  * How many seconds of something this long make a play: a clip shorter than
- * PLAY_SECONDS counts once nearly all of it has played. The backfill
- * (packages/db/src/backfill-played-seconds.ts) does the same.
+ * PLAY_SECONDS counts once nearly all of it has played.
  */
 export function secondsForPlay(lengthSeconds: number | null): number {
   return lengthSeconds && lengthSeconds > 0 && lengthSeconds < PLAY_SECONDS

@@ -11,7 +11,6 @@
     "./schema": "./src/schema.ts"
   },
   "scripts": {
-    "backfill-played-seconds": "tsx src/backfill-played-seconds.ts",
     "build": "drizzle-kit generate",
     "check": "pnpm run /^check:/",
     "check:fmt": "oxfmt --check",
