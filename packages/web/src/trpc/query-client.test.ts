@@ -31,6 +31,14 @@ function run(
 const stale = (queryClient: QueryClient, key: unknown[]) =>
   queryClient.getQueryState(key)?.isInvalidated ?? false;
 
+it('never reruns a search by itself', () => {
+  const queryClient = seeded();
+  const options = (queryKey: unknown[]) =>
+    queryClient.defaultQueryOptions({ queryKey });
+  expect(options(SEARCH).staleTime).toBe(Number.POSITIVE_INFINITY);
+  expect(options(UPLOADS).staleTime).toBe(60_000);
+});
+
 describe('mutationMarksCacheStale', () => {
   it('marks for ordinary mutations and keyless custom ones', () => {
     expect(

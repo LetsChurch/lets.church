@@ -53,7 +53,10 @@ export function DashboardPageHeader({
   );
 }
 
-export type DashboardSectionProps = ComponentPropsWithoutRef<'section'> & {
+export type DashboardSectionProps = Omit<
+  ComponentPropsWithoutRef<'section'>,
+  'title'
+> & {
   title?: ReactNode;
   description?: ReactNode;
   action?: ReactNode;

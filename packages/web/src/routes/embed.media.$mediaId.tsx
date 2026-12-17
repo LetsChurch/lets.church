@@ -1,11 +1,12 @@
 import { UploadViewSource } from '@letschurch/db/types';
 import { useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, notFound } from '@tanstack/react-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useRef } from 'react';
 
 import { Player } from '@/components/player';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
+import { getVisitOrigin } from '@/util/visit-origin';
 
 export const Route = createFileRoute('/embed/media/$mediaId')({
   component: RouteComponent,
@@ -128,20 +129,8 @@ function RouteComponent() {
 
   // Record a view on first play — not on mount (an embed that's loaded but
   // never played, e.g. hidden on the host page, isn't a view) and not in the
-  // loader, which also runs on preload/revalidation. createUploadView returns
-  // the daily viewHash the player uses to record watch-time; it stays '' until
-  // the mutation resolves, which the player treats as "not ready to record".
-  // Watch-time isn't lost meanwhile: the player reports the element's
-  // cumulative `played` ranges once the hash arrives.
-  const [viewHash, setViewHash] = useState('');
+  // loader, which also runs on preload/revalidation.
   const viewRequestedRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
   const handlePlaybackStart = useCallback(() => {
     if (viewRequestedRef.current) return;
     viewRequestedRef.current = true;
@@ -149,11 +138,11 @@ function RouteComponent() {
       .mutate({
         uploadRecordId: params.mediaId,
         source: UploadViewSource.EMBED,
+        origin: getVisitOrigin(),
       })
-      .then((res) => {
-        if (mountedRef.current) {
-          setViewHash(res?.viewHash ?? '');
-        }
+      // Playback is still counted, just not where it came from.
+      .catch((error) => {
+        console.error('[Embed] Error recording view', error);
       });
   }, [params.mediaId]);
 
@@ -183,7 +172,6 @@ function RouteComponent() {
     >
       <Player
         uploadRecordId={params.mediaId}
-        viewHash={viewHash}
         mediaSource={showVideo ? media.mediaSource : null}
         audioSource={!showVideo && hasAudio ? media.audioSource : null}
         posterThumbnailUrl={media.posterThumbnailUrl}
@@ -193,6 +181,7 @@ function RouteComponent() {
         storyboardUrl={showVideo ? media.storyboardUrl : null}
         captionTracks={showVideo ? media.captionTracks : null}
         lengthSeconds={media.lengthSeconds}
+        isLive={media.isLive}
         videoClassName="size-full"
         embed={true}
         autoplay={search.autoplay}

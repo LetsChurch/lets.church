@@ -1,4 +1,10 @@
-import { Channel, ChannelSubscription, db, UploadRecord } from '@letschurch/db';
+import {
+  Channel,
+  ChannelSubscription,
+  ChannelSubscriptionEvent,
+  db,
+  UploadRecord,
+} from '@letschurch/db';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -449,9 +455,14 @@ export const homeProcedures = {
           }
         }
 
-        await db.insert(ChannelSubscription).values({
-          appUserId: ctx.session.appUserId,
-          channelId: input.channelId,
+        await db.transaction(async (tx) => {
+          await tx.insert(ChannelSubscription).values({
+            appUserId: ctx.session.appUserId,
+            channelId: input.channelId,
+          });
+          await tx
+            .insert(ChannelSubscriptionEvent)
+            .values({ channelId: input.channelId, kind: 'SUBSCRIBED' });
         });
 
         moduleLogger.info(
@@ -509,14 +520,21 @@ export const homeProcedures = {
           });
         }
 
-        await db
-          .delete(ChannelSubscription)
-          .where(
-            and(
-              eq(ChannelSubscription.appUserId, ctx.session.appUserId),
-              eq(ChannelSubscription.channelId, input.channelId),
-            ),
-          );
+        await db.transaction(async (tx) => {
+          const { rowCount } = await tx
+            .delete(ChannelSubscription)
+            .where(
+              and(
+                eq(ChannelSubscription.appUserId, ctx.session.appUserId),
+                eq(ChannelSubscription.channelId, input.channelId),
+              ),
+            );
+          if (rowCount) {
+            await tx
+              .insert(ChannelSubscriptionEvent)
+              .values({ channelId: input.channelId, kind: 'UNSUBSCRIBED' });
+          }
+        });
 
         moduleLogger.info(
           { appUserId: ctx.session.appUserId, channelId: input.channelId },
@@ -602,9 +620,11 @@ export const homeProcedures = {
         limit: input.limit * 3, // Fetch more since we'll filter
       });
 
-      // Deduplicate by uploadRecordId (only show each video once - most recent view)
+      // Deduplicate by uploadRecordId (only show each video once - most recent
+      // view that played anything: opening the page again starts a new one)
       const seen = new Set<string>();
       const dedupedViews = views.filter((view) => {
+        if (view.UploadViewSecond.length === 0) return false;
         if (seen.has(view.uploadRecordId)) return false;
         seen.add(view.uploadRecordId);
         return true;

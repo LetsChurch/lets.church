@@ -26,7 +26,7 @@ import {
   IconThumbUpFilled,
   IconVolume,
 } from '@tabler/icons-react';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import posthog from 'posthog-js';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -205,6 +205,9 @@ export function MediaActions({
       enabled: Boolean(uploadId),
       staleTime: Number.POSITIVE_INFINITY,
     });
+  const { mutate: recordDownload } = useMutation(
+    trpc.media.recordDownload.mutationOptions(),
+  );
   // Controlled so picking a question can close the menu (our custom MenuItemButton
   // onClick overrides Base UI's default close-on-select).
   const [askMenuOpen, setAskMenuOpen] = useState(false);
@@ -420,6 +423,15 @@ export function MediaActions({
           download_kind: download.kind,
           download_label: download.label,
         });
+        if (
+          uploadId &&
+          (download.kind === 'AUDIO' || download.kind.startsWith('VIDEO'))
+        ) {
+          recordDownload({
+            uploadRecordId: uploadId,
+            kind: download.kind === 'AUDIO' ? 'AUDIO' : 'VIDEO',
+          });
+        }
       }}
     >
       Download {download.label}

@@ -166,7 +166,6 @@ function fit(w: number, h: number, aspect: number) {
 
 type PlayerSlotProps = Omit<PlayerPagePresentation, 'slot' | 'mediaId'> & {
   media: NowPlayingMedia;
-  viewHash: string;
 };
 
 /**
@@ -180,7 +179,6 @@ type PlayerSlotProps = Omit<PlayerPagePresentation, 'slot' | 'mediaId'> & {
  */
 export function PlayerSlot({
   media,
-  viewHash,
   videoWidth,
   videoHeight,
   videoClassName,
@@ -212,21 +210,9 @@ export function PlayerSlot({
     $nowPlaying.set(
       current?.media.id === media.id
         ? { ...current, media }
-        : { media, viewHash, started: false },
+        : { media, started: false },
     );
-    // Only re-claim when the media changes; viewHash is synced on its own below.
   }, [media]);
-
-  useLayoutEffect(() => {
-    const current = $nowPlaying.get();
-    if (
-      current?.media.id === media.id &&
-      viewHash &&
-      current.viewHash !== viewHash
-    ) {
-      $nowPlaying.set({ ...current, viewHash });
-    }
-  }, [media.id, viewHash]);
 
   useLayoutEffect(() => {
     const slot = slotRef.current;
@@ -734,7 +720,6 @@ export function PersistentPlayerHost() {
             <Player
               key={media.id}
               uploadRecordId={media.id}
-              viewHash={nowPlaying.viewHash}
               mediaSource={media.mediaSource}
               audioSource={media.audioSource}
               posterThumbnailUrl={media.posterThumbnailUrl}

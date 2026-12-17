@@ -294,6 +294,36 @@ export const UploadViewSource = pgEnum('upload_view_source', [
   'EMBED',
 ]);
 
+// Where a viewer came from, derived on the server from the referring site's
+// hostname (see util/traffic-source in packages/web).
+export const UploadViewTrafficSource = pgEnum('upload_view_traffic_source', [
+  'SEARCH', // Let's Church search results or AI answers
+  'LETS_CHURCH', // any other page on the site
+  'EMBED',
+  'SEARCH_ENGINE',
+  'SOCIAL',
+  'EXTERNAL',
+  'DIRECT',
+]);
+
+export const UploadDownloadKind = pgEnum('upload_download_kind', [
+  'PODCAST',
+  'AUDIO',
+  'VIDEO',
+]);
+
+export const ChannelSubscriptionEventKind = pgEnum(
+  'channel_subscription_event_kind',
+  ['SUBSCRIBED', 'UNSUBSCRIBED'],
+);
+
+// RESULTS: the upload was listed in search results. ANSWER: an AI answer cited
+// it.
+export const SearchImpressionSurface = pgEnum('search_impression_surface', [
+  'RESULTS',
+  'ANSWER',
+]);
+
 export const UploadListType = pgEnum('upload_list_type', [
   'SERIES',
   'PLAYLIST',
@@ -3104,6 +3134,14 @@ export const UploadUserCommentRating = pgTable(
   }),
 );
 
+/**
+ * How many distinct seconds someone must play for it to count as a play, which
+ * is what the site shows as a "view". Short enough to count people who come for
+ * a snippet, long enough to leave out page opens and quick exits. Changing it
+ * means recomputing `upload_view.is_play` for existing rows.
+ */
+export const PLAY_SECONDS = 10;
+
 export const UploadView = pgTable(
   'upload_view',
   {
@@ -3113,6 +3151,21 @@ export const UploadView = pgTable(
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     count: integer('count').notNull().default(1),
     source: UploadViewSource('source').default('WEBSITE'),
+    // How many distinct seconds this viewer played that day: the number of
+    // `upload_view_second` rows, kept here so counting plays doesn't have to
+    // read them.
+    playedSeconds: integer('played_seconds').notNull().default(0),
+    // Seconds watched of a live broadcast. Kept apart because they have no place
+    // on the timeline of the recording it becomes.
+    liveSeconds: integer('live_seconds').notNull().default(0),
+    // Whether they played enough to count as a view: PLAY_SECONDS, or nearly
+    // all of something shorter. See `secondsForPlay` in packages/web.
+    isPlay: boolean('is_play').notNull().default(false),
+    // Null for views from before these were recorded.
+    trafficSource: UploadViewTrafficSource('traffic_source'),
+    referrerHost: text('referrer_host'),
+    // The time a link asked to start at (#t=…), if it did.
+    startSecond: integer('start_second'),
   },
   (UploadView) => ({
     upload_view_upload_fkey: foreignKey({
@@ -3139,6 +3192,14 @@ export const UploadView = pgTable(
     upload_view_created_at_idx: index('upload_view_created_at_idx').on(
       UploadView.createdAt,
     ),
+    // Most rows are page opens that never played, so plays get their own small
+    // indexes.
+    upload_view_play_upload_idx: index('upload_view_play_upload_idx')
+      .on(UploadView.uploadRecordId, UploadView.createdAt)
+      .where(sql`${UploadView.isPlay}`),
+    upload_view_play_created_at_idx: index('upload_view_play_created_at_idx')
+      .on(UploadView.createdAt)
+      .where(sql`${UploadView.isPlay}`),
   }),
 );
 
@@ -3275,6 +3336,94 @@ export const SearchLogEntry = pgTable(
       'search_log_entry_created_at_idx',
     ).on(SearchLogEntry.createdAt.desc().nullsFirst()),
   }),
+);
+
+// A download of an upload, or a podcast app fetching its episode: one row per
+// upload, kind, and downloader per day (`viewHash`, as in `upload_view`).
+export const UploadDownload = pgTable(
+  'upload_download',
+  {
+    uploadRecordId: uuid('upload_record_id')
+      .notNull()
+      .references(() => UploadRecord.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
+    kind: UploadDownloadKind('kind').notNull(),
+    viewHash: bigint('view_hash', { mode: 'bigint' }).notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({
+      name: 'upload_download_pkey',
+      columns: [t.uploadRecordId, t.kind, t.viewHash],
+    }),
+    index('upload_download_created_at_idx').on(t.createdAt),
+  ],
+);
+
+// Follows and unfollows, for charting growth. Deliberately doesn't say who.
+export const ChannelSubscriptionEvent = pgTable(
+  'channel_subscription_event',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    channelId: uuid('channel_id')
+      .notNull()
+      .references(() => Channel.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
+    kind: ChannelSubscriptionEventKind('kind').notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('channel_subscription_event_channel_id_created_at_idx').on(
+      t.channelId,
+      t.createdAt,
+    ),
+  ],
+);
+
+// An upload turning up in a search, with the parts of it that matched.
+export const SearchImpression = pgTable(
+  'search_impression',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    uploadRecordId: uuid('upload_record_id')
+      .notNull()
+      .references(() => UploadRecord.id, {
+        onDelete: 'cascade',
+        onUpdate: 'cascade',
+      }),
+    // The search's logged query. Null for AI answers outside a search.
+    searchLogEntryId: uuid('search_log_entry_id').references(
+      () => SearchLogEntry.id,
+      { onDelete: 'cascade', onUpdate: 'cascade' },
+    ),
+    surface: SearchImpressionSurface('surface').notNull(),
+    // Who searched, as in `upload_view.view_hash`: it changes daily, and only
+    // serves to tell how many different people used a search term.
+    searcherHash: bigint('searcher_hash', { mode: 'bigint' }).notNull(),
+    // The matching passages, in whole seconds. Parallel arrays; empty when only
+    // the title or description matched.
+    segmentStarts: integer('segment_starts').array().notNull(),
+    segmentEnds: integer('segment_ends').array().notNull(),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+  },
+  (t) => [
+    index('search_impression_upload_record_id_created_at_idx').on(
+      t.uploadRecordId,
+      t.createdAt,
+    ),
+    // Once per search, though its results can arrive in several lists. (Rows
+    // without a search are all distinct.)
+    uniqueIndex('search_impression_search_upload_surface_key').on(
+      t.searchLogEntryId,
+      t.uploadRecordId,
+      t.surface,
+    ),
+    index('search_impression_created_at_idx').on(t.createdAt),
+  ],
 );
 
 // Which AI answer surface produced an `ai_answer` row.

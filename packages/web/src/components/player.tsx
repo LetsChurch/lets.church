@@ -56,6 +56,7 @@ import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
 import { playMedia } from '@/util/play-media';
+import { PlayTracker } from '@/util/play-tracker';
 import { stopMediaElement } from '@/util/stop-media-element';
 
 declare module 'react' {
@@ -67,7 +68,6 @@ declare module 'react' {
 
 type Props = {
   uploadRecordId: string;
-  viewHash: string;
   mediaSource?: string | null;
   audioSource?: string | null;
   posterThumbnailUrl?: string | null;
@@ -175,18 +175,6 @@ function renderClockTime(
   return <span {...props}>{formatClockTime(state.seconds)}</span>;
 }
 
-function serializeTimeRanges(
-  ranges: TimeRanges,
-): Array<{ start: number; end: number }> {
-  const res: ReturnType<typeof serializeTimeRanges> = new Array(ranges.length);
-
-  for (let i = 0; i < ranges.length; i += 1) {
-    res[i] = { start: ranges.start(i), end: ranges.end(i) };
-  }
-
-  return res;
-}
-
 /**
  * The play/seek buttons' hover label, matching media-chrome's built-in button
  * tooltip exactly: pure CSS, shown at once on hover or keyboard focus with a
@@ -234,7 +222,6 @@ function PlayerSurface({
 
 export function Player({
   uploadRecordId,
-  viewHash,
   mediaSource,
   audioSource,
   posterThumbnailUrl,
@@ -279,8 +266,12 @@ export function Player({
     trpc.media.recordViewSeconds.mutationOptions(),
   );
   const { mutateAsync: recordViewSeconds } = recordViewSecondsMutation;
+  const [tracker] = useState(() => new PlayTracker());
 
   const currentSource = mediaType === 'video' ? mediaSource : audioSource;
+  // The media element only exists while there's a source, so what listens to it
+  // has to start over when one comes back.
+  const hasSource = Boolean(currentSource);
 
   // Defensive teardown when the player unmounts. Video.js destroys the hls.js
   // engine itself on unmount; this also pauses the element and drops its
@@ -467,8 +458,31 @@ export function Player({
     };
   }, [currentSource]);
 
+  // Before the effect that reports it, so that on unmount the last moments are
+  // in by then.
   useEffect(() => {
-    if (!videoRef.current || !viewHash) {
+    const videoElement = videoRef.current;
+    if (!videoElement || !hasSource) return;
+    const track = () => {
+      if (videoElement.seeking) tracker.jump();
+      else tracker.moveTo(videoElement.currentTime, isLive);
+    };
+    const jump = () => tracker.jump();
+    videoElement.addEventListener('timeupdate', track);
+    videoElement.addEventListener('playing', track);
+    videoElement.addEventListener('seeking', jump);
+    videoElement.addEventListener('emptied', jump);
+    return () => {
+      track();
+      videoElement.removeEventListener('timeupdate', track);
+      videoElement.removeEventListener('playing', track);
+      videoElement.removeEventListener('seeking', jump);
+      videoElement.removeEventListener('emptied', jump);
+    };
+  }, [hasSource, isLive, tracker]);
+
+  useEffect(() => {
+    if (!videoRef.current || !hasSource) {
       return;
     }
 
@@ -498,55 +512,59 @@ export function Player({
     videoElement.addEventListener('durationchange', handleDurationChange);
     videoElement.addEventListener('ended', handleEnded);
 
-    async function reportTimeRanges() {
-      if (!videoElement) {
-        return;
-      }
+    let stopped = false;
 
+    async function reportPlayed() {
+      const report = tracker.take();
+      if (!report) return;
       try {
-        const ranges = serializeTimeRanges(videoElement.played);
-        if (ranges.length > 0) {
-          await recordViewSeconds({
-            uploadRecordId,
-            viewHash,
-            ranges,
-          });
-        }
+        await recordViewSeconds({
+          uploadRecordId,
+          source: embed ? 'EMBED' : 'WEBSITE',
+          ...report,
+        });
       } catch (error) {
+        tracker.putBack(report);
         console.error('[Player] Error recording view seconds', error);
-      } finally {
-        reportTimerRef.current = window.setTimeout(reportTimeRanges, 5000);
       }
     }
 
-    // Start the reporting timer (VOD only — live "played" ranges aren't a
-    // meaningful watch record, and the live edge keeps moving).
-    if (!isLive) {
-      reportTimerRef.current = window.setTimeout(reportTimeRanges, 5000);
+    async function keepReporting() {
+      await reportPlayed();
+      if (stopped) return;
+      reportTimerRef.current = window.setTimeout(keepReporting, 5000);
     }
+
+    reportTimerRef.current = window.setTimeout(keepReporting, 5000);
+
+    // Closing the tab or leaving the site doesn't unmount anything.
+    const reportBeforeLeaving = () => {
+      if (document.visibilityState === 'hidden') void reportPlayed();
+    };
+    document.addEventListener('visibilitychange', reportBeforeLeaving);
+    window.addEventListener('pagehide', reportPlayed);
 
     // Cleanup
     return () => {
+      document.removeEventListener('visibilitychange', reportBeforeLeaving);
+      window.removeEventListener('pagehide', reportPlayed);
       clearTimeout(reportTimerRef.current);
       videoElement.removeEventListener('timeupdate', handleTimeUpdate);
       videoElement.removeEventListener('durationchange', handleDurationChange);
       videoElement.removeEventListener('ended', handleEnded);
       cleanSetPlayAt();
-      // Report one final time on unmount (VOD only)
-      if (!isLive) {
-        const ranges = serializeTimeRanges(videoElement.played);
-        if (ranges.length > 0) {
-          recordViewSeconds({
-            uploadRecordId,
-            viewHash,
-            ranges,
-          }).catch((error) => {
-            console.error('[Player] Error recording view seconds', error);
-          });
-        }
-      }
+      stopped = true;
+      // Report one final time on unmount
+      void reportPlayed();
     };
-  }, [uploadRecordId, viewHash, recordViewSeconds, onVideoEnded, isLive]);
+  }, [
+    uploadRecordId,
+    recordViewSeconds,
+    onVideoEnded,
+    embed,
+    tracker,
+    hasSource,
+  ]);
 
   // Track playback start and streaming resolution in PostHog
   useEffect(() => {
@@ -776,7 +794,7 @@ export function Player({
                         <a
                           href={`https://lets.church/media/${uploadRecordId}`}
                           target="_blank"
-                          rel="noopener noreferrer"
+                          rel="noopener"
                           className="flex items-start"
                         >
                           <Logo variant="light" />

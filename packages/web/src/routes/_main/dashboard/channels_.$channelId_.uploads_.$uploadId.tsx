@@ -12,6 +12,7 @@ import {
   IconDatabase,
   IconDownload,
   IconEye,
+  IconChartBar,
   IconEyeOff,
   IconFlask,
   IconLink,
@@ -988,7 +989,19 @@ function ChannelUploadPage() {
       <div className="grid grid-cols-1 gap-8 md:grid-cols-12">
         <div className="md:col-span-8">
           <div className="flex flex-col gap-5">
-            <Title order={1}>Upload details</Title>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <Title order={1}>Upload details</Title>
+              {isAdmin ? (
+                <Link
+                  to="/dashboard/channels/$channelId/uploads/$uploadId/analytics"
+                  params={{ channelId, uploadId }}
+                  className="text-brand inline-flex items-center gap-1.5 text-sm underline-offset-4 hover:underline"
+                >
+                  <IconChartBar size={16} aria-hidden />
+                  Analytics
+                </Link>
+              ) : null}
+            </div>
             <form
               onSubmit={(e) => {
                 e.preventDefault();

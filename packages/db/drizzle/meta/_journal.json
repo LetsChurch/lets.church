@@ -421,6 +421,13 @@
       "when": 1797435919003,
       "tag": "0059_announce_new_uploads",
       "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797524708471,
+      "tag": "0060_upload_analytics",
+      "breakpoints": true
     }
   ]
 }

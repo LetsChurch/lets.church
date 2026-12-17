@@ -36,7 +36,6 @@ export type NowPlayingMedia = {
 
 export type NowPlaying = {
   media: NowPlayingMedia;
-  viewHash: string;
   // Playback has begun at least once. Only then does leaving the media page
   // hand off to the mini player; media that never played just stops.
   started: boolean;

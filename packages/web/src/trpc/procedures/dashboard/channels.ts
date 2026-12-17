@@ -144,6 +144,7 @@ import {
   announceChannelUploads,
   wakeAnnouncers,
 } from '@/util/notification-wake';
+import { isPlay } from '@/util/plays';
 import { consumeTokenBucketWithFallback } from '@/util/rate-limit';
 import { reindexUploads, syncChannelSearch } from '@/util/search-sync';
 import {
@@ -1059,7 +1060,7 @@ export const channelRouter = router({
         .select({ count: count() })
         .from(UploadView)
         .innerJoin(UploadRecord, eq(UploadView.uploadRecordId, UploadRecord.id))
-        .where(eq(UploadRecord.channelId, input.channelId))
+        .where(and(eq(UploadRecord.channelId, input.channelId), isPlay))
         .then((r) => r[0]),
       db
         .select({ count: count() })
@@ -2808,6 +2809,7 @@ export const channelRouter = router({
           cnt: count().as('view_cnt'),
         })
         .from(UploadView)
+        .where(isPlay)
         .groupBy(UploadView.uploadRecordId)
         .as('view_counts');
 

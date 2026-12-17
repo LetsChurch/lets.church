@@ -32,7 +32,16 @@ const mocks = vi.hoisted(() => ({
   shouldWarmEmbed: vi.fn(),
 }));
 
-vi.mock('@letschurch/db', () => ({ db: {}, SearchLogEntry: {} }));
+vi.mock('@letschurch/db', () => ({
+  db: {},
+  PLAY_SECONDS: 10,
+  SearchLogEntry: {},
+  UploadView: {},
+}));
+vi.mock('@/util/search-impressions', () => ({
+  recordShownResults: vi.fn(),
+  signSearchReceipt: vi.fn(),
+}));
 vi.mock('@letschurch/opensearch', () => {
   return {
     MEDIA_SEARCH_MAX_CANDIDATES: 60,

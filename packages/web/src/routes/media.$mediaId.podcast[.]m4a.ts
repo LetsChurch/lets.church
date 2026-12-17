@@ -5,6 +5,7 @@ import { IncomingIdSchema } from '@/schemas/common';
 import type { Context } from '@/trpc/context';
 import { getSession } from '@/util/auth';
 import { canViewMediaById } from '@/util/media-visibility';
+import { recordDownload } from '@/util/record-download';
 import { makeDownloadServiceUrl } from '@/util/server-env';
 
 function notFound() {
@@ -73,6 +74,15 @@ export const Route = createFileRoute('/media/$mediaId/podcast.m4a')({
           false,
           upload.transcodingFinishedAt,
         );
+        // HEAD requests run this too, to check the link or read the size.
+        if (request.method === 'GET') {
+          await recordDownload(
+            request.headers,
+            session?.appUserId,
+            upload.id,
+            'PODCAST',
+          );
+        }
         return new Response(null, {
           status: 302,
           headers: {

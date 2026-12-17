@@ -34,6 +34,7 @@ import {
   useDeleteRecentSearch,
   useRecentSearches,
 } from '@/hooks/use-recent-searches';
+import { useRecordShownResults } from '@/hooks/use-record-shown-results';
 import { useTRPC } from '@/trpc/react';
 import { bibleBookName, formatVerseRef } from '@/util/bible-url';
 import { formatTime } from '@/util/format';
@@ -621,6 +622,7 @@ function SearchResults({ q }: { q: string }) {
   // same query and deliberately doesn't log (so no duplicate row), returning a
   // null id. The answer panel + searchMeta attach to this one row.
   const searchLogId = fastFirstPage?.searchLogId ?? null;
+  useRecordShownResults(searchData?.pages, searchLogId);
   const facetedChannels = firstPage?.facetedChannels ?? [];
   const facetedSpeakers = firstPage?.facetedSpeakers ?? emptySpeakers;
   const facetedVerses = firstPage?.facetedVerses ?? emptyVerses;

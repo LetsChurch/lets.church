@@ -22,6 +22,8 @@ const REDACTED_KEYS = new Set([
   'password',
   'planscsv',
   'linkscsv',
+  // A signed list of search results (search.recordShown).
+  'receipt',
   'refreshtoken',
   'response',
   'secret',

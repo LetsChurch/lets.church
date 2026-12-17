@@ -818,6 +818,39 @@ See `docs/notifications.md` for the feature.
 
 ---
 
+## Views, search statistics and channel analytics
+
+- **Viewer ids are derived, never accepted (principle 4).** `getViewerHash`
+  (`packages/web/src/util/viewer-hash.ts`) hashes the account, or IP address and
+  user agent, with a salt that changes daily. `upload_view`, `upload_download`
+  and `search_impression` all use it. Don't store an IP address or user agent
+  beside it. `channel_subscription_event` stores no user at all.
+- **Played time is client-reported, so it is bounded.** `recordViewSeconds`
+  drops seconds past the end of the recording (or 24 hours, while its length
+  isn't known), takes live seconds only for an upload that is or was a live
+  broadcast, and credits at most a minute more of them than have passed since
+  the view began. That limits nonsense, not a determined forger.
+- **Search results are counted from a signed receipt.** The page reports what it
+  shows (`search.recordShown`), but only as a receipt the search itself signed
+  (`signSearchReceipt`, one hour), for a logged search with the same query. Each
+  video counts once per search in the results, and once in its AI answer, whose
+  citations the server records itself after the same check of the search. (Dig
+  Deeper isn't a logged search: each of its answers counts.) Don't accept upload
+  ids or passages from the client. A receipt has a `use` claim and no `sub`, so it can't pass as a session.
+- **Only a referrer's hostname is kept.** The browser sends no path or query
+  (`getVisitOrigin`), and `visitOriginSchema` accepts only a bounded hostname, the
+  kind of page on this site, and a start time. It is client-reported, so it is a statistic, not evidence.
+- **Channel admins see totals, not people.** `dashboard.analytics` requires a
+  channel admin (`channelAdminProcedure`), and an upload must belong to that
+  channel. `getSite` requires a site admin. Never return a viewer, account or
+  hash from these.
+- **Search terms can be personal.** A channel sees a term only once at least
+  three searchers used it (`MIN_TERM_SEARCHERS`). Signed-in people are counted by
+  account. Signed-out people get a new hash each day, and for each network or
+  browser, so one of them repeating a search that way three times does pass. Searches a user deleted are left out.
+
+---
+
 ## Contributor checklist
 
 When adding or changing an endpoint or a render path, ask:

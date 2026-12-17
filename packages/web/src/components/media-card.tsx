@@ -82,7 +82,8 @@ export function MediaCard({
               hash={
                 resumeAtSeconds === undefined
                   ? undefined
-                  : `t=${resumeAtSeconds}`
+                  : // Not a link to a moment, as far as analytics go.
+                    `t=${resumeAtSeconds}&resume`
               }
               className="after:absolute after:inset-0"
             >

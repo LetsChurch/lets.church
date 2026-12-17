@@ -1,6 +1,7 @@
 import {
   IconArrowUpRight,
   IconBroadcast,
+  IconChartBar,
   IconCheck,
   IconEdit,
   IconEye,
@@ -307,15 +308,26 @@ function ChannelDetailsPage() {
           color="blue"
           icon={<IconVideo size={22} stroke={1.5} />}
           tooltip="Videos and audio files uploaded to this channel"
-          value={
-            <Text>
-              {channel._count.uploadRecords}{' '}
-              <Text span size="sm" c="blue">
-                ({channel.totalViews.toLocaleString()} views)
-              </Text>
-            </Text>
-          }
+          value={channel._count.uploadRecords}
         />
+
+        {canManageChannel && (
+          <StatCard
+            title="Analytics"
+            to="/dashboard/channels/$channelId/analytics"
+            color="blue"
+            icon={<IconChartBar size={22} stroke={1.5} />}
+            tooltip="Views, watch time, top videos, and how people find them"
+            value={
+              <Text>
+                {channel.totalViews.toLocaleString()}{' '}
+                <Text span size="sm" c="blue">
+                  views
+                </Text>
+              </Text>
+            }
+          />
+        )}
 
         <StatCard
           title="Playlists"

@@ -18,6 +18,8 @@ import superjson from 'superjson';
 // mount. That extra request is the price of one rule for every mutation.
 export const MUTATIONS_THAT_KEEP_CACHE = new Set([
   'media.recordViewSeconds', // every few seconds while media plays
+  'media.recordDownload', // only counts the download
+  'search.recordShown', // only counts the results
   'search.warmEmbed', // as the user types a search
   'search.answer', // streams an answer; writes nothing other pages show
   'search.digDeeper',
@@ -84,6 +86,11 @@ export function createQueryClient(): QueryClient {
       dehydrate: { serializeData: superjson.serialize },
       hydrate: { deserializeData: superjson.deserialize },
     },
+  });
+  // Each run of a search is logged and counted as another one, so coming back to
+  // its results (with the back button, or from another tab) mustn't rerun it.
+  queryClient.setQueryDefaults([['search', 'hybridSearch']], {
+    staleTime: Number.POSITIVE_INFINITY,
   });
   return queryClient;
 }

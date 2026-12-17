@@ -103,6 +103,7 @@ import { Route as MainDashboardAccountNotificationsRouteImport } from './routes/
 import { Route as MainDashboardAccountParticipationRouteImport } from './routes/_main/dashboard/account_.participation'
 import { Route as MainDashboardAccountProfileRouteImport } from './routes/_main/dashboard/account_.profile'
 import { Route as MainDashboardAccountSecurityRouteImport } from './routes/_main/dashboard/account_.security'
+import { Route as MainDashboardAdminAnalyticsRouteImport } from './routes/_main/dashboard/admin_.analytics'
 import { Route as MainDashboardAdminBackfillFilenamesRouteImport } from './routes/_main/dashboard/admin_.backfill-filenames'
 import { Route as MainDashboardAdminChannelsRouteImport } from './routes/_main/dashboard/admin_.channels'
 import { Route as MainDashboardAdminDeletingUploadsRouteImport } from './routes/_main/dashboard/admin_.deleting-uploads'
@@ -137,6 +138,7 @@ import { Route as MainDashboardChurchesNewRouteImport } from './routes/_main/das
 import { Route as MainDashboardInvitationsAcceptRouteImport } from './routes/_main/dashboard/invitations_/accept'
 import { Route as MainDashboardOrganizationsOrgIdRouteImport } from './routes/_main/dashboard/organizations_.$orgId'
 import { Route as MainDashboardAccountDonationsYearRouteImport } from './routes/_main/dashboard/account_.donations_.$year'
+import { Route as MainDashboardChannelsChannelIdAnalyticsRouteImport } from './routes/_main/dashboard/channels_.$channelId_.analytics'
 import { Route as MainDashboardChannelsChannelIdEditRouteImport } from './routes/_main/dashboard/channels_.$channelId_.edit'
 import { Route as MainDashboardChannelsChannelIdLiveRouteImport } from './routes/_main/dashboard/channels_.$channelId_.live'
 import { Route as MainDashboardChannelsChannelIdMembersRouteImport } from './routes/_main/dashboard/channels_.$channelId_.members'
@@ -153,6 +155,7 @@ import { Route as MainDashboardOrganizationsOrgIdEditRouteImport } from './route
 import { Route as MainDashboardOrganizationsOrgIdMembersRouteImport } from './routes/_main/dashboard/organizations_.$orgId_.members'
 import { Route as MainDashboardChannelsChannelIdPlaylistsPlaylistIdRouteImport } from './routes/_main/dashboard/channels_.$channelId_.playlists_.$playlistId'
 import { Route as MainDashboardChannelsChannelIdUploadsUploadIdRouteImport } from './routes/_main/dashboard/channels_.$channelId_.uploads_.$uploadId'
+import { Route as MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRouteImport } from './routes/_main/dashboard/channels_.$channelId_.uploads_.$uploadId_.analytics'
 
 const MainRoute = MainRouteImport.update({
   id: '/_main',
@@ -643,6 +646,12 @@ const MainDashboardAccountSecurityRoute =
     path: '/account/security',
     getParentRoute: () => MainDashboardRoute,
   } as any)
+const MainDashboardAdminAnalyticsRoute =
+  MainDashboardAdminAnalyticsRouteImport.update({
+    id: '/admin_/analytics',
+    path: '/admin/analytics',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
 const MainDashboardAdminBackfillFilenamesRoute =
   MainDashboardAdminBackfillFilenamesRouteImport.update({
     id: '/admin_/backfill-filenames',
@@ -846,6 +855,12 @@ const MainDashboardAccountDonationsYearRoute =
     path: '/account/donations/$year',
     getParentRoute: () => MainDashboardRoute,
   } as any)
+const MainDashboardChannelsChannelIdAnalyticsRoute =
+  MainDashboardChannelsChannelIdAnalyticsRouteImport.update({
+    id: '/channels_/$channelId_/analytics',
+    path: '/channels/$channelId/analytics',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
 const MainDashboardChannelsChannelIdEditRoute =
   MainDashboardChannelsChannelIdEditRouteImport.update({
     id: '/channels_/$channelId_/edit',
@@ -940,6 +955,12 @@ const MainDashboardChannelsChannelIdUploadsUploadIdRoute =
   MainDashboardChannelsChannelIdUploadsUploadIdRouteImport.update({
     id: '/channels_/$channelId_/uploads_/$uploadId',
     path: '/channels/$channelId/uploads/$uploadId',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
+const MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute =
+  MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRouteImport.update({
+    id: '/channels_/$channelId_/uploads_/$uploadId_/analytics',
+    path: '/channels/$channelId/uploads/$uploadId/analytics',
     getParentRoute: () => MainDashboardRoute,
   } as any)
 
@@ -1037,6 +1058,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/account/participation': typeof MainDashboardAccountParticipationRoute
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
+  '/dashboard/admin/analytics': typeof MainDashboardAdminAnalyticsRoute
   '/dashboard/admin/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/dashboard/admin/channels': typeof MainDashboardAdminChannelsRoute
   '/dashboard/admin/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1071,6 +1093,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/invitations/accept': typeof MainDashboardInvitationsAcceptRoute
   '/dashboard/organizations/$orgId': typeof MainDashboardOrganizationsOrgIdRoute
   '/dashboard/account/donations/$year': typeof MainDashboardAccountDonationsYearRoute
+  '/dashboard/channels/$channelId/analytics': typeof MainDashboardChannelsChannelIdAnalyticsRoute
   '/dashboard/channels/$channelId/edit': typeof MainDashboardChannelsChannelIdEditRoute
   '/dashboard/channels/$channelId/live': typeof MainDashboardChannelsChannelIdLiveRoute
   '/dashboard/channels/$channelId/members': typeof MainDashboardChannelsChannelIdMembersRoute
@@ -1087,6 +1110,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/organizations/$orgId/members': typeof MainDashboardOrganizationsOrgIdMembersRoute
   '/dashboard/channels/$channelId/playlists/$playlistId': typeof MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute
   '/dashboard/channels/$channelId/uploads/$uploadId': typeof MainDashboardChannelsChannelIdUploadsUploadIdRoute
+  '/dashboard/channels/$channelId/uploads/$uploadId/analytics': typeof MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute
 }
 export interface FileRoutesByTo {
   '/auth': typeof AuthRouteWithChildren
@@ -1180,6 +1204,7 @@ export interface FileRoutesByTo {
   '/dashboard/account/participation': typeof MainDashboardAccountParticipationRoute
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
+  '/dashboard/admin/analytics': typeof MainDashboardAdminAnalyticsRoute
   '/dashboard/admin/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/dashboard/admin/channels': typeof MainDashboardAdminChannelsRoute
   '/dashboard/admin/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1214,6 +1239,7 @@ export interface FileRoutesByTo {
   '/dashboard/invitations/accept': typeof MainDashboardInvitationsAcceptRoute
   '/dashboard/organizations/$orgId': typeof MainDashboardOrganizationsOrgIdRoute
   '/dashboard/account/donations/$year': typeof MainDashboardAccountDonationsYearRoute
+  '/dashboard/channels/$channelId/analytics': typeof MainDashboardChannelsChannelIdAnalyticsRoute
   '/dashboard/channels/$channelId/edit': typeof MainDashboardChannelsChannelIdEditRoute
   '/dashboard/channels/$channelId/live': typeof MainDashboardChannelsChannelIdLiveRoute
   '/dashboard/channels/$channelId/members': typeof MainDashboardChannelsChannelIdMembersRoute
@@ -1230,6 +1256,7 @@ export interface FileRoutesByTo {
   '/dashboard/organizations/$orgId/members': typeof MainDashboardOrganizationsOrgIdMembersRoute
   '/dashboard/channels/$channelId/playlists/$playlistId': typeof MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute
   '/dashboard/channels/$channelId/uploads/$uploadId': typeof MainDashboardChannelsChannelIdUploadsUploadIdRoute
+  '/dashboard/channels/$channelId/uploads/$uploadId/analytics': typeof MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -1327,6 +1354,7 @@ export interface FileRoutesById {
   '/_main/dashboard/account_/participation': typeof MainDashboardAccountParticipationRoute
   '/_main/dashboard/account_/profile': typeof MainDashboardAccountProfileRoute
   '/_main/dashboard/account_/security': typeof MainDashboardAccountSecurityRoute
+  '/_main/dashboard/admin_/analytics': typeof MainDashboardAdminAnalyticsRoute
   '/_main/dashboard/admin_/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/_main/dashboard/admin_/channels': typeof MainDashboardAdminChannelsRoute
   '/_main/dashboard/admin_/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1361,6 +1389,7 @@ export interface FileRoutesById {
   '/_main/dashboard/invitations_/accept': typeof MainDashboardInvitationsAcceptRoute
   '/_main/dashboard/organizations_/$orgId': typeof MainDashboardOrganizationsOrgIdRoute
   '/_main/dashboard/account_/donations_/$year': typeof MainDashboardAccountDonationsYearRoute
+  '/_main/dashboard/channels_/$channelId_/analytics': typeof MainDashboardChannelsChannelIdAnalyticsRoute
   '/_main/dashboard/channels_/$channelId_/edit': typeof MainDashboardChannelsChannelIdEditRoute
   '/_main/dashboard/channels_/$channelId_/live': typeof MainDashboardChannelsChannelIdLiveRoute
   '/_main/dashboard/channels_/$channelId_/members': typeof MainDashboardChannelsChannelIdMembersRoute
@@ -1377,6 +1406,7 @@ export interface FileRoutesById {
   '/_main/dashboard/organizations_/$orgId_/members': typeof MainDashboardOrganizationsOrgIdMembersRoute
   '/_main/dashboard/channels_/$channelId_/playlists_/$playlistId': typeof MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute
   '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId': typeof MainDashboardChannelsChannelIdUploadsUploadIdRoute
+  '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId_/analytics': typeof MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -1474,6 +1504,7 @@ export interface FileRouteTypes {
     | '/dashboard/account/participation'
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
+    | '/dashboard/admin/analytics'
     | '/dashboard/admin/backfill-filenames'
     | '/dashboard/admin/channels'
     | '/dashboard/admin/deleting-uploads'
@@ -1508,6 +1539,7 @@ export interface FileRouteTypes {
     | '/dashboard/invitations/accept'
     | '/dashboard/organizations/$orgId'
     | '/dashboard/account/donations/$year'
+    | '/dashboard/channels/$channelId/analytics'
     | '/dashboard/channels/$channelId/edit'
     | '/dashboard/channels/$channelId/live'
     | '/dashboard/channels/$channelId/members'
@@ -1524,6 +1556,7 @@ export interface FileRouteTypes {
     | '/dashboard/organizations/$orgId/members'
     | '/dashboard/channels/$channelId/playlists/$playlistId'
     | '/dashboard/channels/$channelId/uploads/$uploadId'
+    | '/dashboard/channels/$channelId/uploads/$uploadId/analytics'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/auth'
@@ -1617,6 +1650,7 @@ export interface FileRouteTypes {
     | '/dashboard/account/participation'
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
+    | '/dashboard/admin/analytics'
     | '/dashboard/admin/backfill-filenames'
     | '/dashboard/admin/channels'
     | '/dashboard/admin/deleting-uploads'
@@ -1651,6 +1685,7 @@ export interface FileRouteTypes {
     | '/dashboard/invitations/accept'
     | '/dashboard/organizations/$orgId'
     | '/dashboard/account/donations/$year'
+    | '/dashboard/channels/$channelId/analytics'
     | '/dashboard/channels/$channelId/edit'
     | '/dashboard/channels/$channelId/live'
     | '/dashboard/channels/$channelId/members'
@@ -1667,6 +1702,7 @@ export interface FileRouteTypes {
     | '/dashboard/organizations/$orgId/members'
     | '/dashboard/channels/$channelId/playlists/$playlistId'
     | '/dashboard/channels/$channelId/uploads/$uploadId'
+    | '/dashboard/channels/$channelId/uploads/$uploadId/analytics'
   id:
     | '__root__'
     | '/_main'
@@ -1763,6 +1799,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/account_/participation'
     | '/_main/dashboard/account_/profile'
     | '/_main/dashboard/account_/security'
+    | '/_main/dashboard/admin_/analytics'
     | '/_main/dashboard/admin_/backfill-filenames'
     | '/_main/dashboard/admin_/channels'
     | '/_main/dashboard/admin_/deleting-uploads'
@@ -1797,6 +1834,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/invitations_/accept'
     | '/_main/dashboard/organizations_/$orgId'
     | '/_main/dashboard/account_/donations_/$year'
+    | '/_main/dashboard/channels_/$channelId_/analytics'
     | '/_main/dashboard/channels_/$channelId_/edit'
     | '/_main/dashboard/channels_/$channelId_/live'
     | '/_main/dashboard/channels_/$channelId_/members'
@@ -1813,6 +1851,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/organizations_/$orgId_/members'
     | '/_main/dashboard/channels_/$channelId_/playlists_/$playlistId'
     | '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId'
+    | '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId_/analytics'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -2519,6 +2558,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardAccountSecurityRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/admin_/analytics': {
+      id: '/_main/dashboard/admin_/analytics'
+      path: '/admin/analytics'
+      fullPath: '/dashboard/admin/analytics'
+      preLoaderRoute: typeof MainDashboardAdminAnalyticsRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
     '/_main/dashboard/admin_/backfill-filenames': {
       id: '/_main/dashboard/admin_/backfill-filenames'
       path: '/admin/backfill-filenames'
@@ -2757,6 +2803,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardAccountDonationsYearRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/channels_/$channelId_/analytics': {
+      id: '/_main/dashboard/channels_/$channelId_/analytics'
+      path: '/channels/$channelId/analytics'
+      fullPath: '/dashboard/channels/$channelId/analytics'
+      preLoaderRoute: typeof MainDashboardChannelsChannelIdAnalyticsRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
     '/_main/dashboard/channels_/$channelId_/edit': {
       id: '/_main/dashboard/channels_/$channelId_/edit'
       path: '/channels/$channelId/edit'
@@ -2869,6 +2922,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardChannelsChannelIdUploadsUploadIdRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId_/analytics': {
+      id: '/_main/dashboard/channels_/$channelId_/uploads_/$uploadId_/analytics'
+      path: '/channels/$channelId/uploads/$uploadId/analytics'
+      fullPath: '/dashboard/channels/$channelId/uploads/$uploadId/analytics'
+      preLoaderRoute: typeof MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
   }
 }
 
@@ -2916,6 +2976,7 @@ interface MainDashboardRouteChildren {
   MainDashboardAccountParticipationRoute: typeof MainDashboardAccountParticipationRoute
   MainDashboardAccountProfileRoute: typeof MainDashboardAccountProfileRoute
   MainDashboardAccountSecurityRoute: typeof MainDashboardAccountSecurityRoute
+  MainDashboardAdminAnalyticsRoute: typeof MainDashboardAdminAnalyticsRoute
   MainDashboardAdminBackfillFilenamesRoute: typeof MainDashboardAdminBackfillFilenamesRoute
   MainDashboardAdminChannelsRoute: typeof MainDashboardAdminChannelsRoute
   MainDashboardAdminDeletingUploadsRoute: typeof MainDashboardAdminDeletingUploadsRoute
@@ -2950,6 +3011,7 @@ interface MainDashboardRouteChildren {
   MainDashboardInvitationsAcceptRoute: typeof MainDashboardInvitationsAcceptRoute
   MainDashboardOrganizationsOrgIdRoute: typeof MainDashboardOrganizationsOrgIdRoute
   MainDashboardAccountDonationsYearRoute: typeof MainDashboardAccountDonationsYearRoute
+  MainDashboardChannelsChannelIdAnalyticsRoute: typeof MainDashboardChannelsChannelIdAnalyticsRoute
   MainDashboardChannelsChannelIdEditRoute: typeof MainDashboardChannelsChannelIdEditRoute
   MainDashboardChannelsChannelIdLiveRoute: typeof MainDashboardChannelsChannelIdLiveRoute
   MainDashboardChannelsChannelIdMembersRoute: typeof MainDashboardChannelsChannelIdMembersRoute
@@ -2966,6 +3028,7 @@ interface MainDashboardRouteChildren {
   MainDashboardOrganizationsOrgIdMembersRoute: typeof MainDashboardOrganizationsOrgIdMembersRoute
   MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute: typeof MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute
   MainDashboardChannelsChannelIdUploadsUploadIdRoute: typeof MainDashboardChannelsChannelIdUploadsUploadIdRoute
+  MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute: typeof MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute
 }
 
 const MainDashboardRouteChildren: MainDashboardRouteChildren = {
@@ -2984,6 +3047,7 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
     MainDashboardAccountParticipationRoute,
   MainDashboardAccountProfileRoute: MainDashboardAccountProfileRoute,
   MainDashboardAccountSecurityRoute: MainDashboardAccountSecurityRoute,
+  MainDashboardAdminAnalyticsRoute: MainDashboardAdminAnalyticsRoute,
   MainDashboardAdminBackfillFilenamesRoute:
     MainDashboardAdminBackfillFilenamesRoute,
   MainDashboardAdminChannelsRoute: MainDashboardAdminChannelsRoute,
@@ -3028,6 +3092,8 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
   MainDashboardOrganizationsOrgIdRoute: MainDashboardOrganizationsOrgIdRoute,
   MainDashboardAccountDonationsYearRoute:
     MainDashboardAccountDonationsYearRoute,
+  MainDashboardChannelsChannelIdAnalyticsRoute:
+    MainDashboardChannelsChannelIdAnalyticsRoute,
   MainDashboardChannelsChannelIdEditRoute:
     MainDashboardChannelsChannelIdEditRoute,
   MainDashboardChannelsChannelIdLiveRoute:
@@ -3060,6 +3126,8 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
     MainDashboardChannelsChannelIdPlaylistsPlaylistIdRoute,
   MainDashboardChannelsChannelIdUploadsUploadIdRoute:
     MainDashboardChannelsChannelIdUploadsUploadIdRoute,
+  MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute:
+    MainDashboardChannelsChannelIdUploadsUploadIdAnalyticsRoute,
 }
 
 const MainDashboardRouteWithChildren = MainDashboardRoute._addFileChildren(

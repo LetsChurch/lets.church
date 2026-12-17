@@ -61,3 +61,20 @@ export const { create: createSessionJwt, parse: parseSessionJwt } = jwtFactory(
   sessionJwtSchema,
   `${SESSION_EXPIRATION_SECONDS}s`,
 );
+
+// What one list of search results matched. The results page sends it back once
+// it shows the list (`search.recordShown`), and only what we signed is counted.
+const searchReceiptSchema = z.object({
+  use: z.literal('search-receipt'),
+  query: z.string(),
+  results: z.array(
+    z.object({
+      uploadId: z.uuid(),
+      starts: z.array(z.number().int()),
+      ends: z.array(z.number().int()),
+    }),
+  ),
+});
+
+export const { create: createSearchReceipt, parse: parseSearchReceipt } =
+  jwtFactory(searchReceiptSchema, '1h');

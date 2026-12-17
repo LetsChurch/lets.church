@@ -13,6 +13,7 @@ import {
   UploadView,
   UploadViewSecond,
   UploadViewSource,
+  PLAY_SECONDS,
 } from '@letschurch/db';
 import { MEDIA_INDEX, osSearch } from '@letschurch/opensearch';
 import { getPublicUrlWithFilename } from '@letschurch/s3';
@@ -21,10 +22,10 @@ import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
 import { UPLOAD_ID_KEY } from '@letschurch/temporal/search-attributes';
 import { notifyAboutComment } from '@letschurch/temporal/util/notification-store';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
-import { xxh64 } from '@node-rs/xxhash';
 import { getRequest } from '@tanstack/react-start/server';
 import { TRPCError } from '@trpc/server';
 import { and, count, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { isbot } from 'isbot';
 import rehypeExternalLinks from 'rehype-external-links';
 import rehypeStringify from 'rehype-stringify';
 import remarkLinkify from 'remark-linkify';
@@ -41,10 +42,12 @@ import logger from '@/util/logger';
 import { canViewMediaById } from '@/util/media-visibility';
 import { getMuxLivePlaybackUrl } from '@/util/mux';
 import { wakeDelivery } from '@/util/notification-wake';
+import { isPlay, secondsForPlay } from '@/util/plays';
 import {
   clientBuckets,
   consumeTokenBucketWithFallback,
 } from '@/util/rate-limit';
+import { recordDownload } from '@/util/record-download';
 import { getClientIpAddress } from '@/util/request-ip';
 import { isSafeUrl } from '@/util/safe-url';
 import {
@@ -53,10 +56,12 @@ import {
   transcodedFileUrl,
 } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
+import { classifyTraffic, visitOriginSchema } from '@/util/traffic-source';
 import {
   captionTracksFor,
   translateParagraph,
 } from '@/util/transcript-translation';
+import { getViewerHash } from '@/util/viewer-hash';
 import { ffprobeSchema } from '@/util/zod';
 
 import { generateSuggestedQuestions } from '../media/suggested-questions';
@@ -231,13 +236,6 @@ const md = unified()
   .use(rehypeTimestamps)
   .use(rehypeSafeUrls)
   .use(rehypeStringify);
-
-const TWO64 = 1n << 64n;
-const TWO63 = 1n << 63n;
-
-function u64ToSigned(u: bigint): bigint {
-  return u >= TWO63 ? u - TWO64 : u;
-}
 
 const getMediaByIdSchema = z.object({
   mediaId: IncomingIdSchema,
@@ -566,7 +564,7 @@ export const mediaProcedures = {
         db
           .select({ count: count() })
           .from(UploadView)
-          .where(eq(UploadView.uploadRecordId, media.id))
+          .where(and(eq(UploadView.uploadRecordId, media.id), isPlay))
           .then((r) => r[0]),
         db
           .select({ count: count() })
@@ -1002,12 +1000,11 @@ export const mediaProcedures = {
           .enum(UploadViewSource.enumValues)
           .optional()
           .default('WEBSITE'),
+        origin: visitOriginSchema.optional(),
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { uploadRecordId, source } = input;
-      const clientIp = getClientIpAddress(getRequest().headers);
-      const clientUserAgent = getRequest().headers.get('user-agent');
+      const { uploadRecordId, source, origin } = input;
 
       moduleLogger.info(
         {
@@ -1025,31 +1022,18 @@ export const mediaProcedures = {
         return null;
       }
 
-      const trackingSalt = await db.query.TrackingSalt.findFirst({
-        orderBy: (t, { desc }) => [desc(t.id)],
-      });
-
-      if (!trackingSalt || !clientUserAgent) {
-        moduleLogger.warn(
-          {
-            context: {
-              hasTrackingSalt: !!trackingSalt,
-              hasUserAgent: !!clientUserAgent,
-            },
-          },
-          'Missing tracking salt or user agent',
-        );
+      const viewHash = await getViewerHash(
+        getRequest().headers,
+        ctx.session?.appUserId,
+      );
+      if (viewHash === null) {
+        moduleLogger.warn('Missing tracking salt or user agent');
         return null;
       }
 
-      // The view hash will change once daily since the salt changes once daily
-      const viewHash = u64ToSigned(
-        xxh64(
-          ctx.session?.appUserId ?? `${clientIp ?? ''}${clientUserAgent}`,
-          BigInt(trackingSalt.salt),
-        ),
-      );
-
+      // Playback reports do know an embed, though not the site it's on, which
+      // only the embed itself can add.
+      const unknownOrigin = sql`(${UploadView.trafficSource} IS NULL OR (${UploadView.trafficSource} = 'EMBED' AND ${UploadView.referrerHost} IS NULL AND excluded.traffic_source = 'EMBED'))`;
       const [view] = await db
         .insert(UploadView)
         .values({
@@ -1057,11 +1041,19 @@ export const mediaProcedures = {
           viewHash,
           appUserId: ctx.session?.appUserId ?? null,
           source,
+          ...classifyTraffic(source, origin),
+          startSecond: origin?.startSecond ?? null,
         })
         .onConflictDoUpdate({
           target: [UploadView.uploadRecordId, UploadView.viewHash],
+          // Where they came from stays as it was on their first visit that day,
+          // unless the row is from a playback report, which doesn't say: a view
+          // that ran on past midnight, or a report that got here first.
           set: {
             count: sql`${UploadView.count} + 1`,
+            trafficSource: sql`CASE WHEN ${unknownOrigin} THEN excluded.traffic_source ELSE ${UploadView.trafficSource} END`,
+            referrerHost: sql`CASE WHEN ${unknownOrigin} THEN excluded.referrer_host ELSE ${UploadView.referrerHost} END`,
+            startSecond: sql`CASE WHEN ${unknownOrigin} THEN excluded.start_second ELSE ${UploadView.startSecond} END`,
           },
         })
         .returning({
@@ -1089,7 +1081,7 @@ export const mediaProcedures = {
     .input(
       z.object({
         uploadRecordId: IncomingIdSchema,
-        // Accepted for backward compatibility with the player, but IGNORED: the
+        // Still accepted from pages loaded before it was dropped, but IGNORED: the
         // dedup hash is derived server-side below, never trusted from the client.
         viewHash: z.string().optional(),
         ranges: z
@@ -1102,12 +1094,19 @@ export const mediaProcedures = {
           // Bound the request so a caller can't submit a huge range set and
           // force unbounded second-by-second expansion + row inserts.
           .max(1000),
+        // Watched of a live broadcast since the last report.
+        liveSeconds: z.number().int().nonnegative().max(86_400).default(0),
+        source: z.enum(UploadViewSource.enumValues).default('WEBSITE'),
       }),
     )
     .mutation(async ({ input, ctx }) => {
-      const { uploadRecordId, ranges } = input;
-      const clientIp = getClientIpAddress(getRequest().headers);
-      const clientUserAgent = getRequest().headers.get('user-agent');
+      const { uploadRecordId, ranges, source } = input;
+      const { headers } = getRequest();
+
+      // Some crawlers run the player. They don't count as viewers.
+      if (isbot(headers.get('user-agent'))) {
+        return { success: false, secondsRecorded: 0 };
+      }
 
       moduleLogger.info(
         {
@@ -1123,29 +1122,48 @@ export const mediaProcedures = {
         return { success: false, secondsRecorded: 0 };
       }
 
+      const upload = await db.query.UploadRecord.findFirst({
+        columns: {
+          lengthSeconds: true,
+          isLiveBroadcast: true,
+          muxPlaybackId: true,
+          variants: true,
+        },
+        where: (t, { eq }) => eq(t.id, uploadRecordId),
+      });
+      if (!upload) return { success: false, secondsRecorded: 0 };
+      const { lengthSeconds } = upload;
+      // As in getMediaById: until a broadcast is imported, also once it's over,
+      // people play the live stream, whose positions aren't the recording's.
+      const servingMux =
+        upload.isLiveBroadcast &&
+        Boolean(upload.muxPlaybackId) &&
+        !upload.variants.some((v) => v.startsWith('VIDEO'));
+
       // Derive the view hash server-side from the authenticated principal (or
       // ip+user-agent) and the current daily salt. NEVER trust a client-supplied
       // viewHash: that would let a caller forge arbitrary dedup keys to inflate
       // the public view count and amplify UploadViewSecond inserts. This mirrors
       // createUploadView exactly, so the derived hash matches the parent
       // UploadView row for the same viewer/day.
-      const trackingSalt = await db.query.TrackingSalt.findFirst({
-        orderBy: (t, { desc }) => [desc(t.id)],
-      });
-      if (!trackingSalt || !clientUserAgent) {
+      const viewHashBigInt = await getViewerHash(
+        headers,
+        ctx.session?.appUserId,
+      );
+      if (viewHashBigInt === null) {
         return { success: false, secondsRecorded: 0 };
       }
-      const viewHashBigInt = u64ToSigned(
-        xxh64(
-          ctx.session?.appUserId ?? `${clientIp ?? ''}${clientUserAgent}`,
-          BigInt(trackingSalt.salt),
-        ),
-      );
 
       // Cap the total number of expanded seconds so a few very large ranges
       // can't allocate an unbounded Set / insert batch (24h of seconds is far
       // beyond any real media length).
       const MAX_SECONDS = 86_400;
+      // Nobody played past the end. Always bounded: adding one to a huge number
+      // doesn't change it, so the loop below would never finish.
+      const lastSecond =
+        lengthSeconds && !servingMux
+          ? Math.min(Math.floor(lengthSeconds), MAX_SECONDS)
+          : MAX_SECONDS;
 
       // Convert ranges to individual seconds
       const seconds = new Set<number>();
@@ -1154,7 +1172,7 @@ export const mediaProcedures = {
           continue;
         }
         const startSecond = Math.floor(range.start);
-        const endSecond = Math.floor(range.end);
+        const endSecond = Math.min(Math.floor(range.end), lastSecond);
         for (let second = startSecond; second <= endSecond; second++) {
           seconds.add(second);
           if (seconds.size >= MAX_SECONDS) {
@@ -1164,6 +1182,12 @@ export const mediaProcedures = {
         if (seconds.size >= MAX_SECONDS) {
           break;
         }
+      }
+
+      let liveSeconds = upload.isLiveBroadcast ? input.liveSeconds : 0;
+      if (servingMux) {
+        liveSeconds += seconds.size;
+        seconds.clear();
       }
 
       // Create records for each second
@@ -1181,15 +1205,56 @@ export const mediaProcedures = {
             uploadRecordId,
             viewHash: viewHashBigInt,
             appUserId: ctx.session?.appUserId ?? null,
-            source: 'WEBSITE',
+            source,
+            // A view that runs on past midnight starts here, without the page
+            // saying where it came from.
+            trafficSource: source === 'EMBED' ? 'EMBED' : null,
           })
           .onConflictDoNothing();
 
-        if (creates.length > 0) {
-          await tx
-            .insert(UploadViewSecond)
-            .values(creates)
-            .onConflictDoNothing();
+        if (creates.length > 0 || liveSeconds > 0) {
+          const thisView = and(
+            eq(UploadView.uploadRecordId, uploadRecordId),
+            eq(UploadView.viewHash, viewHashBigInt),
+          );
+          // One report per view at a time, so that the count below sees every
+          // second recorded so far.
+          const [view] = await tx
+            .select({ createdAt: UploadView.createdAt })
+            .from(UploadView)
+            .where(thisView)
+            .for('no key update');
+          const inserted =
+            creates.length > 0
+              ? await tx
+                  .insert(UploadViewSecond)
+                  .values(creates)
+                  .onConflictDoNothing()
+              : null;
+          // Nothing new while replaying a part already played.
+          if (view && (inserted?.rowCount || liveSeconds > 0)) {
+            const playedSeconds = await tx.$count(
+              UploadViewSecond,
+              and(
+                eq(UploadViewSecond.uploadRecordId, uploadRecordId),
+                eq(UploadViewSecond.viewHash, viewHashBigInt),
+              ),
+            );
+            // Watching live can't take longer than has passed, give or take the
+            // minute that can go by before the view is recorded.
+            const elapsed = Math.ceil(
+              (Date.now() - view.createdAt.getTime()) / 1000 + 60,
+            );
+            const live = sql`least(${UploadView.liveSeconds} + ${liveSeconds}::int, ${elapsed}::int)`;
+            await tx
+              .update(UploadView)
+              .set({
+                playedSeconds,
+                liveSeconds: live,
+                isPlay: sql`${UploadView.isPlay} OR ${playedSeconds}::int >= ${secondsForPlay(lengthSeconds)}::int OR ${live} >= ${PLAY_SECONDS}::int`,
+              })
+              .where(thisView);
+          }
         }
       });
 
@@ -1203,6 +1268,25 @@ export const mediaProcedures = {
       );
 
       return { success: true, secondsRecorded: seconds.size };
+    }),
+
+  // Downloads go straight to the download service, so the page reports them.
+  recordDownload: publicProcedure
+    .input(
+      z.object({
+        uploadRecordId: IncomingIdSchema,
+        kind: z.enum(['AUDIO', 'VIDEO']),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      if (!(await canViewMediaById(input.uploadRecordId, ctx))) return null;
+      await recordDownload(
+        getRequest().headers,
+        ctx.session?.appUserId,
+        input.uploadRecordId,
+        input.kind,
+      );
+      return null;
     }),
 
   // Paragraph transcript with per-word timings. Returns null when no rows

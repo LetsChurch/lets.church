@@ -9,6 +9,7 @@ import { z } from 'zod';
 
 import { EmptyState } from '@/components/empty-state';
 import { SearchRow } from '@/components/search-row';
+import { useRecordShownResults } from '@/hooks/use-record-shown-results';
 import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
@@ -341,7 +342,8 @@ function RecentUploads({ channelSlug }: { channelSlug: string }) {
           window.open(
             `https://lets.church${href}`,
             '_blank',
-            'noopener,noreferrer',
+            // Keeps the referrer, so the visit counts as coming from an embed.
+            'noopener',
           );
         }
       }
@@ -444,6 +446,10 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
       { getNextPageParam: getNextCursor, initialCursor: 0 },
     ),
   });
+  useRecordShownResults(
+    searchData?.pages,
+    searchData?.pages[0]?.searchLogId ?? null,
+  );
 
   // Infinite scroll observer
   useEffect(() => {
@@ -484,7 +490,8 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
           window.open(
             `https://lets.church${href}`,
             '_blank',
-            'noopener,noreferrer',
+            // Keeps the referrer, so the visit counts as coming from an embed.
+            'noopener',
           );
         }
       }
@@ -566,7 +573,7 @@ function Result({ item }: { item: SearchResultItem }) {
               key={index}
               href={`https://lets.church/media/${item.id}#t=${segment.start / 1000}`}
               target="_blank"
-              rel="noopener noreferrer"
+              rel="noopener"
               className="relative z-10 flex cursor-pointer flex-row gap-1.5 rounded-md bg-gray-950/5 p-3 text-gray-950 transition-colors hover:bg-gray-950/10"
               onClick={(e) => e.stopPropagation()}
             >

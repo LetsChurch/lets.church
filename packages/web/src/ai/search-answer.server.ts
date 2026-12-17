@@ -6,6 +6,7 @@ import {
   SOURCES_DELIMITER,
   terminalChunk,
 } from '@/ai/answer-stream';
+import { pickCitedSources } from '@/ai/cited-sources';
 import { IncomingIdSchema } from '@/schemas/common';
 import logger from '@/util/logger';
 
@@ -310,6 +311,7 @@ export async function runSearchAnswer(
     { completeLlmCall, startLlmCall },
     { hydrateUploads },
     { AiAnswer, db, SearchLogEntry, UploadRecord },
+    { recordAnswerCitations },
     { eq, sql },
     { cacheGetJson, cacheSetJson },
     { parseSearchQuery },
@@ -326,6 +328,7 @@ export async function runSearchAnswer(
     import('@letschurch/temporal/util/llm'),
     import('@/trpc/search/hydrate'),
     import('@letschurch/db'),
+    import('@/util/search-impressions'),
     import('drizzle-orm'),
     import('@/util/cache'),
     import('@/trpc/search/parse-query'),
@@ -443,6 +446,16 @@ export async function runSearchAnswer(
           threadId: parsed.threadId,
         })
         .returning({ id: AiAnswer.id });
+      // Asking about one video isn't a search that found it. And without a logged
+      // search (browsing by filter), each reload would count again.
+      if (!internalUploadId && parsed.searchLogId) {
+        await recordAnswerCitations(
+          pickCitedSources(answer, answerSources),
+          headers,
+          appUserId,
+          { searchLogId: parsed.searchLogId, query: parsed.query },
+        );
+      }
       return saved?.id ?? null;
     } catch (err) {
       moduleLogger.warn(

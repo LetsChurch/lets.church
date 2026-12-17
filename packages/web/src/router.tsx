@@ -3,6 +3,7 @@ import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query
 
 import { routeTree } from './routeTree.gen';
 import { getContext, Provider as TrpcProvider } from './trpc/react';
+import { trackPreviousPage } from './util/visit-origin';
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- global definition
@@ -49,6 +50,8 @@ export function getRouter() {
       <TrpcProvider queryClient={context.queryClient}>{children}</TrpcProvider>
     ),
   });
+
+  if (typeof window !== 'undefined') trackPreviousPage(router);
 
   setupRouterSsrQueryIntegration({
     router,

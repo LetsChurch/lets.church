@@ -63,7 +63,6 @@ type Story = StoryObj<typeof meta>;
 export const VideoPlayer: Story = {
   args: {
     uploadRecordId: 'test-upload-1',
-    viewHash: 'test-hash-1',
     mediaSource: silentMediaSource,
     posterThumbnailUrl,
     videoWidth: 1920,
@@ -78,7 +77,6 @@ export const VideoPlayer: Story = {
 export const AudioPlayer: Story = {
   args: {
     uploadRecordId: 'test-upload-2',
-    viewHash: 'test-hash-2',
     audioSource: silentMediaSource,
     videoWidth: 1920,
     videoHeight: 1080,
@@ -89,7 +87,6 @@ export const AudioPlayer: Story = {
 export const AudioPlayerWithWaveform: Story = {
   args: {
     uploadRecordId: 'test-upload-3',
-    viewHash: 'test-hash-3',
     audioSource: silentMediaSource,
     peaksJsonUrl,
     videoWidth: 1920,
@@ -101,7 +98,6 @@ export const AudioPlayerWithWaveform: Story = {
 export const VideoAndAudioSources: Story = {
   args: {
     uploadRecordId: 'test-upload-4',
-    viewHash: 'test-hash-4',
     mediaSource: silentMediaSource,
     audioSource: silentMediaSource,
     posterThumbnailUrl,
@@ -115,7 +111,6 @@ export const VideoAndAudioSources: Story = {
 export const NoMediaAvailable: Story = {
   args: {
     uploadRecordId: 'test-upload-5',
-    viewHash: 'test-hash-5',
     mediaSource: null,
     audioSource: null,
     videoWidth: 1920,
@@ -126,7 +121,6 @@ export const NoMediaAvailable: Story = {
 export const PortraitVideo: Story = {
   args: {
     uploadRecordId: 'test-upload-6',
-    viewHash: 'test-hash-6',
     mediaSource: silentMediaSource,
     posterThumbnailUrl,
     videoWidth: 1080,
@@ -137,7 +131,6 @@ export const PortraitVideo: Story = {
 export const SquareVideo: Story = {
   args: {
     uploadRecordId: 'test-upload-7',
-    viewHash: 'test-hash-7',
     mediaSource: silentMediaSource,
     posterThumbnailUrl,
     videoWidth: 1080,

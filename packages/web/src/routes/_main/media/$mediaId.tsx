@@ -80,6 +80,7 @@ import { oEmbedDiscoveryHref } from '@/util/oembed';
 import { buildScriptureIndex } from '@/util/scripture-index';
 import { languageName } from '@/util/transcript-translation';
 import { useVideoLayout } from '@/util/use-video-layout';
+import { getVisitOrigin } from '@/util/visit-origin';
 
 function toCarouselItem(item: {
   id: string;
@@ -649,28 +650,21 @@ function RouteComponent() {
 
   // Record a view once the page actually mounts on the client — not in the
   // loader, which also runs on preload/revalidation and would count views the
-  // user never saw. createUploadView returns the daily viewHash the player
-  // uses to record watch-time; it stays '' until the mutation resolves, which
-  // the player treats as "not ready to record yet".
-  const [viewHash, setViewHash] = useState('');
+  // user never saw.
   useEffect(() => {
     // Not while the player is held back: a preview of an upload that can't
     // play yet isn't a view. Recorded once Play is pressed (or on arrival).
     if (isMediaHeld) return;
-    let cancelled = false;
     trpcClient.media.createUploadView
       .mutate({
         uploadRecordId: params.mediaId,
         source: UploadViewSource.WEBSITE,
+        origin: getVisitOrigin(),
       })
-      .then((res) => {
-        if (!cancelled) {
-          setViewHash(res?.viewHash ?? '');
-        }
+      // Playback is still counted, just not where it came from.
+      .catch((error) => {
+        console.error('Error recording view', error);
       });
-    return () => {
-      cancelled = true;
-    };
   }, [params.mediaId, isMediaHeld]);
 
   // Use explicit ?list= param if provided, otherwise fall back to the upload's series
@@ -1311,7 +1305,6 @@ function RouteComponent() {
                 ) : (
                   <PlayerSlot
                     media={nowPlayingMedia}
-                    viewHash={viewHash}
                     videoWidth={
                       dockedPlayer.isDocked
                         ? dockedVideoWidth

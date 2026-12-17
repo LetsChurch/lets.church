@@ -26,6 +26,10 @@ import { facetMatchScore } from '@/util/facet-score';
 import logger from '@/util/logger';
 import { isChannelRoutable } from '@/util/media-visibility';
 import { getQueryEmbeddingCached, shouldWarmEmbed } from '@/util/query-embed';
+import {
+  recordShownResults,
+  signSearchReceipt,
+} from '@/util/search-impressions';
 import { enforceSearchRateLimit } from '@/util/search-rate-limit';
 import { SEARCH_RATE_LIMIT_MESSAGE } from '@/util/search-rate-limit-error';
 import { imageUrl } from '@/util/server-env';
@@ -605,6 +609,7 @@ export const searchProcedures = {
             facetedLanguages: [],
             nextCursor: null,
             searchLogId: null,
+            receipt: null,
           };
         }
 
@@ -674,6 +679,7 @@ export const searchProcedures = {
           facetedLanguages: toLanguageFacet(facets?.languages),
           nextCursor,
           searchLogId: null,
+          receipt: null,
         };
       }
 
@@ -849,6 +855,21 @@ export const searchProcedures = {
         );
       }
 
+      const receipt =
+        items.length === 0 ||
+        (skipLogging && ctx.session?.appUser?.role === 'ADMIN')
+          ? null
+          : await signSearchReceipt(
+              q,
+              items.map((item) => ({
+                uploadId: item.id,
+                segments: item.segments.map((segment) => ({
+                  startSeconds: segment.start / 1000,
+                  endSeconds: segment.end / 1000,
+                })),
+              })),
+            );
+
       const nextCursor =
         items.length === limit && cursor + limit < MEDIA_SEARCH_MAX_CANDIDATES
           ? cursor + limit
@@ -865,7 +886,27 @@ export const searchProcedures = {
         facetedLanguages: toLanguageFacet(facets?.languages),
         nextCursor,
         searchLogId,
+        /** For `recordShown`, once these results are on screen. */
+        receipt,
       };
+    }),
+
+  // Count results someone is looking at, for channel analytics.
+  recordShown: publicProcedure
+    .input(
+      z.object({
+        searchLogId: z.uuid(),
+        // A page of 20 results, each with a few passages, is about 4 kB.
+        receipt: z.string().max(64_000),
+      }),
+    )
+    .mutation(async ({ input, ctx }) => {
+      await recordShownResults({
+        ...input,
+        headers: ctx.req.headers,
+        appUserId: ctx.session?.appUserId,
+      });
+      return null;
     }),
 
   // Sidebar/answer metadata for a query: the structured LLM parse (questions →

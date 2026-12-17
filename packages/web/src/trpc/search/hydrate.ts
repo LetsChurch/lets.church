@@ -1,9 +1,10 @@
 import { db, UploadView } from '@letschurch/db';
 import type { MediaSegment } from '@letschurch/opensearch';
-import { count, inArray } from 'drizzle-orm';
+import { and, count, inArray } from 'drizzle-orm';
 
 import { OutgoingIdSchema } from '@/schemas/common';
 import { appAvatarXs2x } from '@/util/avatar-sizes';
+import { isPlay } from '@/util/plays';
 import { imageUrl } from '@/util/server-env';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 
@@ -58,7 +59,7 @@ export async function hydrateUploads(
     db
       .select({ uploadRecordId: UploadView.uploadRecordId, cnt: count() })
       .from(UploadView)
-      .where(inArray(UploadView.uploadRecordId, uploadIds))
+      .where(and(inArray(UploadView.uploadRecordId, uploadIds), isPlay))
       .groupBy(UploadView.uploadRecordId),
   ]);
 

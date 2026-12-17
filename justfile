@@ -360,6 +360,13 @@ generate-seed-summaries:
 backfill-diarization-merge:
   docker compose exec web sh -c 'cd /usr/src/app && pnpm --filter @letschurch/web run backfill-diarization-merge'
 
+# One-time: fill in how long each recorded view played, which is what decides
+# whether it counts as a view. Run right after deploying the migration that adds
+# `upload_view.played_seconds`: until then, older views show as zero. Safe to
+# re-run, and with the site up.
+backfill-played-seconds:
+  docker compose exec web sh -c 'cd /usr/src/app && pnpm --filter @letschurch/db run backfill-played-seconds'
+
 # One-time: measure every processed upload's public-bucket bytes so storage
 # location caps and the admin storage page reflect existing artifacts. Safe to
 # re-run; only unmeasured uploads are visited.

@@ -11,6 +11,7 @@ import {
   createTRPCClient,
   httpBatchLink,
   httpBatchStreamLink,
+  httpLink,
   splitLink,
 } from '@trpc/client';
 import { createTRPCOptionsProxy } from '@trpc/tanstack-react-query';
@@ -92,7 +93,18 @@ export const trpcClient = createTRPCClient<AppRouter>({
       // aborting one answer (a new query, StrictMode's remount) couldn't stop
       // it server-side.
       true: httpBatchStreamLink({ ...sharedLinkOpts, maxItems: 1 }),
-      false: httpBatchLink(sharedLinkOpts),
+      false: splitLink({
+        // The player's last report goes out as the page closes: at once, since
+        // a batch waits for a timer that may never run, and with `keepalive`,
+        // or the browser would cancel it.
+        condition: (op) => op.path === 'media.recordViewSeconds',
+        true: httpLink({
+          ...sharedLinkOpts,
+          fetch: (url, options) =>
+            sharedLinkOpts.fetch(url, { ...options, keepalive: true }),
+        }),
+        false: httpBatchLink(sharedLinkOpts),
+      }),
     }),
   ],
 });

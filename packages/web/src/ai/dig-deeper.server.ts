@@ -112,6 +112,7 @@ export async function runDigDeeperTurn(
     { streamText, isStepCount },
     { aiTelemetry },
     { db, AiAnswer },
+    { recordAnswerCitations },
   ] = await Promise.all([
     import('@/ai/agent'),
     import('@/ai/model'),
@@ -120,6 +121,7 @@ export async function runDigDeeperTurn(
     import('ai'),
     import('@letschurch/util/server/ai-telemetry'),
     import('@letschurch/db'),
+    import('@/util/search-impressions'),
   ]);
 
   const telemetryContext = {
@@ -342,6 +344,7 @@ export async function runDigDeeperTurn(
               })
               .returning({ id: AiAnswer.id });
             if (saved) terminal.answerId = saved.id;
+            await recordAnswerCitations(digSources, headers, appUserId);
           } catch (err) {
             moduleLogger.warn(
               {

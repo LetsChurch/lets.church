@@ -236,6 +236,16 @@ function AdminPage() {
             </Text>
           </div>
         </Link>
+        <Link to="/dashboard/admin/analytics" className="block">
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Analytics</Text>
+            </div>
+            <Text size="sm" c="dimmed">
+              Views, watch time, top channels and videos, and searches
+            </Text>
+          </div>
+        </Link>
         <Link to="/dashboard/admin/speaker-queue" className="block">
           <div className="dashboard-card" data-interactive="true">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
