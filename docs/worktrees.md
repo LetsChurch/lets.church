@@ -178,6 +178,11 @@ points at this checkout's database).
 
 ## Upgrading Postgres to a new major version
 
+The shared Postgres runs a local image, `etc/postgres/Dockerfile`: the stock
+Alpine image plus pgvector, pinned to the version prod's CloudNativePG image
+ships. `just infra-up` rebuilds it when the Dockerfile changes. Change the
+major in its `FROM` line.
+
 The shared Postgres keeps its data in `/var/lib/postgresql/<major>/docker`, and
 a new major version won't start on a volume that only has an older one's data.
 `just infra-up` (and so `just start` and `just wt-up`) checks for that and

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { db, TranscriptWindow } from '@letschurch/db';
+import { db, embeddingOf, TranscriptWindow } from '@letschurch/db';
 import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
@@ -147,19 +147,21 @@ export async function embedWindowsCached(
     .select({
       startOrder: TranscriptWindow.startOrder,
       textHash: TranscriptWindow.textHash,
-      embedding: TranscriptWindow.embedding,
+      embedding: embeddingOf(
+        TranscriptWindow.embedding,
+        TranscriptWindow.legacyEmbedding,
+      ),
     })
     .from(TranscriptWindow)
     .where(eq(TranscriptWindow.uploadRecordId, uploadRecordId));
 
   const cached = new Map(
-    cachedRows
-      .filter(
-        (r) =>
-          r.textHash === hashByStartOrder.get(r.startOrder) &&
-          r.embedding.length === EMBED_DIMS,
-      )
-      .map((r) => [r.startOrder, r.embedding]),
+    cachedRows.flatMap((r) =>
+      r.textHash === hashByStartOrder.get(r.startOrder) &&
+      r.embedding?.length === EMBED_DIMS
+        ? [[r.startOrder, r.embedding] as const]
+        : [],
+    ),
   );
 
   const misses = windows.filter((w) => !cached.has(w.startOrder));
@@ -167,9 +169,11 @@ export async function embedWindowsCached(
   // Any vector we hold for this upload, hash-match or not. Used only to survive
   // an embed failure (see below), never in place of a fresh embed.
   const salvageable = new Map(
-    cachedRows
-      .filter((r) => r.embedding.length === EMBED_DIMS)
-      .map((r) => [r.startOrder, r.embedding]),
+    cachedRows.flatMap((r) =>
+      r.embedding?.length === EMBED_DIMS
+        ? [[r.startOrder, r.embedding] as const]
+        : [],
+    ),
   );
 
   let embedded: EmbeddedWindow[] = [];
@@ -249,7 +253,9 @@ export async function embedWindowsCached(
               start: sql`excluded.start`,
               end: sql`excluded.end`,
               textHash: sql`excluded.text_hash`,
-              embedding: sql`excluded.embedding`,
+              embedding: sql`excluded.embedding_vec`,
+              // Mid JSONB → pgvector move: the vector column is the copy now.
+              legacyEmbedding: null,
             },
           });
       }

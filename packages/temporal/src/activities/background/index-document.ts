@@ -2,6 +2,7 @@ import {
   Annotation,
   Channel,
   db,
+  embeddingOf,
   Organization,
   OrganizationAddress,
   OrganizationOrganizationAssociation,
@@ -193,8 +194,14 @@ async function getDocument(
           transcodingFinishedAt: UploadRecord.transcodingFinishedAt,
           transcribingFinishedAt: UploadRecord.transcribingFinishedAt,
           summary: UploadRecord.summary,
-          summaryEmbedding: UploadRecord.summaryEmbedding,
-          searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
+          summaryEmbedding: embeddingOf(
+            UploadRecord.summaryEmbedding,
+            UploadRecord.legacySummaryEmbedding,
+          ),
+          searchSummaryEmbedding: embeddingOf(
+            UploadRecord.searchSummaryEmbedding,
+            UploadRecord.legacySearchSummaryEmbedding,
+          ),
           probe: UploadRecord.probe,
           transcriptLanguage: UploadRecord.transcriptLanguage,
           languageOverride: UploadRecord.languageOverride,
@@ -277,9 +284,15 @@ async function getDocument(
           start: TranscriptParagraph.start,
           end: TranscriptParagraph.end,
           speaker: TranscriptParagraph.speaker,
-          speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+          speakerEmbedding: embeddingOf(
+            TranscriptParagraph.speakerEmbedding,
+            TranscriptParagraph.legacySpeakerEmbedding,
+          ),
           text: TranscriptParagraph.text,
-          embedding: TranscriptParagraph.embedding,
+          embedding: embeddingOf(
+            TranscriptParagraph.embedding,
+            TranscriptParagraph.legacyEmbedding,
+          ),
         })
         .from(TranscriptParagraph)
         .where(eq(TranscriptParagraph.uploadRecordId, documentId))

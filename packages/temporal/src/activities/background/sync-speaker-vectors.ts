@@ -1,5 +1,6 @@
 import {
   db,
+  embeddingOf,
   Speaker,
   SpeakerAttribution,
   SpeakerParagraphLabel,
@@ -53,7 +54,10 @@ export async function syncSpeakerVectors(
     .select({
       id: TranscriptParagraph.id,
       speaker: TranscriptParagraph.speaker,
-      speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+      speakerEmbedding: embeddingOf(
+        TranscriptParagraph.speakerEmbedding,
+        TranscriptParagraph.legacySpeakerEmbedding,
+      ),
     })
     .from(TranscriptParagraph)
     .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))

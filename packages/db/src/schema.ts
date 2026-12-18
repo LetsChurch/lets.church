@@ -20,6 +20,7 @@ import {
   uniqueIndex,
   uuid,
   varchar,
+  vector,
 } from 'drizzle-orm/pg-core';
 
 // PostgreSQL citext preserves string values while applying case-insensitive
@@ -2106,10 +2107,21 @@ export const UploadRecord = pgTable(
     // Search-optimized restatement (concepts/entities/scripture refs); never
     // rendered to users, exists only to be embedded for similarity search.
     searchSummary: text('search_summary'),
-    // 1536-dim OpenAI text-embedding-3-small vectors. JSONB now; convertible
-    // to pgvector when the extension is enabled (same plan as speaker_embedding).
-    summaryEmbedding: jsonb('summary_embedding').$type<number[]>(),
-    searchSummaryEmbedding: jsonb('search_summary_embedding').$type<number[]>(),
+    // 1536-dim OpenAI text-embedding-3-small vectors. Stored only: OpenSearch
+    // does the similarity search, so there's no vector index.
+    // Moving from JSONB to pgvector (a third of the size) without a table
+    // rewrite: new rows write the vector column, and backfillEmbeddingVectors
+    // copies old rows across, nulling the JSONB copy so vacuum can reuse its
+    // space. Read through embeddingOf() in @letschurch/db until the legacy
+    // column is dropped and `*_vec` renamed to the original name.
+    summaryEmbedding: vector('summary_embedding_vec', { dimensions: 1536 }),
+    searchSummaryEmbedding: vector('search_summary_embedding_vec', {
+      dimensions: 1536,
+    }),
+    legacySummaryEmbedding: jsonb('summary_embedding').$type<number[]>(),
+    legacySearchSummaryEmbedding: jsonb('search_summary_embedding').$type<
+      number[]
+    >(),
     summarizedAt: timestamp('summarized_at', { precision: 3 }),
     // YouTube-style outline panel: per-section description tied to one
     // OUTLINE annotation. Populated by the summarize activity, which
@@ -2218,18 +2230,20 @@ export const TranscriptParagraph = pgTable(
     // Worker-local speaker label (e.g. SPEAKER_00); not yet surfaced in the UI.
     speaker: text('speaker'),
     // 192-dim titanet embedding for this paragraph's speaker (denormalized;
-    // speaker identity/dedup is a later concern). JSONB now; convertible to a
-    // pgvector column later if/when the extension is enabled.
-    speakerEmbedding: jsonb('speaker_embedding').$type<number[]>(),
+    // speaker identity/dedup is a later concern). JSONB → pgvector move: see
+    // UploadRecord.summaryEmbedding.
+    speakerEmbedding: vector('speaker_embedding_vec', { dimensions: 192 }),
+    legacySpeakerEmbedding: jsonb('speaker_embedding').$type<number[]>(),
     text: text('text').notNull(),
     // Per-word timings for in-player word-level highlighting.
     words: jsonb('words')
       .$type<Array<{ word: string; start: number; end: number }>>()
       .notNull(),
     // 1536-dim OpenAI text-embedding-3-small vector for this paragraph's text
-    // (semantic search signal). Same JSONB-now / pgvector-later pattern as
-    // speaker_embedding above.
-    embedding: jsonb('embedding').$type<number[]>(),
+    // (semantic search signal). Stored only, and moving to pgvector, like
+    // UploadRecord.summaryEmbedding.
+    embedding: vector('embedding_vec', { dimensions: 1536 }),
+    legacyEmbedding: jsonb('embedding').$type<number[]>(),
   },
   (TranscriptParagraph) => ({
     transcript_paragraph_uploadRecord_fkey: foreignKey({
@@ -2365,9 +2379,11 @@ export const TranscriptWindow = pgTable(
     end: doublePrecision('end').notNull(),
     // sha256 of the window's concatenated text — the reuse key (see above).
     textHash: text('text_hash').notNull(),
-    // 1536-dim OpenAI text-embedding-3-small vector. Same JSONB-now /
-    // pgvector-later pattern as transcript_paragraph.embedding.
-    embedding: jsonb('embedding').$type<number[]>().notNull(),
+    // 1536-dim OpenAI text-embedding-3-small vector. Stored only, and moving
+    // to pgvector, like UploadRecord.summaryEmbedding. Each row has one of
+    // the two; the vector column becomes NOT NULL once the move is done.
+    embedding: vector('embedding_vec', { dimensions: 1536 }),
+    legacyEmbedding: jsonb('embedding').$type<number[]>(),
   },
   (TranscriptWindow) => ({
     transcript_window_uploadRecord_fkey: foreignKey({

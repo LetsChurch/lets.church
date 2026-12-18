@@ -1,4 +1,4 @@
-import { db, UploadRecord } from '@letschurch/db';
+import { db, hasEmbedding, UploadRecord } from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
@@ -42,8 +42,14 @@ async function embedUpload(
     .select({
       summary: UploadRecord.summary,
       searchSummary: UploadRecord.searchSummary,
-      summaryEmbedding: UploadRecord.summaryEmbedding,
-      searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
+      hasSummaryEmbedding: hasEmbedding(
+        UploadRecord.summaryEmbedding,
+        UploadRecord.legacySummaryEmbedding,
+      ),
+      hasSearchSummaryEmbedding: hasEmbedding(
+        UploadRecord.searchSummaryEmbedding,
+        UploadRecord.legacySearchSummaryEmbedding,
+      ),
     })
     .from(UploadRecord)
     .where(eq(UploadRecord.id, uploadRecordId))
@@ -61,7 +67,7 @@ async function embedUpload(
     return {};
   }
 
-  if (!force && row.summaryEmbedding && row.searchSummaryEmbedding) {
+  if (!force && row.hasSummaryEmbedding && row.hasSearchSummaryEmbedding) {
     activityLogger.info('Summary embeddings already present, skipping');
     return {};
   }
@@ -89,6 +95,9 @@ async function embedUpload(
     .set({
       summaryEmbedding: summaryEmb.embedding,
       searchSummaryEmbedding: searchEmb.embedding,
+      // Mid JSONB → pgvector move: the vector columns are the copy now.
+      legacySummaryEmbedding: null,
+      legacySearchSummaryEmbedding: null,
     })
     .where(eq(UploadRecord.id, uploadRecordId));
 

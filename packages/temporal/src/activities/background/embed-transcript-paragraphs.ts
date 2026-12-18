@@ -1,5 +1,5 @@
-import { db, TranscriptParagraph } from '@letschurch/db';
-import { and, asc, eq, isNull } from 'drizzle-orm';
+import { db, lacksEmbedding, TranscriptParagraph } from '@letschurch/db';
+import { and, asc, eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
 import { withHeartbeat } from '../../util/heartbeat';
@@ -53,7 +53,10 @@ async function embedTranscriptParagraphs(
         ? eq(TranscriptParagraph.uploadRecordId, uploadRecordId)
         : and(
             eq(TranscriptParagraph.uploadRecordId, uploadRecordId),
-            isNull(TranscriptParagraph.embedding),
+            lacksEmbedding(
+              TranscriptParagraph.embedding,
+              TranscriptParagraph.legacyEmbedding,
+            ),
           ),
     )
     .orderBy(asc(TranscriptParagraph.order));
@@ -101,7 +104,8 @@ async function embedTranscriptParagraphs(
         slice.map((r, i) =>
           tx
             .update(TranscriptParagraph)
-            .set({ embedding: res.data[i]?.embedding })
+            // Mid JSONB → pgvector move: the vector column is the copy now.
+            .set({ embedding: res.data[i]?.embedding, legacyEmbedding: null })
             .where(eq(TranscriptParagraph.id, r.id)),
         ),
       );

@@ -23,7 +23,7 @@
 // only attributed label is the first one (SPEAKER_00), which renumber never
 // renames, so attributions stay valid.
 
-import { db, TranscriptParagraph } from '@letschurch/db';
+import { db, embeddingOf, TranscriptParagraph } from '@letschurch/db';
 import indexDocument from '@letschurch/temporal/activities/background/index-document';
 import { asc, eq } from 'drizzle-orm';
 
@@ -43,7 +43,10 @@ for (const { uploadRecordId } of uploadRows) {
       start: TranscriptParagraph.start,
       end: TranscriptParagraph.end,
       speaker: TranscriptParagraph.speaker,
-      speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+      speakerEmbedding: embeddingOf(
+        TranscriptParagraph.speakerEmbedding,
+        TranscriptParagraph.legacySpeakerEmbedding,
+      ),
     })
     .from(TranscriptParagraph)
     .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))
@@ -124,7 +127,11 @@ for (const { uploadRecordId } of uploadRows) {
     for (const u of updates) {
       await tx
         .update(TranscriptParagraph)
-        .set({ speaker: u.speaker, speakerEmbedding: u.emb })
+        .set({
+          speaker: u.speaker,
+          speakerEmbedding: u.emb,
+          legacySpeakerEmbedding: null,
+        })
         .where(eq(TranscriptParagraph.id, u.id));
     }
   });

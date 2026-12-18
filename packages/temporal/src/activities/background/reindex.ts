@@ -1,6 +1,7 @@
 import {
   Channel,
   db,
+  hasEmbedding,
   Organization,
   SpeakerAttribution,
   UploadRecord,
@@ -37,7 +38,10 @@ import { syncSpeakerVectors } from './sync-speaker-vectors';
 // mediaSummaryFields). Transcoding produces an AUDIO variant exactly when the
 // source has an audio stream, so this needn't parse the stored probe.
 const mediaIndexable = or(
-  isNotNull(UploadRecord.summaryEmbedding),
+  hasEmbedding(
+    UploadRecord.summaryEmbedding,
+    UploadRecord.legacySummaryEmbedding,
+  ),
   and(
     isNotNull(UploadRecord.transcodingFinishedAt),
     sql`not ('AUDIO' = any(${UploadRecord.variants}))`,

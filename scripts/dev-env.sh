@@ -133,7 +133,9 @@ cmd_cert() {
 check_pg_major() {
   local volume=$1 image want have
   docker volume inspect "$volume" >/dev/null 2>&1 || return 0
-  image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$infra_dir/docker-compose.infra.yml" | head -1)
+  # The dev image is built on the stock one (it adds pgvector); its FROM line
+  # names the major.
+  image=$(sed -n 's/^FROM *\(postgres:[^ ]*\).*/\1/p' "$infra_dir/etc/postgres/Dockerfile" | head -1)
   want=$(printf '%s' "${image#postgres:}" | sed 's/[^0-9].*//')
   [ -n "$want" ] || return 0
   # Majors with data, from the 18+ layout (`<major>/docker`) and the older one.
@@ -157,7 +159,8 @@ cmd_infra_up() {
   done
   check_pg_major "$pg_volume"
   cmd_cert
-  infra up -d --remove-orphans "$@"
+  # --build picks up changes to etc/postgres/Dockerfile; unchanged, it's cached.
+  infra up -d --build --remove-orphans "$@"
   wait_healthy postgres opensearch valkey temporal
 }
 

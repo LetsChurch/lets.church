@@ -51,6 +51,7 @@ vi.mock('@letschurch/db', () => ({
     ...mocks.tx,
     transaction: async (fn: (tx: unknown) => unknown) => fn(mocks.tx),
   },
+  embeddingOf: () => ({}),
   SpeakerAttribution: { table: 'speaker_attribution' },
   SpeakerTagRequest: { table: 'speaker_tag_request' },
   TranscriptParagraph: { table: 'transcript_paragraph' },
@@ -104,7 +105,13 @@ describe('clearTranscriptParagraphs', () => {
     ]);
     expect(mocks.calls.inserted).toBe(0);
     expect(mocks.calls.updates).toContainEqual(
-      expect.objectContaining({ summary: null, summaryEmbedding: null }),
+      expect.objectContaining({
+        summary: null,
+        summaryEmbedding: null,
+        // Mid JSONB → pgvector move: the legacy copy goes too.
+        legacySummaryEmbedding: null,
+        legacySearchSummaryEmbedding: null,
+      }),
     );
     expect(mocks.calls.updates).toContainEqual({ transcriptLanguage: null });
     // Pending tag requests for the old labels can't be approved any more.

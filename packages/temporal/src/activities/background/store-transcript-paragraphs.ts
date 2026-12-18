@@ -1,6 +1,11 @@
 import { createHash } from 'node:crypto';
 
-import { db, TranscriptParagraph, UploadRecord } from '@letschurch/db';
+import {
+  db,
+  embeddingOf,
+  TranscriptParagraph,
+  UploadRecord,
+} from '@letschurch/db';
 import { eq } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
@@ -43,7 +48,13 @@ function fingerprintTranscriptSource(
             start,
             end,
             speaker,
-            speakerEmbedding,
+            // pgvector keeps 32-bit floats and prints them in fewer digits
+            // than the transcript JSON (and the legacy JSONB column) had.
+            // Rounding both sides to 32 bits lets an unchanged transcript
+            // match what's stored.
+            speakerEmbedding: Array.isArray(speakerEmbedding)
+              ? speakerEmbedding.map((x: number) => Math.fround(x))
+              : speakerEmbedding,
             text,
             words: words.map(({ word, start, end }) => ({ word, start, end })),
           }),
@@ -142,6 +153,8 @@ export const CLEARED_SUMMARY = {
   summarizedAt: null,
   summaryEmbedding: null,
   searchSummaryEmbedding: null,
+  legacySummaryEmbedding: null,
+  legacySearchSummaryEmbedding: null,
 } satisfies Partial<typeof UploadRecord.$inferInsert>;
 
 type TranscriptParagraphRow = typeof TranscriptParagraph.$inferInsert & {
@@ -168,7 +181,10 @@ export async function replaceTranscriptParagraphs(
             start: TranscriptParagraph.start,
             end: TranscriptParagraph.end,
             speaker: TranscriptParagraph.speaker,
-            speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+            speakerEmbedding: embeddingOf(
+              TranscriptParagraph.speakerEmbedding,
+              TranscriptParagraph.legacySpeakerEmbedding,
+            ),
             text: TranscriptParagraph.text,
             words: TranscriptParagraph.words,
           })

@@ -337,6 +337,13 @@ eval-scripture-refs *args:
 backfill-scripture-refs:
   just temporal workflow start --task-queue background --type backfillScriptureRefsWorkflow --workflow-id backfill-scripture-refs --input '{}'
 
+# Move embeddings from the legacy JSONB columns to pgvector, a batch at a time
+# with no table locks, pausing while the WAL archive backlog or table growth
+# runs high. Idempotent; progress via the getBackfillEmbeddingVectorsProgress
+# query. In prod, start the same workflow type with the same id.
+backfill-embedding-vectors:
+  just temporal workflow start --task-queue background --type backfillEmbeddingVectorsWorkflow --workflow-id backfill-embedding-vectors --input '{}'
+
 # Generate timeline storyboards (sprite sheets + storyboard.vtt) for every video
 # upload that doesn't have one yet, at the lowest priority so new uploads'
 # transcodes always go first. Idempotent and resumable.

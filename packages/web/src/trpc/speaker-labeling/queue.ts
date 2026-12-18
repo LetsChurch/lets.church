@@ -10,6 +10,7 @@
 import {
   Channel,
   db,
+  embeddingOf,
   Speaker,
   SpeakerAttribution,
   SpeakerParagraphLabel,
@@ -297,7 +298,10 @@ export async function collectUnlabeledSegments(
       uploadRecordId: TranscriptParagraph.uploadRecordId,
       start: TranscriptParagraph.start,
       text: TranscriptParagraph.text,
-      speakerEmbedding: TranscriptParagraph.speakerEmbedding,
+      speakerEmbedding: embeddingOf(
+        TranscriptParagraph.speakerEmbedding,
+        TranscriptParagraph.legacySpeakerEmbedding,
+      ),
       effectiveLabel: sql<
         string | null
       >`coalesce(${SpeakerParagraphLabel.label}, ${TranscriptParagraph.speaker})`,

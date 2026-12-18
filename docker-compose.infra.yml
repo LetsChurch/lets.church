@@ -231,7 +231,9 @@ services:
   # Service Dependencies
   #
   postgres:
-    image: postgres:19.0-alpine3.23
+    # postgres:19.0-alpine3.23 plus pgvector; see etc/postgres/Dockerfile.
+    build: ./etc/postgres
+    image: lc-postgres:19.0-pgvector1.0.0
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${PG_USER}

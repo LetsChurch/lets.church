@@ -29,6 +29,13 @@ export {
   backfillOriginalImageUploadStatesBatch,
 } from './backfill-original-image-upload-states';
 export {
+  type BackfillEmbeddingVectorsBatchParams,
+  type BackfillEmbeddingVectorsBatchResult,
+  backfillEmbeddingVectorsBatch,
+  type EmbeddingBackfillHealth,
+  getEmbeddingBackfillHealth,
+} from './backfill-embedding-vectors';
+export {
   type BackfillScriptureRefsBatchParams,
   type BackfillScriptureRefsBatchResult,
   backfillScriptureRefsBatch,

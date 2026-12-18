@@ -115,6 +115,24 @@ export const getBackfillScriptureRefsProgressQuery = query<
   'getBackfillScriptureRefsProgress'
 >('getBackfillScriptureRefsProgress');
 
+export type BackfillEmbeddingVectorsProgress = {
+  /** The table being walked, or null once every table is done. */
+  table: string | null;
+  /** Rows moved so far, per table. */
+  moved: Record<string, number>;
+  /** At the last health check (null before it). */
+  tableBytes: number | null;
+  archiveLagBytes: number | null;
+  /** Why the backfill is waiting, or null while it's moving rows. */
+  pausedFor: 'archive-lag' | 'table-growth' | null;
+};
+
+export const getBackfillEmbeddingVectorsProgressQuery = query<
+  BackfillEmbeddingVectorsProgress,
+  [],
+  'getBackfillEmbeddingVectorsProgress'
+>('getBackfillEmbeddingVectorsProgress');
+
 export type BackfillSizesProgress = {
   totalUpdated: number;
   totalSkipped: number;
