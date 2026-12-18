@@ -2172,12 +2172,7 @@ export const mediaProcedures = {
       // of truth for the vector). Null until the summarize-upload activity has
       // run, in which case there's no related content to show yet.
       const current = await db.query.UploadRecord.findFirst({
-        columns: {
-          summaryEmbedding: true,
-          legacySummaryEmbedding: true,
-          channelId: true,
-          visibility: true,
-        },
+        columns: { summaryEmbedding: true, channelId: true, visibility: true },
         with: {
           channel: {
             columns: { id: true, visibility: true, approvedAt: true },
@@ -2216,9 +2211,7 @@ export const mediaProcedures = {
         }
       }
 
-      // Mid JSONB → pgvector move; see embeddingOf in @letschurch/db.
-      const queryVector =
-        current.legacySummaryEmbedding ?? current.summaryEmbedding;
+      const queryVector = current.summaryEmbedding;
 
       if (!queryVector || queryVector.length === 0) {
         return empty;

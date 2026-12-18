@@ -2108,20 +2108,13 @@ export const UploadRecord = pgTable(
     // rendered to users, exists only to be embedded for similarity search.
     searchSummary: text('search_summary'),
     // 1536-dim OpenAI text-embedding-3-small vectors. Stored only: OpenSearch
-    // does the similarity search, so there's no vector index.
-    // Moving from JSONB to pgvector (a third of the size) without a table
-    // rewrite: new rows write the vector column, and backfillEmbeddingVectors
-    // copies old rows across, nulling the JSONB copy so vacuum can reuse its
-    // space. Read through embeddingOf() in @letschurch/db until the legacy
-    // column is dropped and `*_vec` renamed to the original name.
+    // does the similarity search, so there's no vector index. The `_vec`
+    // column names are left from the move off JSONB (2026-12), which added
+    // them beside the JSONB columns to avoid rewriting the tables.
     summaryEmbedding: vector('summary_embedding_vec', { dimensions: 1536 }),
     searchSummaryEmbedding: vector('search_summary_embedding_vec', {
       dimensions: 1536,
     }),
-    legacySummaryEmbedding: jsonb('summary_embedding').$type<number[]>(),
-    legacySearchSummaryEmbedding: jsonb('search_summary_embedding').$type<
-      number[]
-    >(),
     summarizedAt: timestamp('summarized_at', { precision: 3 }),
     // YouTube-style outline panel: per-section description tied to one
     // OUTLINE annotation. Populated by the summarize activity, which
@@ -2230,20 +2223,16 @@ export const TranscriptParagraph = pgTable(
     // Worker-local speaker label (e.g. SPEAKER_00); not yet surfaced in the UI.
     speaker: text('speaker'),
     // 192-dim titanet embedding for this paragraph's speaker (denormalized;
-    // speaker identity/dedup is a later concern). JSONB → pgvector move: see
-    // UploadRecord.summaryEmbedding.
+    // speaker identity/dedup is a later concern).
     speakerEmbedding: vector('speaker_embedding_vec', { dimensions: 192 }),
-    legacySpeakerEmbedding: jsonb('speaker_embedding').$type<number[]>(),
     text: text('text').notNull(),
     // Per-word timings for in-player word-level highlighting.
     words: jsonb('words')
       .$type<Array<{ word: string; start: number; end: number }>>()
       .notNull(),
     // 1536-dim OpenAI text-embedding-3-small vector for this paragraph's text
-    // (semantic search signal). Stored only, and moving to pgvector, like
-    // UploadRecord.summaryEmbedding.
+    // (semantic search signal). Stored only, like UploadRecord's embeddings.
     embedding: vector('embedding_vec', { dimensions: 1536 }),
-    legacyEmbedding: jsonb('embedding').$type<number[]>(),
   },
   (TranscriptParagraph) => ({
     transcript_paragraph_uploadRecord_fkey: foreignKey({
@@ -2379,11 +2368,10 @@ export const TranscriptWindow = pgTable(
     end: doublePrecision('end').notNull(),
     // sha256 of the window's concatenated text — the reuse key (see above).
     textHash: text('text_hash').notNull(),
-    // 1536-dim OpenAI text-embedding-3-small vector. Stored only, and moving
-    // to pgvector, like UploadRecord.summaryEmbedding. Each row has one of
-    // the two; the vector column becomes NOT NULL once the move is done.
+    // 1536-dim OpenAI text-embedding-3-small vector. Stored only, like
+    // UploadRecord's embeddings. Nullable only because making it NOT NULL
+    // would lock the table for a full scan; every writer sets it.
     embedding: vector('embedding_vec', { dimensions: 1536 }),
-    legacyEmbedding: jsonb('embedding').$type<number[]>(),
   },
   (TranscriptWindow) => ({
     transcript_window_uploadRecord_fkey: foreignKey({

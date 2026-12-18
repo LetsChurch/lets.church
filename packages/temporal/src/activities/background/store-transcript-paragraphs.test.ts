@@ -39,7 +39,6 @@ vi.mock('@letschurch/db', () => ({
     ...mocks.tx,
     transaction: async (fn: (tx: unknown) => unknown) => fn(mocks.tx),
   },
-  embeddingOf: () => ({}),
   TranscriptParagraph: {},
   UploadRecord: {},
 }));

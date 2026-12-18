@@ -1,5 +1,5 @@
-import { db, hasEmbedding, UploadRecord } from '@letschurch/db';
-import { eq } from 'drizzle-orm';
+import { db, UploadRecord } from '@letschurch/db';
+import { eq, isNotNull } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
 import { withHeartbeat } from '../../util/heartbeat';
@@ -42,14 +42,8 @@ async function embedUpload(
     .select({
       summary: UploadRecord.summary,
       searchSummary: UploadRecord.searchSummary,
-      hasSummaryEmbedding: hasEmbedding(
-        UploadRecord.summaryEmbedding,
-        UploadRecord.legacySummaryEmbedding,
-      ),
-      hasSearchSummaryEmbedding: hasEmbedding(
-        UploadRecord.searchSummaryEmbedding,
-        UploadRecord.legacySearchSummaryEmbedding,
-      ),
+      hasSummaryEmbedding: isNotNull(UploadRecord.summaryEmbedding),
+      hasSearchSummaryEmbedding: isNotNull(UploadRecord.searchSummaryEmbedding),
     })
     .from(UploadRecord)
     .where(eq(UploadRecord.id, uploadRecordId))
@@ -95,9 +89,6 @@ async function embedUpload(
     .set({
       summaryEmbedding: summaryEmb.embedding,
       searchSummaryEmbedding: searchEmb.embedding,
-      // Mid JSONB → pgvector move: the vector columns are the copy now.
-      legacySummaryEmbedding: null,
-      legacySearchSummaryEmbedding: null,
     })
     .where(eq(UploadRecord.id, uploadRecordId));
 

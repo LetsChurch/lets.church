@@ -4,7 +4,6 @@ import {
   ChannelMembership,
   ChannelSubscription,
   db,
-  embeddingOf,
   FeaturedUpload,
   Speaker,
   SpeakerAttribution,
@@ -2001,10 +2000,7 @@ export const channelRouter = router({
         .select({
           id: TranscriptParagraph.id,
           speaker: TranscriptParagraph.speaker,
-          speakerEmbedding: embeddingOf(
-            TranscriptParagraph.speakerEmbedding,
-            TranscriptParagraph.legacySpeakerEmbedding,
-          ),
+          speakerEmbedding: TranscriptParagraph.speakerEmbedding,
           overrideLabel: SpeakerParagraphLabel.label,
         })
         .from(TranscriptParagraph)

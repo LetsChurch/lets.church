@@ -1,10 +1,5 @@
 export { annotateTranscriptWorkflow } from './annotate-transcript';
 export {
-  type BackfillEmbeddingVectorsWorkflowParams,
-  backfillEmbeddingVectorsWorkflow,
-  getBackfillEmbeddingVectorsProgressQuery,
-} from './backfill-embedding-vectors';
-export {
   type BackfillFilenamesWorkflowParams,
   backfillFilenamesWorkflow,
   getBackfillFilenamesProgressQuery,

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 
-import { db, embeddingOf, TranscriptWindow } from '@letschurch/db';
+import { db, TranscriptWindow } from '@letschurch/db';
 import { and, eq, notInArray, sql } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
@@ -147,10 +147,7 @@ export async function embedWindowsCached(
     .select({
       startOrder: TranscriptWindow.startOrder,
       textHash: TranscriptWindow.textHash,
-      embedding: embeddingOf(
-        TranscriptWindow.embedding,
-        TranscriptWindow.legacyEmbedding,
-      ),
+      embedding: TranscriptWindow.embedding,
     })
     .from(TranscriptWindow)
     .where(eq(TranscriptWindow.uploadRecordId, uploadRecordId));
@@ -254,8 +251,6 @@ export async function embedWindowsCached(
               end: sql`excluded.end`,
               textHash: sql`excluded.text_hash`,
               embedding: sql`excluded.embedding_vec`,
-              // Mid JSONB → pgvector move: the vector column is the copy now.
-              legacyEmbedding: null,
             },
           });
       }

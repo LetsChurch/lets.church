@@ -19,7 +19,6 @@ import path from 'node:path';
 import {
   Annotation,
   db,
-  embeddingOf,
   TranscriptParagraph,
   UploadRecord,
 } from '@letschurch/db';
@@ -40,14 +39,8 @@ for (const uploadId of LLM_SEEDED_UPLOAD_IDS) {
       summary: UploadRecord.summary,
       searchSummary: UploadRecord.searchSummary,
       sections: UploadRecord.sections,
-      summaryEmbedding: embeddingOf(
-        UploadRecord.summaryEmbedding,
-        UploadRecord.legacySummaryEmbedding,
-      ),
-      searchSummaryEmbedding: embeddingOf(
-        UploadRecord.searchSummaryEmbedding,
-        UploadRecord.legacySearchSummaryEmbedding,
-      ),
+      summaryEmbedding: UploadRecord.summaryEmbedding,
+      searchSummaryEmbedding: UploadRecord.searchSummaryEmbedding,
       summarizedAt: UploadRecord.summarizedAt,
     })
     .from(UploadRecord)
@@ -74,16 +67,10 @@ for (const uploadId of LLM_SEEDED_UPLOAD_IDS) {
       start: TranscriptParagraph.start,
       end: TranscriptParagraph.end,
       speaker: TranscriptParagraph.speaker,
-      speakerEmbedding: embeddingOf(
-        TranscriptParagraph.speakerEmbedding,
-        TranscriptParagraph.legacySpeakerEmbedding,
-      ),
+      speakerEmbedding: TranscriptParagraph.speakerEmbedding,
       text: TranscriptParagraph.text,
       words: TranscriptParagraph.words,
-      embedding: embeddingOf(
-        TranscriptParagraph.embedding,
-        TranscriptParagraph.legacyEmbedding,
-      ),
+      embedding: TranscriptParagraph.embedding,
     })
     .from(TranscriptParagraph)
     .where(eq(TranscriptParagraph.uploadRecordId, uploadId))
