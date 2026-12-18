@@ -103,6 +103,7 @@ export {
   sendDonationYearEndStatementsAdminSummary,
 } from './donation-year-end-statements';
 export { default as getProbe } from './get-probe';
+export { sendSiteDigest } from './site-digest';
 export {
   getNoParagraphsUploadCount,
   getReprocessBatch,

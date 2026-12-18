@@ -37,6 +37,8 @@ export const dashboardPaths = {
   adminImportSources: () => '/dashboard/admin/import-sources',
   adminLinkSuggestions: () => '/dashboard/admin/link-suggestions',
   adminDonations: () => '/dashboard/admin/donations',
+  admin: () => '/dashboard/admin',
+  adminAnalytics: () => '/dashboard/admin/analytics',
   accountDonationStatement: (year: number) =>
     `/dashboard/account/donations/${year}`,
 } as const;

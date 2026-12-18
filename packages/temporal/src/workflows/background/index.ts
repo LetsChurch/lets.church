@@ -49,6 +49,7 @@ export {
 } from './delete-channel';
 export { deleteUploadWorkflow } from './delete-upload';
 export { donationAdminDigestWorkflow } from './donation-admin-digest';
+export { siteDigestWorkflow } from './site-digest';
 export {
   donationYearEndStatementsWorkflow,
   donationYearEndStatementWorkflow,

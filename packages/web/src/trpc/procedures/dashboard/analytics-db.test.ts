@@ -181,6 +181,57 @@ describe.skipIf(!integration)('analytics queries', () => {
     await db.delete(AppUser).where(eq(AppUser.id, appUserId));
   });
 
+  test('site growth counts a processed public upload once', async () => {
+    const admin = analyticsRouter.createCaller({ isSiteAdmin: true } as never);
+    await expect(caller.getSiteGrowth({ range: '28d' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+    });
+    const before = await admin.getSiteGrowth({ range: '28d' });
+
+    const id = randomUUID();
+    const now = new Date();
+    await db.insert(UploadRecord).values({
+      id,
+      appUserId,
+      channelId,
+      title: 'Processed',
+      lengthSeconds: 3600,
+      visibility: 'PUBLIC',
+      license: 'STANDARD',
+      variants: [],
+      storageLocation: 'default',
+      uploadFinalized: true,
+      uploadFinalizedAt: now,
+      transcodingFinishedAt: now,
+      transcribingFinishedAt: now,
+      uploadSizeBytes: 2_000_000_000n,
+      updatedAt: now,
+    });
+    try {
+      const after = await admin.getSiteGrowth({ range: '28d' });
+      expect(after.growth.current).toEqual({
+        ...before.growth.current,
+        uploadsFinalized: before.growth.current.uploadsFinalized + 1,
+        transcoded: before.growth.current.transcoded + 1,
+        transcribed: before.growth.current.transcribed + 1,
+      });
+      expect(after.series.at(-1)?.transcoded).toBe(
+        (before.series.at(-1)?.transcoded ?? 0) + 1,
+      );
+      expect(after.library).toMatchObject({
+        processedUploads: before.library.processedUploads + 1,
+        publicUploads: before.library.publicUploads + 1,
+        originalBytes: before.library.originalBytes + 2e9,
+        unmeasuredUploads: before.library.unmeasuredUploads + 1,
+      });
+      expect(after.library.publicSeconds).toBeCloseTo(
+        before.library.publicSeconds + 3600,
+      );
+    } finally {
+      await db.delete(UploadRecord).where(eq(UploadRecord.id, id));
+    }
+  });
+
   test('a channel counts plays, not page opens', async () => {
     const data = await caller.getChannel({ channelId, range: '90d' });
     expect(data.totals.current).toEqual({

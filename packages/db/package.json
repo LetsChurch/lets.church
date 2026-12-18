@@ -8,7 +8,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./types": "./src/types.ts",
-    "./schema": "./src/schema.ts"
+    "./schema": "./src/schema.ts",
+    "./site-stats": "./src/site-stats.ts"
   },
   "scripts": {
     "build": "drizzle-kit generate",

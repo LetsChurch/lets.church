@@ -20,6 +20,10 @@ import {
   UploadRecord,
   UploadState,
 } from '@letschurch/db';
+import {
+  getPipelineHealth,
+  getUnprocessedByChannel,
+} from '@letschurch/db/site-stats';
 import { backupS3 } from '@letschurch/s3/backup';
 import { runAnnotation } from '@letschurch/temporal/activities/background/annotate-transcript';
 import { runAnnotationEdits } from '@letschurch/temporal/activities/background/annotate-transcript-edits';
@@ -2567,6 +2571,15 @@ export const adminRouter = router({
         message: 'Failed to fetch running workflow count',
       });
     }
+  }),
+
+  /** Uploads the pipeline still owes, from the database alone. */
+  getPipelineHealth: adminProcedure.query(async () => {
+    const [health, byChannel] = await Promise.all([
+      getPipelineHealth(),
+      getUnprocessedByChannel(),
+    ]);
+    return { ...health, byChannel };
   }),
 
   getProcessingUploads: adminProcedure.query(async () => {

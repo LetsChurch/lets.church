@@ -1,4 +1,5 @@
 import { db } from '@letschurch/db';
+import { getGrowth, getGrowthSeries } from '@letschurch/db/site-stats';
 import { TRPCError } from '@trpc/server';
 import { type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -452,6 +453,31 @@ export const analyticsRouter = router({
     ]);
     return { ...overview, topChannels, audience, searches };
   }),
+
+  /** The size of the site and how fast it's growing. */
+  getSiteGrowth: adminProcedure.input(rangeInput).query(async ({ input }) => {
+    const now = new Date();
+    const bounds = rangeBounds(input.range, now);
+    const [library, current, previous, series] = await Promise.all([
+      getLibrary(),
+      getGrowth(bounds.start),
+      bounds.previousStart
+        ? getGrowth(bounds.previousStart, bounds.start)
+        : null,
+      getGrowthSeries(bounds.start, bounds.unit),
+    ]);
+    return {
+      unit: bounds.unit,
+      library,
+      growth: { current, previous },
+      series: fillSeries(series, bounds, now, {
+        accounts: 0,
+        uploadsFinalized: 0,
+        transcoded: 0,
+        transcribed: 0,
+      }),
+    };
+  }),
 });
 
 /**
@@ -479,4 +505,42 @@ async function getSiteSearches({ start }: RangeBounds) {
     top(sql`max(media_count) = 0`),
   ]);
   return { total, popular, unmatched };
+}
+
+/** Everything there is now, not what happened in a period. */
+async function getLibrary() {
+  // Processed: transcoded and transcribed. Public: the upload and its channel.
+  const processed = sql`r.transcoding_finished_at IS NOT NULL
+    AND r.transcribing_finished_at IS NOT NULL`;
+  const isPublic = sql`r.visibility = 'PUBLIC' AND c.visibility = 'PUBLIC'
+    AND c.deleted_at IS NULL`;
+  return one<{
+    accounts: number;
+    channels: number;
+    publicChannels: number;
+    processedUploads: number;
+    publicUploads: number;
+    publicSeconds: number;
+    originalBytes: number;
+    processedBytes: number;
+    unmeasuredUploads: number;
+  }>(sql`
+    SELECT
+      (SELECT count(*)::int FROM app_user WHERE deleted_at IS NULL) AS accounts,
+      (SELECT count(*)::int FROM channel WHERE deleted_at IS NULL) AS channels,
+      (SELECT count(*)::int FROM channel
+        WHERE deleted_at IS NULL AND visibility = 'PUBLIC') AS "publicChannels",
+      count(*) FILTER (WHERE r.deleted_at IS NULL AND ${processed})::int
+        AS "processedUploads",
+      count(*) FILTER (WHERE r.deleted_at IS NULL AND ${processed}
+        AND ${isPublic})::int AS "publicUploads",
+      coalesce(sum(r.length_seconds) FILTER (WHERE r.deleted_at IS NULL
+        AND ${processed} AND ${isPublic}), 0)::float8 AS "publicSeconds",
+      -- Deleted uploads hold their storage until their files are removed.
+      coalesce(sum(r.upload_size_bytes), 0)::float8 AS "originalBytes",
+      coalesce(sum(r.public_size_bytes), 0)::float8 AS "processedBytes",
+      count(*) FILTER (WHERE r.deleted_at IS NULL AND ${processed}
+        AND r.public_size_bytes IS NULL)::int AS "unmeasuredUploads"
+    FROM upload_record r JOIN channel c ON c.id = r.channel_id
+  `);
 }

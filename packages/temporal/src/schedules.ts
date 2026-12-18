@@ -59,6 +59,12 @@ export const SCHEDULES: ScheduleDefinition[] = [
     spec: { cronExpressions: ['0 8 * * *'], timezone: 'America/New_York' },
   },
   {
+    // 9:00 Eastern: yesterday's numbers, as Metabase's daily email had them.
+    scheduleId: 'site-digest',
+    workflowType: 'siteDigestWorkflow',
+    spec: { cronExpressions: ['0 9 * * *'], timezone: 'America/New_York' },
+  },
+  {
     // January 8, 15:00 UTC: last year's statements, after late-December bank
     // payments have settled. Start donationYearEndStatementsWorkflow by hand
     // with { year } to retry failures or backfill a year.

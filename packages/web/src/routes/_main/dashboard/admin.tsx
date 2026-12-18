@@ -1,7 +1,11 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query';
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 
-import { DashboardPageHeader } from '@/components/dashboard/dashboard-ui';
+import { RankedList, Stat } from '@/components/analytics/sections';
+import {
+  DashboardPageHeader,
+  DashboardPanel,
+} from '@/components/dashboard/dashboard-ui';
 import { Badge, Loader, Text, Title } from '@/components/ui';
 import { useTRPC } from '@/trpc/react';
 
@@ -80,7 +84,7 @@ function AdminPage() {
   });
 
   // Number of workflows actively executing right now (in-progress work).
-  const { data: runningWorkflowCount } = useQuery({
+  const { data: running } = useQuery({
     ...trpc.dashboard.admin.getRunningWorkflowCount.queryOptions(),
     refetchInterval: 15_000,
   });
@@ -132,12 +136,18 @@ function AdminPage() {
         <Title order={2} className="text-lg font-semibold">
           Queues
         </Title>
-        {runningWorkflowCount != null ? (
-          <Badge color={runningWorkflowCount > 0 ? 'blue' : 'gray'} size="sm">
-            {runningWorkflowCount > 0
-              ? `${runningWorkflowCount.toLocaleString()} running`
+        {running != null ? (
+          <Badge color={running.total > 0 ? 'blue' : 'gray'} size="sm">
+            {running.total > 0
+              ? `${running.total.toLocaleString()} running`
               : 'None running'}
           </Badge>
+        ) : null}
+        {running && running.total > 0 ? (
+          <Text size="sm" c="dimmed">
+            {running.processing.toLocaleString()} processing uploads,{' '}
+            {running.imports.toLocaleString()} imports
+          </Text>
         ) : null}
       </div>
       {isLoadingQueueStats ? (
@@ -187,6 +197,8 @@ function AdminPage() {
           Queue stats unavailable.
         </Text>
       )}
+
+      <PipelineHealth />
 
       <Title order={2} className="mb-3 text-lg font-semibold">
         Content
@@ -634,5 +646,83 @@ function AdminPage() {
         </Link>
       </div>
     </>
+  );
+}
+
+/**
+ * Uploads processing still owes. The counts include uploads being processed
+ * now; Failed Uploads lists the ones nothing is working on.
+ */
+function PipelineHealth() {
+  const trpc = useTRPC();
+  const { data } = useQuery(
+    trpc.dashboard.admin.getPipelineHealth.queryOptions(),
+  );
+  const count = (value: number) => (data ? value.toLocaleString() : '…');
+  return (
+    <section className="mb-8" aria-labelledby="pipeline-heading">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-3">
+        <Title
+          order={2}
+          id="pipeline-heading"
+          className="text-lg font-semibold"
+        >
+          Pipeline
+        </Title>
+        <Link
+          to="/dashboard/admin/failed-uploads"
+          className="text-brand text-sm underline-offset-4 hover:underline"
+        >
+          Failed uploads
+        </Link>
+      </div>
+      <dl className="mb-4 grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <Stat
+          label="Not transcoded"
+          info="Uploads with a file that haven't finished transcoding, including those transcoding now."
+          value={count(data?.notTranscoded ?? 0)}
+        />
+        <Stat
+          label="Not transcribed"
+          info="Uploads with a file that haven't finished transcribing, including those transcribing now."
+          value={count(data?.notTranscribed ?? 0)}
+        />
+        <Stat
+          label="Not probed"
+          info="Uploads with a file whose format, length, and streams haven't been read."
+          value={count(data?.unprobed ?? 0)}
+        />
+        <Stat
+          label="Abandoned drafts"
+          info="Uploads started over 30 days ago whose file never finished uploading. Live broadcasts aren't counted."
+          value={count(data?.staleDrafts ?? 0)}
+        />
+      </dl>
+      <DashboardPanel>
+        <h3 className="text-dashboard-ink mb-2 text-sm font-semibold">
+          Unprocessed uploads by channel
+        </h3>
+        {data ? (
+          <RankedList
+            rows={data.byChannel.map((channel) => ({
+              key: channel.id,
+              label: (
+                <Link
+                  to="/dashboard/channels/$channelId"
+                  params={{ channelId: channel.id }}
+                  className="underline-offset-4 hover:underline"
+                >
+                  {channel.name}
+                </Link>
+              ),
+              value: channel.uploads,
+            }))}
+            empty="Every upload is processed."
+          />
+        ) : (
+          <Loader size="xs" />
+        )}
+      </DashboardPanel>
+    </section>
   );
 }

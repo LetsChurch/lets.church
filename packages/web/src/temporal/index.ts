@@ -2001,10 +2001,26 @@ export async function getQueueStats(): Promise<QueueStat[]> {
  * task-queue backlog, this reflects in-progress work — pipelines a worker has
  * already picked up and is actively executing.
  */
-export async function getRunningWorkflowCount(): Promise<number> {
+export async function getRunningWorkflowCount(): Promise<{
+  total: number;
+  processing: number;
+  imports: number;
+}> {
   const c = await client;
-  const { count } = await c.workflow.count("ExecutionStatus = 'Running'");
-  return count;
+  const running = async (type?: string) =>
+    (
+      await c.workflow.count(
+        type
+          ? `ExecutionStatus = 'Running' AND WorkflowType = '${type}'`
+          : "ExecutionStatus = 'Running'",
+      )
+    ).count;
+  const [total, processing, imports] = await Promise.all([
+    running(),
+    running('processMediaWorkflow'),
+    running('importMediaWorkflow'),
+  ]);
+  return { total, processing, imports };
 }
 
 export type StudyGuideWorkflowState = 'running' | 'failed' | 'none';
