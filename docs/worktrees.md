@@ -176,6 +176,39 @@ prefix that doesn't end in `__`.
 Host tools connect to the shared infra ports as before (`HOST_DATABASE_URL`
 points at this checkout's database).
 
+## Upgrading Postgres to a new major version
+
+The shared Postgres keeps its data in `/var/lib/postgresql/<major>/docker`, and
+a new major version won't start on a volume that only has an older one's data.
+`just infra-up` (and so `just start` and `just wt-up`) checks for that and
+stops with a pointer here. Dump with the old version, move its data aside, and
+restore into the new one. For the 18 → 19 move, which matches prod:
+
+```sh
+just stop && just infra-stop   # and `docker stop` any worktree app stacks
+docker run -d --name pg-old -v letschurch_dev_pg-data:/var/lib/postgresql postgres:18.3-alpine3.23
+until docker exec pg-old pg_isready -q -U letschurch; do sleep 1; done
+docker exec pg-old pg_dumpall -U letschurch --clean --if-exists | gzip > pg-dump.sql.gz
+docker rm -f pg-old
+docker run --rm -v letschurch_dev_pg-data:/v alpine sh -c 'mv /v/18/docker /v/18/pre-19-backup'
+just infra up -d postgres      # only Postgres: an empty 19, with etc/postgres-init run
+until docker exec lc-infra-postgres-1 pg_isready -q -h 127.0.0.1 -U letschurch; do sleep 1; done
+gzip -dc pg-dump.sql.gz | docker exec -i lc-infra-postgres-1 psql -q -U letschurch -d postgres
+docker exec lc-infra-postgres-1 vacuumdb -U letschurch --all --analyze-in-stages
+just start                     # the rest of the infrastructure, then the app
+```
+
+The old image runs on its own because the volume's data is what it needs, so
+this works before or after pulling the image change. Start only Postgres for
+the restore: Temporal and listmonk connect to their databases as soon as
+they're up, and the restore can't replace a database in use. Wait for it over
+TCP (`-h 127.0.0.1`): while the init scripts run, the image serves only the
+socket. The restore reports that `letschurch` already exists and can't be
+dropped; those two errors are expected. Delete `/v/18` from the volume once the
+new version has worked for a while. A dump and restore, rather than
+`pg_upgrade`, keeps the move within the Alpine images, whose collation differs
+from the Debian ones that ship `pg_upgrade` pairs.
+
 ## Moving an existing single-stack setup over
 
 The old layout ran Postgres and friends inside the `letschurch_dev` project.

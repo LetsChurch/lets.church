@@ -127,6 +127,25 @@ cmd_cert() {
 # Shared infrastructure
 #
 
+# A new Postgres major won't start on a volume that holds only an older one's
+# data, and a failed start takes every checkout's database down. Stop before
+# that and point at the upgrade steps instead.
+check_pg_major() {
+  local volume=$1 image want have
+  docker volume inspect "$volume" >/dev/null 2>&1 || return 0
+  image=$(sed -n 's/^ *image: *\(postgres:[^ ]*\).*/\1/p' "$infra_dir/docker-compose.infra.yml" | head -1)
+  want=$(printf '%s' "${image#postgres:}" | sed 's/[^0-9].*//')
+  [ -n "$want" ] || return 0
+  # Majors with data, from the 18+ layout (`<major>/docker`) and the older one.
+  have=$(docker run --rm --entrypoint sh -v "$volume:/v:ro" "$image" -c '
+    for f in /v/*/docker/PG_VERSION /v/data/PG_VERSION /v/PG_VERSION; do
+      if [ -s "$f" ]; then cat "$f"; fi
+    done' 2>/dev/null | sort -u | tr '\n' ' ') || true
+  [ -n "$have" ] || return 0
+  case " $have" in *" $want "*) return 0 ;; esac
+  die "the Postgres volume $volume holds data for Postgres ${have% }, but docker-compose.infra.yml now runs $want, which won't start on it. Move the data over first: see \"Upgrading Postgres to a new major version\" in docs/worktrees.md."
+}
+
 cmd_infra_up() {
   # Two Postgres containers on one data volume corrupt it. The pre-split stack
   # (`letschurch_dev`) ran Postgres itself; make sure it's gone first.
@@ -136,6 +155,7 @@ cmd_infra_up() {
     [ "$project" = lc-infra ] ||
       die "container $(docker inspect -f '{{.Name}}' "$id") (project '$project') still uses $pg_volume. Remove the old stack first: \`docker compose -p $project down\` (data volumes are kept)."
   done
+  check_pg_major "$pg_volume"
   cmd_cert
   infra up -d --remove-orphans "$@"
   wait_healthy postgres opensearch valkey temporal

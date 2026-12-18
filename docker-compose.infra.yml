@@ -231,7 +231,7 @@ services:
   # Service Dependencies
   #
   postgres:
-    image: postgres:18.3-alpine3.23
+    image: postgres:19.0-alpine3.23
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${PG_USER}
