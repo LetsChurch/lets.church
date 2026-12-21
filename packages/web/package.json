@@ -144,6 +144,7 @@
   },
   "devDependencies": {
     "@chromatic-com/storybook": "catalog:",
+    "@posthog/rollup-plugin": "^2.0.1",
     "@storybook/addon-a11y": "catalog:",
     "@storybook/addon-docs": "catalog:",
     "@storybook/addon-onboarding": "^10.4.6",

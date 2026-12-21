@@ -65,11 +65,22 @@ target "prod-with-media-tools" {
   project-id = "letschurch-base"
 }
 
+# PostHog source map upload for the web client bundle: the project id and a
+# personal API key with error_tracking:write, both GitLab CI variables.
+variable "POSTHOG_PROJECT_ID" {
+  default = ""
+}
+
 target "web" {
   target = "web"
   tags = ["${REGISTRY}/web:${TAG}"]
   platforms = PLATFORMS
   project-id = "letschurch-web"
+  args = {
+    GIT_SHA = TAG
+    POSTHOG_PROJECT_ID = POSTHOG_PROJECT_ID
+  }
+  secret = ["id=posthog_api_key,env=POSTHOG_PERSONAL_API_KEY"]
 }
 
 target "letsbible" {

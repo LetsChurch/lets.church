@@ -27,7 +27,7 @@ RUN mkdir build
 WORKDIR /home/build/audiowaveform/build
 RUN cmake -D BUILD_STATIC=1 .. && make
 
-FROM node:24.4.1-slim AS base
+FROM node:24.24.0-slim AS base
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
 RUN corepack enable
@@ -73,7 +73,17 @@ COPY --chown=nodeapp:nodeapp packages/ ./packages/
 ARG VITE_LETS_BIBLE_URL=https://lets.bible
 ENV NODE_ENV=production
 ENV VITE_SENTRY_DSN=https://d641f53f296e7abff3b6b269a4decfc4@o387306.ingest.sentry.io/4506108399190016
-RUN pnpm run -r build
+# Source map upload to PostHog error tracking (packages/web/vite.config.ts).
+# Only the web target passes these; without POSTHOG_PROJECT_ID the web build
+# makes no source maps. The personal API key is a build secret, so it stays out
+# of the image and its layers.
+ARG GIT_SHA
+ARG POSTHOG_PROJECT_ID
+RUN --mount=type=secret,id=posthog_api_key,required=false \
+    if [ -s /run/secrets/posthog_api_key ]; then \
+      export HOG_PERSONAL_API_KEY="$(cat /run/secrets/posthog_api_key)"; \
+    fi; \
+    pnpm run -r build
 
 FROM build AS dev
 USER root
@@ -184,8 +194,8 @@ ENV PNPM_HOME="/pnpm"
 ENV PATH="/opt/amd/ama/ma35/bin:$PNPM_HOME:$PATH"
 ENV NODE_ENV=production
 # Graft Node from the official image
-COPY --from=node:24.4.1-slim /usr/local/bin/node /usr/local/bin/
-COPY --from=node:24.4.1-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
+COPY --from=node:24.24.0-slim /usr/local/bin/node /usr/local/bin/
+COPY --from=node:24.24.0-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
 RUN ln -s /usr/local/lib/node_modules/corepack/dist/corepack.js /usr/local/bin/corepack && \
   corepack enable
 # System tools + ffmpeg fallback (Prisma needs openssl/libssl-dev)

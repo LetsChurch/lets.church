@@ -2,13 +2,14 @@
 
 import path from 'node:path';
 
+import posthogSourcemaps from '@posthog/rollup-plugin';
 import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackStart } from '@tanstack/react-start/plugin/vite';
 import viteReact from '@vitejs/plugin-react';
 import { playwright } from '@vitest/browser-playwright';
 import { nitro } from 'nitro/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 // Security response headers applied to every route by Nitro's routeRules (only
 // in the built server — the Vite dev server doesn't run Nitro, so localhost dev
@@ -79,6 +80,34 @@ const serverExternals = [
   'subtitle',
 ];
 
+// Uploads the browser bundle's source maps to PostHog error tracking, so its
+// exception stack traces show the real source. The plugin tags every chunk with
+// an id the uploaded map is keyed by, writes hidden maps (no sourceMappingURL)
+// and deletes them after upload, so they never ship. Only the production image
+// build sets POSTHOG_PROJECT_ID, and HOG_PERSONAL_API_KEY from a Docker build
+// secret (see the Dockerfile); other builds leave the plugin and source maps
+// out. With a project id but no key, hog warns, the maps are deleted and the
+// build carries on. Client only: server errors don't go to PostHog, and the
+// plugin's own `config` hook would turn on source maps for the SSR and Nitro
+// builds too, so it is dropped and the client's are set below.
+const posthogProjectId = process.env.POSTHOG_PROJECT_ID || undefined;
+
+function posthogClientSourcemaps(projectId: string): Plugin {
+  const { config: _config, ...plugin } = posthogSourcemaps({
+    projectId,
+    host: 'https://us.i.posthog.com',
+    sourcemaps: {
+      releaseName: 'web',
+      releaseVersion: process.env.GIT_SHA || undefined,
+    },
+  });
+  return {
+    ...plugin,
+    apply: 'build',
+    applyToEnvironment: (env) => env.name === 'client',
+  };
+}
+
 // More info at: https://storybook.js.org/docs/next/writing-tests/integrations/vitest-addon
 export default defineConfig((_config) => ({
   server: {
@@ -128,7 +157,16 @@ export default defineConfig((_config) => ({
         ]),
     viteReact(),
     tailwindcss(),
+    ...(posthogProjectId && !process.env.VITEST
+      ? [posthogClientSourcemaps(posthogProjectId)]
+      : []),
   ],
+  ...(posthogProjectId && {
+    environments: {
+      // Hidden: uploaded to PostHog and deleted, never served.
+      client: { build: { sourcemap: 'hidden' } },
+    },
+  }),
   ssr: {
     noExternal: ['@tanstack/react-start', '@tanstack/react-router'],
     external: serverExternals,

@@ -31,7 +31,7 @@ stages:
 #  \____|_| |_|_____\____|_|\_\
 
 check:
-  image: node:24.4.1-slim
+  image: node:24.24.0-slim
   stage: verify
   only:
     changes:
@@ -93,7 +93,7 @@ test-go:
 #   |_| |_____|____/ |_|
 
 test:
-  image: node:24.4.1-slim
+  image: node:24.24.0-slim
   stage: verify
   only:
     changes:
