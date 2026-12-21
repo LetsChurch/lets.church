@@ -79,7 +79,8 @@ ENV VITE_SENTRY_DSN=https://d641f53f296e7abff3b6b269a4decfc4@o387306.ingest.sent
 # of the image and its layers.
 ARG GIT_SHA
 ARG POSTHOG_PROJECT_ID
-RUN --mount=type=secret,id=posthog_api_key,required=false \
+# mode: secrets mount root-only (0400), and this stage runs as nodeapp.
+RUN --mount=type=secret,id=posthog_api_key,required=false,mode=0444 \
     if [ -s /run/secrets/posthog_api_key ]; then \
       export HOG_PERSONAL_API_KEY="$(cat /run/secrets/posthog_api_key)"; \
     fi; \

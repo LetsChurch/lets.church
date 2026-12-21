@@ -99,6 +99,9 @@ function posthogClientSourcemaps(projectId: string): Plugin {
     sourcemaps: {
       releaseName: 'web',
       releaseVersion: process.env.GIT_SHA || undefined,
+      // A PostHog outage or bad credentials shouldn't block a deploy: hog's
+      // error is logged and the maps are deleted, so none ship either way.
+      failOnError: false,
     },
   });
   return {
