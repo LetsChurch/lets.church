@@ -154,6 +154,9 @@ times that, through `clientBuckets`.
 Only allow same-origin internal navigation targets. Resolve the candidate
 against a fixed origin and require the result to stay on it (this catches
 backslash and protocol-relative tricks); return a path, never an absolute URL.
+Reject a result whose path starts with `//` too: dot segments can produce one
+on the same origin (`/a/..//evil.example`, `/..\/evil.example`), and the
+browser reads that path as a protocol-relative URL to another site.
 
 ## 8. Centralize controls; don't reimplement
 
@@ -249,11 +252,13 @@ uses the `lc-session` cookie.
   be presented again while its successor is still unused, which covers a
   refresh whose response was lost. The unused successor is revoked and
   replaced, so one live token remains; once the successor has been used, or
-  after the window, it is reuse as before. Password reset, ban and account
-  deletion revoke the refresh tokens like any OIDC client's. Disconnecting
-  forgets the tokens locally and then revokes the family at the provider's
-  RFC 7009 endpoint (`/oidc/revoke`, listed in discovery). That call is best
-  effort: offline, the refresh token stays valid until it expires or one of
+  after the window, it is reuse as before. A retry of a token that has
+  expired since its rotation is refused, and its unused successor stays live.
+  Password reset, ban and account deletion revoke the refresh tokens like any
+  OIDC client's. Disconnecting forgets the tokens locally and then revokes the
+  family at the provider's RFC 7009 endpoint (`/oidc/revoke`, listed in
+  discovery). That call is best effort: offline, the refresh token stays
+  valid until it expires or one of
   those events. Access tokens are stateless JWTs and lapse within ten
   minutes either way.
 - **Retries.** The client retries network errors, 5xx and 429; creates carry
@@ -602,9 +607,11 @@ whole site (one per 6 seconds back; this catches credential stuffing from
 rotating addresses), or when the request has no client IP. The server answers
 with `captchaRequired` and the form then shows hCaptcha; ordinary sign-ins
 skip it. A network is an IPv4 address or an IPv6 /64, so one host can't rotate
-through its addresses. Each attempt **reserves** its failure in every budget
-before the password is checked and gets it back if it signs in (or stops for a
-CAPTCHA), so a burst of concurrent guesses can't all see a full budget.
+through its addresses; an IPv4-mapped IPv6 address (`::ffff:192.0.2.1` or
+`::ffff:c000:201`) counts as its IPv4 address, however it is written. Each
+attempt **reserves** its failure in every budget before the password is
+checked and gets it back if it signs in (or stops for a CAPTCHA), so a burst
+of concurrent guesses can't all see a full budget.
 Accounts are keyed by the identifier as typed, hashed, whether or not it
 exists, so the limiter reveals nothing about which accounts do. That makes
 "the account" each identifier: the username and each email address get their

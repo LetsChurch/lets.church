@@ -181,6 +181,9 @@ export default defineConfig((_config) => ({
         test: {
           name: 'unit',
           include: ['src/**/*.test.ts', 'src/**/*.test.tsx'],
+          // The oracle files' framework must use this runner's Vitest; see
+          // vitest.oracle.config.ts.
+          server: { deps: { inline: ['@tanstack/oracles'] } },
         },
       },
       {

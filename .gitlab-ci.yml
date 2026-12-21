@@ -104,13 +104,25 @@ test:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - tsconfig.json
+  # The refresh-token oracle (packages/web/src/util/oidc/tokens.oracle.test.ts)
+  # runs against a real Postgres, the same versions as dev (etc/postgres).
+  services:
+    - name: pgvector/pgvector:1.0.0-pg19
+      alias: postgres
   variables:
     PLAYWRIGHT_BROWSERS_PATH: "$CI_PROJECT_DIR/.cache/ms-playwright"
+    POSTGRES_USER: letschurch
+    POSTGRES_PASSWORD: password
+    POSTGRES_DB: letschurch_test
+    # Only the tests that need a database read this; the rest keep their own
+    # placeholder DATABASE_URL.
+    TEST_DATABASE_URL: postgres://letschurch:password@postgres:5432/letschurch_test
   before_script:
     - corepack enable
   script:
     - pnpm install --frozen-lockfile
     - pnpm --filter @letschurch/web exec playwright install --with-deps chromium
+    - DATABASE_URL="$TEST_DATABASE_URL" pnpm --filter @letschurch/db run db:migrate
     - pnpm -r run test
   cache:
     - key:

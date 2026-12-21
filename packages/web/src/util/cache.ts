@@ -45,7 +45,9 @@ if tokens >= cost then
   -- Clamp after spend/refund: negative cost (refund) must not exceed capacity.
   tokens = math.min(capacity, tokens - cost)
 else
-  retry = math.ceil((cost - tokens) / refill)
+  -- Within a microsecond of a whole second is floating-point noise at the
+  -- rates we use, not a wait into the next second (see rate-limit.ts).
+  retry = math.max(1, math.ceil(((cost - tokens) / refill) - 0.000001))
 end
 
 redis.call('HSET', KEYS[1], 'tokens', tokens, 'updated', now)

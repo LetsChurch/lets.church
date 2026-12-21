@@ -60,13 +60,24 @@ export function createMemoryTokenBucketStore(
         remainingTokens,
         retryAfterSeconds: allowed
           ? 0
-          : Math.max(
-              1,
-              Math.ceil((cost - remainingTokens) / refillTokensPerSecond),
-            ),
+          : retryAfterSeconds(cost - remainingTokens, refillTokensPerSecond),
       };
     },
   };
+}
+
+/**
+ * Whole seconds until a deficit refills. Clock times are whole milliseconds,
+ * and every rate we use refills a token in a whole number of milliseconds
+ * (500 ms to an hour), so the exact wait is whole milliseconds too: anything
+ * within a microsecond of a whole second is floating-point noise (with one
+ * token every 6 s, `(1 - 1/6) / (1/6)` is 5.000000000000001), not a wait into
+ * the next second. At a rate without that property (3 a second) the answer
+ * can be under a microsecond short. The Valkey script in
+ * packages/web/src/util/cache.ts does the same.
+ */
+function retryAfterSeconds(deficit: number, refillTokensPerSecond: number) {
+  return Math.max(1, Math.ceil(deficit / refillTokensPerSecond - 1e-6));
 }
 
 const memoryStore = createMemoryTokenBucketStore();

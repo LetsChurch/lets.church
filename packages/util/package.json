@@ -22,7 +22,8 @@
     "check:ts": "tsc --noEmit",
     "fix": "oxfmt && oxlint --fix",
     "fix!": "oxfmt && oxlint --fix-dangerously",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:oracles": "oracle-gaps --package . --source src/rate-limit.ts --seed 20261221"
   },
   "dependencies": {
     "@ai-sdk/otel": "^1.0.66",
@@ -38,7 +39,9 @@
     "type-fest": "catalog:"
   },
   "devDependencies": {
+    "@tanstack/oracles": "^0.0.7",
     "@types/node": "catalog:",
+    "fast-check": "^4.11.1",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
     "typescript": "catalog:",

@@ -306,15 +306,15 @@ export type RefreshRotation =
   | { ok: false; reason: 'invalid' | 'reuse' };
 
 /**
- * For a retried rotation: revoke the presented token's successor if it is the
+ * For a retried rotation: the presented token's successor, if it is the
  * family's only live newer token and was never used. Locks it first, so a
  * concurrent rotation of that successor either finished (and this returns
- * false) or waits and then finds it revoked.
+ * null) or waits and then finds it revoked.
  */
-async function claimUnusedSuccessor(
+async function unusedSuccessor(
   row: typeof OidcRefreshToken.$inferSelect,
   tx: TransactionClient,
-): Promise<boolean> {
+): Promise<string | null> {
   const newer = await tx
     .select({
       id: OidcRefreshToken.id,
@@ -331,14 +331,9 @@ async function claimUnusedSuccessor(
     )
     .for('update');
   const [successor] = newer;
-  if (newer.length !== 1 || !successor || successor.rotatedAt) {
-    return false;
-  }
-  await tx
-    .update(OidcRefreshToken)
-    .set({ revokedAt: new Date() })
-    .where(eq(OidcRefreshToken.id, successor.id));
-  return true;
+  return newer.length === 1 && successor && !successor.rotatedAt
+    ? successor.id
+    : null;
 }
 
 // Rotate a refresh token: validate, mark the presented token rotated, and return
@@ -374,16 +369,26 @@ export async function rotateRefreshToken(
     // live token remains. A successor that was used means two parties hold
     // the family, which is the theft case.
     if (row.revokedAt || row.rotatedAt) {
-      const retried =
+      const successor =
         !row.revokedAt &&
         row.rotatedAt &&
         Date.now() - row.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS
-          ? await claimUnusedSuccessor(row, tx)
-          : false;
-      if (!retried) {
+          ? await unusedSuccessor(row, tx)
+          : null;
+      if (!successor) {
         await revokeFamily(row.familyId, tx);
         return { rotation: { ok: false, reason: 'reuse' } };
       }
+      // A retry of a token that has expired since it was rotated can't be
+      // honored; refuse it without touching the successor, which stays the
+      // family's live token.
+      if (row.expiresAt <= new Date()) {
+        return { rotation: { ok: false, reason: 'invalid' } };
+      }
+      await tx
+        .update(OidcRefreshToken)
+        .set({ revokedAt: new Date() })
+        .where(eq(OidcRefreshToken.id, successor));
     }
 
     if (row.expiresAt <= new Date()) {

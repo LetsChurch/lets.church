@@ -23,8 +23,16 @@ export function safeRedirect(redirectTo?: string): string | undefined {
     // open-redirect tricks (`/\attacker.example`, `//attacker.example`,
     // `/%5Cattacker.example` after decoding) all resolve to a different origin
     // and are rejected here — no manual normalization needed.
+    //
+    // A same-origin result can still resolve to a path that starts with `//`
+    // (`/a/..//evil.example`, `/.//evil.example`). Returned as is, the caller
+    // would read that path as a protocol-relative URL and leave the site, so
+    // reject it too.
     const resolved = new URL(redirectTo, RESOLVE_ORIGIN);
-    if (resolved.origin !== RESOLVE_ORIGIN) {
+    if (
+      resolved.origin !== RESOLVE_ORIGIN ||
+      resolved.pathname.startsWith('//')
+    ) {
       return undefined;
     }
     return `${resolved.pathname}${resolved.search}${resolved.hash}`;
