@@ -254,7 +254,10 @@ uses the `lc-session` cookie.
   replaced, so one live token remains; once the successor has been used, or
   after the window, it is reuse as before. A retry of a token that has
   expired since its rotation is refused, and its unused successor stays live.
-  Password reset, ban and account deletion revoke the refresh tokens like any
+  An authorization code is single-use for every OIDC client: the first
+  presentation uses it up even if its checks fail, and presenting it again
+  revokes the refresh-token family it issued (RFC 6749 §4.1.2), since two
+  parties hold it. Password reset, ban and account deletion revoke the refresh tokens like any
   OIDC client's. Disconnecting forgets the tokens locally and then revokes the
   family at the provider's RFC 7009 endpoint (`/oidc/revoke`, listed in
   discovery). That call is best effort: offline, the refresh token stays

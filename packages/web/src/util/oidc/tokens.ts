@@ -22,6 +22,7 @@ import {
   getVerificationKeySet,
   SIGNING_ALG,
 } from './keys';
+import { verifyPkceS256 } from './pkce';
 
 // Either the base db handle or a transaction handle — lets the refresh-token
 // helpers run inside the rotation transaction (for row-locked serialization).
@@ -209,33 +210,89 @@ export async function mintAuthorizationCode(params: {
 
 export type ConsumedCode = typeof OidcAuthorizationCode.$inferSelect;
 
-// Atomically claim an authorization code: the UPDATE only matches an unconsumed,
-// unexpired row, so a replayed code returns null. Client/redirect binding is
-// checked after the claim.
-export async function consumeAuthorizationCode(
-  rawCode: string,
-  clientId: string,
-  redirectUri: string,
-): Promise<ConsumedCode | null> {
-  const [row] = await db
-    .update(OidcAuthorizationCode)
-    .set({ consumedAt: new Date() })
-    .where(
-      and(
-        eq(OidcAuthorizationCode.codeHash, hashToken(rawCode)),
-        isNull(OidcAuthorizationCode.consumedAt),
-        gt(OidcAuthorizationCode.expiresAt, new Date()),
-      ),
-    )
-    .returning();
+export type CodeRedemption =
+  | { ok: false; reason: 'invalid' | 'pkce' }
+  | { ok: true; code: ConsumedCode; refreshToken?: string };
 
-  if (!row) {
-    return null;
-  }
-  if (row.clientId !== clientId || row.redirectUri !== redirectUri) {
-    return null;
-  }
-  return row;
+/**
+ * Redeem an authorization code (the authorization_code grant, minus the JWTs):
+ * claim it, check that it was issued to this client and redirect URI, verify
+ * PKCE and that the user is in good standing, and mint the refresh token when
+ * `offline_access` was granted. The code is used up by the first presentation,
+ * whether or not the checks after the claim pass, so a code can't be retried
+ * with other verifiers.
+ *
+ * A code presented again means two parties hold it, so its refresh tokens are
+ * revoked (RFC 6749 §4.1.2). They are found by family: the code's id is the
+ * family id of the refresh token it issues, which rotation carries on.
+ */
+export async function redeemAuthorizationCode(params: {
+  code: string;
+  clientId: string;
+  redirectUri: string;
+  codeVerifier: string;
+}): Promise<CodeRedemption> {
+  // The row lock makes a second presentation wait until the first has
+  // committed its refresh token, so the replay revokes it.
+  return db.transaction(async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(OidcAuthorizationCode)
+      .where(eq(OidcAuthorizationCode.codeHash, hashToken(params.code)))
+      .for('update');
+
+    if (!row) {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (row.consumedAt) {
+      await revokeFamily(row.id, tx);
+      return { ok: false, reason: 'invalid' };
+    }
+    if (row.expiresAt <= new Date()) {
+      return { ok: false, reason: 'invalid' };
+    }
+    await tx
+      .update(OidcAuthorizationCode)
+      .set({ consumedAt: new Date() })
+      .where(eq(OidcAuthorizationCode.id, row.id));
+
+    if (
+      row.clientId !== params.clientId ||
+      row.redirectUri !== params.redirectUri
+    ) {
+      return { ok: false, reason: 'invalid' };
+    }
+    if (
+      !verifyPkceS256(
+        params.codeVerifier,
+        row.codeChallenge,
+        row.codeChallengeMethod,
+      )
+    ) {
+      return { ok: false, reason: 'pkce' };
+    }
+    const user = await tx.query.AppUser.findFirst({
+      where: eq(AppUser.id, row.appUserId),
+      columns: { bannedAt: true, deletedAt: true },
+    });
+    if (!user || user.bannedAt || user.deletedAt) {
+      return { ok: false, reason: 'invalid' };
+    }
+
+    const refreshToken = row.scope.split(/\s+/).includes('offline_access')
+      ? await mintRefreshToken(
+          {
+            appUserId: row.appUserId,
+            clientId: params.clientId,
+            scope: row.scope,
+            authTime: Math.floor(row.authTime.getTime() / 1000),
+            familyId: row.id,
+          },
+          tx,
+        )
+      : undefined;
+    return { ok: true, code: { ...row, consumedAt: new Date() }, refreshToken };
+  });
 }
 
 // ---------------------------------------------------------------------------

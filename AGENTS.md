@@ -28,8 +28,8 @@ say which and why.
   `pnpm run check`. The `test` job also runs a Postgres service (pgvector,
   same versions as dev) and applies the migrations to it, for tests that need a
   real database: they read `TEST_DATABASE_URL`, falling back to direnv's
-  `HOST_DATABASE_URL` locally (today only
-  `packages/web/src/util/oidc/tokens.oracle.test.ts`). To run them the way CI
+  `HOST_DATABASE_URL` locally (today the two oracles in
+  `packages/web/src/util/oidc/`). To run them the way CI
   does, start `pgvector/pgvector:1.0.0-pg19`, run
   `DATABASE_URL=… pnpm --filter @letschurch/db run db:migrate`, and set
   `TEST_DATABASE_URL`.
@@ -128,7 +128,7 @@ optimization project.
   `packages/util`). Gap check, from the package directory:
   `pnpm exec oracle-gaps --package . --config vitest.oracle.config.ts --source <src/file.ts> --seed 20261221`
   (in `packages/util`, leave out `--config`); `pnpm run test:oracles` runs it
-  for every owned file. The refresh-token oracle needs a migrated Postgres
+  for every owned file. The two OIDC oracles need a migrated Postgres
   (see the CI section above).
 
 <!-- END @tanstack/oracles -->

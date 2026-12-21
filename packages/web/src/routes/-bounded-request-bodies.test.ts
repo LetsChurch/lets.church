@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const {
   accessControlFilter,
   buildUserClaims,
-  consumeAuthorizationCode,
+  redeemAuthorizationCode,
   fetchRequestHandler,
   getClient,
   hydrateUploads,
@@ -14,7 +14,7 @@ const {
   rotateRefreshToken,
 } = vi.hoisted(() => ({
   accessControlFilter: vi.fn(),
-  consumeAuthorizationCode: vi.fn(),
+  redeemAuthorizationCode: vi.fn(),
   buildUserClaims: vi.fn(),
   fetchRequestHandler: vi.fn(),
   getClient: vi.fn(),
@@ -38,12 +38,10 @@ vi.mock('@/util/logger', () => ({
 vi.mock('@/util/oidc/claims', () => ({ buildUserClaims }));
 vi.mock('@/util/oidc/clients', () => ({ getClient }));
 vi.mock('@/util/oidc/config', () => ({ ACCESS_TOKEN_TTL_SECONDS: 3600 }));
-vi.mock('@/util/oidc/pkce', () => ({ verifyPkceS256: vi.fn() }));
 vi.mock('@/util/oidc/tokens', () => ({
-  consumeAuthorizationCode,
+  redeemAuthorizationCode,
   mintAccessToken,
   mintIdToken,
-  mintRefreshToken: vi.fn(),
   revokeRefreshToken,
   rotateRefreshToken,
 }));
@@ -158,7 +156,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue(new Response(null, { status: 204 }));
   getClient.mockReset().mockReturnValue({ clientId: 'test-client' });
-  consumeAuthorizationCode.mockReset();
+  redeemAuthorizationCode.mockReset();
   buildUserClaims.mockReset().mockResolvedValue({});
   mintAccessToken.mockReset().mockResolvedValue('access-token');
   mintIdToken.mockReset().mockResolvedValue('id-token');
@@ -314,7 +312,7 @@ describe('OIDC token body boundary', () => {
       });
       expect(response.headers.get('cache-control')).toBe('no-store');
       expect(getClient).not.toHaveBeenCalled();
-      expect(consumeAuthorizationCode).not.toHaveBeenCalled();
+      expect(redeemAuthorizationCode).not.toHaveBeenCalled();
       expect(rotateRefreshToken).not.toHaveBeenCalled();
     },
   );

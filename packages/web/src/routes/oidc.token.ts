@@ -5,12 +5,10 @@ import logger from '@/util/logger';
 import { buildUserClaims } from '@/util/oidc/claims';
 import { getClient, type OidcClient } from '@/util/oidc/clients';
 import { ACCESS_TOKEN_TTL_SECONDS } from '@/util/oidc/config';
-import { verifyPkceS256 } from '@/util/oidc/pkce';
 import {
-  consumeAuthorizationCode,
   mintAccessToken,
   mintIdToken,
-  mintRefreshToken,
+  redeemAuthorizationCode,
   rotateRefreshToken,
 } from '@/util/oidc/tokens';
 
@@ -96,30 +94,24 @@ export const Route = createFileRoute('/oidc/token')({
             );
           }
 
-          const row = await consumeAuthorizationCode(
+          const redemption = await redeemAuthorizationCode({
             code,
-            client.clientId,
+            clientId: client.clientId,
             redirectUri,
-          );
-          if (!row) {
+            codeVerifier,
+          });
+          if (!redemption.ok) {
             return tokenError(
               400,
               'invalid_grant',
-              'Invalid authorization code',
+              redemption.reason === 'pkce'
+                ? 'PKCE verification failed'
+                : 'Invalid authorization code',
             );
           }
+          const { code: row, refreshToken } = redemption;
 
-          if (
-            !verifyPkceS256(
-              codeVerifier,
-              row.codeChallenge,
-              row.codeChallengeMethod,
-            )
-          ) {
-            return tokenError(400, 'invalid_grant', 'PKCE verification failed');
-          }
-
-          // Null for a banned/deleted user: refuse to issue tokens.
+          // Null for a user banned or deleted since the redemption's check.
           const claims = await buildUserClaims(row.appUserId, row.scope);
           if (!claims) {
             return tokenError(
@@ -153,14 +145,7 @@ export const Route = createFileRoute('/oidc/token')({
             scope: row.scope,
           };
 
-          if (row.scope.split(/\s+/).includes('offline_access')) {
-            body.refresh_token = await mintRefreshToken({
-              appUserId: row.appUserId,
-              clientId: client.clientId,
-              scope: row.scope,
-              authTime,
-            });
-          }
+          if (refreshToken) body.refresh_token = refreshToken;
 
           moduleLogger.info(
             { context: { clientId: client.clientId, userId: row.appUserId } },

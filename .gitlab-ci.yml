@@ -104,8 +104,8 @@ test:
       - pnpm-lock.yaml
       - pnpm-workspace.yaml
       - tsconfig.json
-  # The refresh-token oracle (packages/web/src/util/oidc/tokens.oracle.test.ts)
-  # runs against a real Postgres, the same versions as dev (etc/postgres).
+  # The OIDC oracles (packages/web/src/util/oidc/*.oracle.test.ts) run
+  # against a real Postgres, the same versions as dev (etc/postgres).
   services:
     - name: pgvector/pgvector:1.0.0-pg19
       alias: postgres
