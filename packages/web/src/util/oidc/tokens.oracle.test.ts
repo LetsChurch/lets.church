@@ -43,14 +43,19 @@ The laws (tokens.ts comments; docs/security.md "Browser extension clients"):
 - Wrong client or unknown token: refused, nothing changes. Revocation by the
   owning client revokes the family; by another client or of an unknown token,
   nothing changes.
+- Revocation time: once a token is revoked, its revocation time never
+  changes.
 
 How the oracle knows. The model keeps each token's state and its family in
 mint order, the user's ban, and a virtual clock; it never reads the database.
 The driver creates its own user, signs in, presents and revokes tokens, and
 moves a fake `Date` (rotation reads `Date.now()` and `new Date()`); after each
 step it reads every token's state from `oidc_refresh_token`. Two presentations
-of one token at once run in parallel against the row lock; the model applies
-them in sequence, which is the only order the lock allows.
+of one token at once run in parallel against the family's lock; the model
+applies them in sequence, which is the only order the lock allows. For a
+retry, or a revocation, racing the rotation of its family's newest token, the
+driver holds the family's lock itself until both requests are queued on it,
+newest first, so that order is the one that runs.
 
 Limits: needs a Postgres at TEST_DATABASE_URL (CI) or HOST_DATABASE_URL
 (direnv) with the migrations applied. Token
@@ -86,6 +91,7 @@ vi.hoisted(() => {
 });
 
 import {
+  lockFamily,
   mintRefreshToken,
   revokeRefreshToken,
   rotateRefreshToken,
@@ -106,6 +112,11 @@ type Action =
   | { kind: 'present'; token: number; client: 'own' | 'other' }
   | { kind: 'present unknown' }
   | { kind: 'present twice at once'; token: number }
+  // The token and its family's newest token at once, the newest one taking
+  // the lock first: a retry racing its successor's rotation.
+  | { kind: 'present with the newest at once'; token: number }
+  // The same race with a revocation of the token by its own client.
+  | { kind: 'revoke while the newest rotates'; token: number }
   | { kind: 'revoke'; token: number; client: 'own' | 'other' }
   | { kind: 'ban' }
   | { kind: 'delete user' }
@@ -142,6 +153,20 @@ const action: fc.Arbitrary<Action> = fc.oneof(
     weight: 1,
     arbitrary: fc.record({
       kind: fc.constant('present twice at once' as const),
+      token,
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant('present with the newest at once' as const),
+      token,
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant('revoke while the newest rotates' as const),
       token,
     }),
   },
@@ -231,9 +256,15 @@ function model(plan: Array<Action>): Expected {
   const rules: Array<Array<Rule>> = [];
   const states = new Set<string>();
   const pick = (i: number) => (tokens.length === 0 ? -1 : i % tokens.length);
+  const revokedAt = new Map<Token, number>();
   const revokeFamily = (family: number) => {
-    for (const t of tokens)
-      if (t.family === family && t.status !== 'revoked') t.status = 'revoked';
+    for (const t of tokens) {
+      if (t.family !== family) continue;
+      if (t.status !== 'revoked') {
+        t.status = 'revoked';
+        revokedAt.set(t, now);
+      } else if (revokedAt.get(t)! < now) states.add('revoked again later');
+    }
   };
   const mint = (family: number) =>
     tokens.push({
@@ -302,6 +333,30 @@ function model(plan: Array<Action>): Expected {
       );
       rule = [first[1], second[1]];
       states.add('parallel presentation');
+    } else if (a.kind === 'present with the newest at once') {
+      // The newest token goes first; the older one waits behind it on the
+      // family's lock, so this order is the one that shows.
+      const i = pick(a.token);
+      const newest = tokens.findLastIndex(
+        (t) => t.family === tokens[i]!.family,
+      );
+      const first = present(newest);
+      const second = present(i);
+      results = [first[0], second[0]].sort((x, y) =>
+        JSON.stringify(x).localeCompare(JSON.stringify(y)),
+      );
+      rule = [first[1], second[1]];
+      states.add('parallel presentation');
+      if (newest !== i) states.add('retry races its successor');
+    } else if (a.kind === 'revoke while the newest rotates') {
+      // The revocation waits for the rotation, then revokes what it minted.
+      const i = pick(a.token);
+      const family = tokens[i]!.family;
+      const first = present(tokens.findLastIndex((t) => t.family === family));
+      revokeFamily(family);
+      results = [first[0]];
+      rule = [first[1], 'revoke'];
+      states.add('revocation races a rotation');
     } else if (a.kind === 'revoke') {
       if (a.client === 'own') revokeFamily(tokens[pick(a.token)]!.family);
       rule = ['revoke'];
@@ -323,6 +378,66 @@ function model(plan: Array<Action>): Expected {
 const hash = (raw: string) =>
   crypto.createHash('sha256').update(raw).digest('base64url');
 
+// Backends waiting on a lock held or awaited by one of `pids`.
+const waitingOn = async (pids: Array<number>): Promise<Array<number>> => {
+  const { rows } = await db.execute<{ pid: number }>(
+    sql`select pid from pg_stat_activity where pg_blocking_pids(pid) && ${`{${pids.join(',')}}`}::int[]`,
+  );
+  return rows.map((r) => r.pid);
+};
+
+const until = async (done: () => Promise<boolean> | boolean) => {
+  for (let i = 0; !(await done()); i++) {
+    if (i > 2_000) throw new Error('a lock wait never began');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+// Presents `newest`, then runs `then`, with `newest` sure to go first: the
+// driver holds the family's lock, as another request on the family would,
+// until `newest` waits on it and `then` either waits too (behind `newest`) or
+// has finished without taking it.
+async function newestFirst<T>(newest: string, then: () => Promise<T>) {
+  const held = Promise.withResolvers<number>();
+  const release = Promise.withResolvers<void>();
+  const holder = db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ familyId: OidcRefreshToken.familyId })
+      .from(OidcRefreshToken)
+      .where(eq(OidcRefreshToken.tokenHash, hash(newest)));
+    await lockFamily(row!.familyId, tx);
+    const { rows } = await tx.execute<{ pid: number }>(
+      sql`select pg_backend_pid() as pid`,
+    );
+    held.resolve(rows[0]!.pid);
+    await release.promise;
+  });
+  holder.catch(held.reject);
+  try {
+    const holderPid = await held.promise;
+    const first = rotateRefreshToken(newest, CLIENT);
+    let firstPid = 0;
+    await until(async () => {
+      [firstPid = 0] = await waitingOn([holderPid]);
+      return firstPid !== 0;
+    });
+    let settled = false;
+    const second = then().finally(() => {
+      settled = true;
+    });
+    await until(
+      async () =>
+        settled ||
+        (await waitingOn([holderPid, firstPid])).some((p) => p !== firstPid),
+    );
+    release.resolve();
+    await holder;
+    return await Promise.all([first, second]);
+  } finally {
+    release.resolve();
+  }
+}
+
 async function driver(
   plan: Array<Action>,
   observe: (checkpoint: string, value: unknown) => void,
@@ -339,10 +454,17 @@ async function driver(
   const userId = user!.id;
   const raws: Array<string> = [];
   const familyIndex = new Map<string, number>();
+  let last: Step['tokens'] = [];
   const pick = (i: number) => (raws.length === 0 ? -1 : i % raws.length);
 
   // Every token's family and status, in mint order.
+  // Each token's revocation time when first seen revoked, and how many
+  // revoked tokens show another time now. The trace records the count, not
+  // the clock readings.
+  const firstRevokedAt = new Map<string, number>();
+  let revocationsMoved = 0;
   const snapshot = async (): Promise<Step['tokens']> => {
+    revocationsMoved = 0;
     if (raws.length === 0) return [];
     const rows = await db
       .select()
@@ -353,6 +475,11 @@ async function driver(
       const r = byHash.get(hash(raw))!;
       if (!familyIndex.has(r.familyId))
         familyIndex.set(r.familyId, familyIndex.size);
+      if (r.revokedAt) {
+        const first = firstRevokedAt.get(raw);
+        if (first === undefined) firstRevokedAt.set(raw, r.revokedAt.getTime());
+        else if (first !== r.revokedAt.getTime()) revocationsMoved += 1;
+      }
       return {
         family: familyIndex.get(r.familyId)!,
         status: r.revokedAt ? 'revoked' : r.rotatedAt ? 'rotated' : 'live',
@@ -456,13 +583,44 @@ async function driver(
           for (const row of rows)
             raws.push(minted.find((m) => hash(m) === row.tokenHash)!);
         }
+      } else if (a.kind === 'present with the newest at once') {
+        const i = pick(a.token);
+        const newest = last.findLastIndex((t) => t.family === last[i]!.family);
+        const [first, second] = await newestFirst(raws[newest]!, () =>
+          rotateRefreshToken(raws[i]!, CLIENT),
+        );
+        const pairs = [
+          [raws[newest]!, first],
+          [raws[i]!, second],
+        ] as const;
+        results = pairs
+          .map(([raw, r]) => resultOf(r.rotation, raw))
+          .sort((x, y) => JSON.stringify(x).localeCompare(JSON.stringify(y)));
+        for (const [raw, r] of pairs)
+          if (r.newRefreshToken) {
+            authOf.set(r.newRefreshToken, authOf.get(raw)!);
+            raws.push(r.newRefreshToken);
+          }
+      } else if (a.kind === 'revoke while the newest rotates') {
+        const i = pick(a.token);
+        const newest = last.findLastIndex((t) => t.family === last[i]!.family);
+        const [first] = await newestFirst(raws[newest]!, () =>
+          revokeRefreshToken(raws[i]!, CLIENT),
+        );
+        results = [resultOf(first.rotation, raws[newest])];
+        if (first.newRefreshToken) {
+          authOf.set(first.newRefreshToken, authOf.get(raws[newest]!)!);
+          raws.push(first.newRefreshToken);
+        }
       } else if (a.kind === 'revoke') {
         await revokeRefreshToken(
           raws[pick(a.token)]!,
           a.client === 'own' ? CLIENT : OTHER_CLIENT,
         );
       }
-      observe(`step ${n}`, { results, tokens: await snapshot() });
+      last = await snapshot();
+      observe(`step ${n}`, { results, tokens: last });
+      observe(`revocation times ${n}`, { moved: revocationsMoved });
       // created_at has millisecond precision and orders a family; a real
       // client's next request is never in the same millisecond as a mint.
       await new Promise((r) => setTimeout(r, 2));
@@ -537,6 +695,9 @@ const STATES = [
   'foreign',
   'revoke',
   'parallel presentation',
+  'revoked again later',
+  'retry races its successor',
+  'revocation races a rotation',
 ] as const;
 
 const histories = {
@@ -650,6 +811,93 @@ const histories = {
           { kind: 'revoke', token: 1, client: 'other' },
           { kind: 'revoke', token: 1, client: 'own' },
           p(1),
+          ...tailOf(g),
+        ],
+      }),
+    },
+    {
+      name: 'a revoked family revoked again later',
+      enters: ['revoke', 'reuse', 'revoked again later'],
+      build: (g: History): History => ({
+        actions: [
+          p(0),
+          { kind: 'revoke', token: 1, client: 'own' },
+          w(1_000),
+          p(0),
+          w(1_000),
+          { kind: 'revoke', token: 0, client: 'own' },
+          ...tailOf(g),
+        ],
+      }),
+    },
+    {
+      name: 'two families: a retry and a refresh',
+      enters: ['rotation', 'grace retry'],
+      // A, then X in a family of its own; A → B, A retried; X refreshed.
+      // Each family's tokens are its own: X neither blocks A's retry nor is
+      // marked by A's rotation.
+      build: (g: History): History => ({
+        actions: [
+          { kind: 'sign in' },
+          p(0),
+          w(1_000),
+          p(0),
+          p(1),
+          ...tailOf(g),
+        ],
+      }),
+    },
+    {
+      name: 'presented at the instant it expires',
+      enters: ['expired'],
+      build: (g: History): History => ({
+        actions: [w(TTL_MS), p(0), ...tailOf(g)],
+      }),
+    },
+    {
+      name: 'retried at the instant it expires',
+      enters: ['rotation', 'expired'],
+      // A rotated 2 s before it expires and retried exactly at expiry.
+      build: (g: History): History => ({
+        actions: [
+          w(TTL_MS - 60_000),
+          w(29_000),
+          w(29_000),
+          p(0),
+          w(1_000),
+          w(1_000),
+          p(0),
+          ...tailOf(g),
+        ],
+      }),
+    },
+    {
+      name: 'a retry racing its successor',
+      enters: [
+        'parallel presentation',
+        'rotation',
+        'reuse',
+        'retry races its successor',
+      ],
+      // A → B; then B and A's retry at once, B first: B rotates to C and
+      // A's retry finds its successor used.
+      build: (g: History): History => ({
+        actions: [
+          p(0),
+          { kind: 'present with the newest at once', token: 0 },
+          ...tailOf(g),
+        ],
+      }),
+    },
+    {
+      name: 'a revocation racing a rotation',
+      enters: ['revoke', 'rotation', 'revocation races a rotation'],
+      // A → B; then B rotates while A is revoked, B first: the revocation
+      // must also catch C, which B's rotation minted.
+      build: (g: History): History => ({
+        actions: [
+          p(0),
+          { kind: 'revoke while the newest rotates', token: 0 },
           ...tailOf(g),
         ],
       }),
@@ -945,6 +1193,60 @@ oracleProperty({
       law: 'wrong client and revocation',
       history: { constructed: 'wrong client and unknown token' },
       corrupt: firstResultOk,
+    },
+  ],
+});
+
+oracleProperty({
+  id: 'refresh revocation time',
+  law: {
+    statement:
+      'For every history, once a refresh token is revoked, the time it was revoked never changes: revoking its family again, by reuse, ban or revocation, leaves it as it was.',
+    authority:
+      'revoked_at records when a token was revoked (delete-user.ts sets it to the deletion time, and delete-user.test.ts checks that). Decision by Ken Powers (GitHub knpwrs), 2026-12-21: a revocation time, once set, never moves.',
+    limits: `Revocation times are compared as the database stores them (milliseconds). ${OWNS_NOTE}`,
+  },
+  owns: [
+    'src/util/oidc/tokens.ts#rotateRefreshToken',
+    'src/util/oidc/tokens.ts#revokeRefreshToken',
+  ],
+  histories,
+  resolve,
+  reached,
+  model,
+  driver,
+  // A constraint, checked on what production shows: no model needed.
+  check: (_plan, trace) => {
+    const threw = trace.find((o) => o.checkpoint === 'threw');
+    if (threw)
+      return violation('threw', String(threw.value), 'revocation time', {
+        actual: threw.value,
+        expected: 'no error',
+      });
+    const moved = trace
+      .filter((o) => o.checkpoint.startsWith('revocation times '))
+      .map((o) => (o.value as { moved: number }).moved);
+    return (
+      differs(
+        'revocation times',
+        'revocation time',
+        moved,
+        moved.map(() => 0),
+        'a revoked token got a new revocation time',
+      ) ?? pass
+    );
+  },
+  calibrations: [
+    {
+      name: 'a revocation time moved',
+      law: 'revocation time',
+      history: { constructed: 'a revoked family revoked again later' },
+      corrupt: (trace) =>
+        trace.map((o) =>
+          o.checkpoint === 'revocation times 4'
+            ? { ...o, value: { moved: 1 } }
+            : o,
+        ),
     },
   ],
 });

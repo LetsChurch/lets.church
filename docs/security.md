@@ -254,6 +254,9 @@ uses the `lc-session` cookie.
   replaced, so one live token remains; once the successor has been used, or
   after the window, it is reuse as before. A retry of a token that has
   expired since its rotation is refused, and its unused successor stays live.
+  Every request that changes a family (rotation, revocation, a replayed code)
+  holds that family's lock (`lockFamily` in `util/oidc/tokens.ts`), so
+  concurrent requests on one family run one at a time and never deadlock.
   An authorization code is single-use for every OIDC client: the first
   presentation uses it up even if its checks fail, and presenting it again
   revokes the refresh-token family it issued (RFC 6749 §4.1.2), since two

@@ -95,7 +95,14 @@ const scopeOf = (offline: boolean) =>
 // ---------------------------------------------------------------------------
 
 type Action =
-  | { kind: 'authorize'; offline: boolean }
+  // `nonce`: the request carried one; `method`: the PKCE method stored with
+  // the code (only S256 may be redeemed; authorize refuses the rest).
+  | {
+      kind: 'authorize';
+      offline: boolean;
+      nonce: boolean;
+      method: 'S256' | 'plain';
+    }
   | {
       kind: 'redeem';
       code: number;
@@ -119,6 +126,12 @@ const action: fc.Arbitrary<Action> = fc.oneof(
     arbitrary: fc.record({
       kind: fc.constant('authorize' as const),
       offline: fc.boolean(),
+      nonce: fc.boolean(),
+      method: fc.constantFrom(
+        'S256' as const,
+        'S256' as const,
+        'plain' as const,
+      ),
     }),
   },
   {
@@ -176,7 +189,7 @@ const arbitrary: fc.Arbitrary<History> = fc.record({
 
 // A history starts with one offline_access code.
 const resolve = (history: History): Array<Action> => [
-  { kind: 'authorize', offline: true },
+  { kind: 'authorize', offline: true, nonce: true, method: 'S256' },
   ...history.actions,
 ];
 
@@ -210,8 +223,12 @@ type Expected = {
 };
 
 function model(plan: Array<Action>): Expected {
-  const codes: Array<{ expiresAt: number; used: boolean; offline: boolean }> =
-    [];
+  const codes: Array<{
+    expiresAt: number;
+    used: boolean;
+    offline: boolean;
+    plain: boolean;
+  }> = [];
   const tokens: Array<{ code: number; status: Status }> = [];
   let banned = false;
   let now = 0;
@@ -234,7 +251,8 @@ function model(plan: Array<Action>): Expected {
     c.used = true;
     if (!request.own || !request.redirect)
       return [{ ok: false, reason: 'invalid' }, 'used up'];
-    if (!request.verifier) return [{ ok: false, reason: 'pkce' }, 'used up'];
+    if (!request.verifier || c.plain)
+      return [{ ok: false, reason: 'pkce' }, 'used up'];
     if (banned) return [{ ok: false, reason: 'invalid' }, 'used up'];
     if (c.offline) tokens.push({ code: i, status: 'live' });
     return [
@@ -251,6 +269,7 @@ function model(plan: Array<Action>): Expected {
         expiresAt: now + CODE_TTL_MS,
         used: false,
         offline: a.offline,
+        plain: a.method !== 'S256',
       });
     } else if (a.kind === 'wait') now += a.ms;
     else if (a.kind === 'ban' || a.kind === 'delete user') banned = true;
@@ -329,6 +348,7 @@ async function driver(
     raw: string;
     verifier: string;
     offline: boolean;
+    nonce: string | null;
     authTime: number;
   }> = [];
   // Refresh tokens in mint order, with the code each family came from.
@@ -367,6 +387,7 @@ async function driver(
         context:
           r.code.appUserId === userId &&
           r.code.scope === scopeOf(c.offline) &&
+          r.code.nonce === c.nonce &&
           Math.floor(r.code.authTime.getTime() / 1000) === c.authTime,
       };
     }
@@ -391,17 +412,20 @@ async function driver(
       if (a.kind === 'authorize') {
         const verifier = newVerifier();
         const authTime = Math.floor(now / 1000);
+        const nonce = a.nonce ? crypto.randomUUID() : null;
         const raw = await mintAuthorizationCode({
           appUserId: userId,
           clientId: CLIENT,
           redirectUri: REDIRECT,
           scope: scopeOf(a.offline),
-          nonce: null,
+          nonce,
+          // The S256 challenge either way: a code stored with another method
+          // must be refused even when its challenge would pass as S256.
           codeChallenge: challengeOf(verifier),
-          codeChallengeMethod: 'S256',
+          codeChallengeMethod: a.method,
           authTime,
         });
-        codes.push({ raw, verifier, offline: a.offline, authTime });
+        codes.push({ raw, verifier, offline: a.offline, authTime, nonce });
       } else if (a.kind === 'wait') {
         now += a.ms;
         vi.setSystemTime(now);
@@ -521,6 +545,15 @@ const r = (
   verifier: bad.verifier ?? 'right',
 });
 const w = (ms: number): Action => ({ kind: 'wait', ms });
+const auth = (
+  offline: boolean,
+  more: { nonce?: boolean; method?: 'S256' | 'plain' } = {},
+): Action => ({
+  kind: 'authorize',
+  offline,
+  nonce: more.nonce ?? false,
+  method: more.method ?? 'S256',
+});
 const tailOf = (g: History) => g.actions.slice(0, 6);
 
 const STATES = [
@@ -557,12 +590,7 @@ const histories = {
       name: 'a code without offline_access',
       enters: ['first redemption', 'replay'],
       build: (g: History): History => ({
-        actions: [
-          { kind: 'authorize', offline: false },
-          r(1),
-          r(1),
-          ...tailOf(g),
-        ],
+        actions: [auth(false), r(1), r(1), ...tailOf(g)],
       }),
     },
     {
@@ -572,10 +600,10 @@ const histories = {
         actions: [
           r(0, { verifier: 'wrong' }),
           r(0),
-          { kind: 'authorize', offline: true },
+          auth(true),
           r(1, { client: 'other' }),
           r(1),
-          { kind: 'authorize', offline: true },
+          auth(true),
           r(2, { redirect: 'wrong' }),
           r(2),
           ...tailOf(g),
@@ -587,6 +615,19 @@ const histories = {
       enters: ['used up', 'replay'],
       build: (g: History): History => ({
         actions: [{ kind: 'ban' }, r(0), r(0), ...tailOf(g)],
+      }),
+    },
+    {
+      name: 'a plain PKCE code and a code without a nonce',
+      enters: ['used up', 'first redemption'],
+      build: (g: History): History => ({
+        actions: [
+          auth(true, { method: 'plain' }),
+          r(1),
+          auth(false, { nonce: false }),
+          r(2),
+          ...tailOf(g),
+        ],
       }),
     },
     {
@@ -603,7 +644,7 @@ const histories = {
         actions: [
           w(CODE_TTL_MS),
           r(0),
-          { kind: 'authorize', offline: true },
+          auth(true),
           w(59_000),
           r(1),
           ...tailOf(g),
@@ -670,9 +711,9 @@ oracleProperty({
   id: 'code first redemption',
   law: {
     statement:
-      "For every history, an unused, unexpired authorization code presented by its client, with its redirect URI and PKCE verifier, for a user in good standing, returns ok with the code's user, scope and sign-in time, and one live refresh token exactly when offline_access was granted.",
+      "For every history, an unused, unexpired authorization code presented by its client, with its redirect URI and PKCE verifier, for a user in good standing, returns ok with the code's user, scope, nonce and sign-in time, and one live refresh token exactly when offline_access was granted.",
     authority:
-      'RFC 6749 §4.1.3 (code bound to client and redirect_uri); RFC 7636 §4.6 (PKCE); OpenID Connect Core §11 (offline_access); oidc.token.ts.',
+      'RFC 6749 §4.1.3 (code bound to client and redirect_uri); RFC 7636 §4.6 (PKCE; only S256 is accepted, pkce.ts); OpenID Connect Core §3.1.3.6 (nonce); OpenID Connect Core §11 (offline_access); oidc.token.ts.',
     limits: LIMITS,
   },
   owns: [
@@ -703,7 +744,7 @@ oracleProperty({
   id: 'code used up',
   law: {
     statement:
-      'For every history, the first presentation of an unexpired code uses it up whether or not its client, redirect URI, verifier and user pass; a failing one returns pkce for a wrong verifier, otherwise invalid, and issues nothing. An expired or unknown code returns invalid and changes nothing.',
+      'For every history, the first presentation of an unexpired code uses it up whether or not its client, redirect URI, verifier and user pass; a failing one returns pkce for a wrong verifier or a code stored with another PKCE method than S256, otherwise invalid, and issues nothing. An expired or unknown code returns invalid and changes nothing.',
     authority:
       'RFC 6749 §4.1.2 ("The client MUST NOT use the authorization code more than once") and §5.2 (invalid_grant); tokens.ts consumeAuthorizationCode ("the UPDATE only matches an unconsumed, unexpired row"; "Client/redirect binding is checked after the claim").',
     limits: LIMITS,

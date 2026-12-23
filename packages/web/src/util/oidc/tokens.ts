@@ -7,7 +7,7 @@ import {
   OidcRefreshToken,
   type TransactionClient,
 } from '@letschurch/db';
-import { and, eq, gt, isNull } from 'drizzle-orm';
+import { and, eq, gt, isNull, sql } from 'drizzle-orm';
 import { jwtVerify, SignJWT } from 'jose';
 
 import {
@@ -271,11 +271,7 @@ export async function redeemAuthorizationCode(params: {
     ) {
       return { ok: false, reason: 'pkce' };
     }
-    const user = await tx.query.AppUser.findFirst({
-      where: eq(AppUser.id, row.appUserId),
-      columns: { bannedAt: true, deletedAt: true },
-    });
-    if (!user || user.bannedAt || user.deletedAt) {
+    if (!(await isActiveUser(row.appUserId, tx))) {
       return { ok: false, reason: 'invalid' };
     }
 
@@ -291,7 +287,7 @@ export async function redeemAuthorizationCode(params: {
           tx,
         )
       : undefined;
-    return { ok: true, code: { ...row, consumedAt: new Date() }, refreshToken };
+    return { ok: true, code: row, refreshToken };
   });
 }
 
@@ -322,8 +318,21 @@ export async function mintRefreshToken(
   return token;
 }
 
-async function revokeFamily(familyId: string, client: DbClient = db) {
-  await client
+/**
+ * Holds a refresh-token family's lock until the transaction ends. Everything
+ * that reads a family to change it takes this first, so two requests on one
+ * family run one after the other: neither waits on rows the other holds, and
+ * the second reads what the first committed.
+ */
+export async function lockFamily(familyId: string, tx: TransactionClient) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${familyId}, 0))`,
+  );
+}
+
+async function revokeFamily(familyId: string, tx: TransactionClient) {
+  await lockFamily(familyId, tx);
+  await tx
     .update(OidcRefreshToken)
     .set({ revokedAt: new Date() })
     .where(
@@ -343,13 +352,18 @@ export async function revokeRefreshToken(
   rawToken: string,
   clientId: string,
 ): Promise<void> {
-  const row = await db.query.OidcRefreshToken.findFirst({
-    columns: { familyId: true, clientId: true },
-    where: eq(OidcRefreshToken.tokenHash, hashToken(rawToken)),
+  await db.transaction(async (tx) => {
+    const [row] = await tx
+      .select({ familyId: OidcRefreshToken.familyId })
+      .from(OidcRefreshToken)
+      .where(
+        and(
+          eq(OidcRefreshToken.tokenHash, hashToken(rawToken)),
+          eq(OidcRefreshToken.clientId, clientId),
+        ),
+      );
+    if (row) await revokeFamily(row.familyId, tx);
   });
-  if (row && row.clientId === clientId) {
-    await revokeFamily(row.familyId);
-  }
 }
 
 // How long the token just rotated away stays usable, so a client whose refresh
@@ -362,21 +376,33 @@ export type RefreshRotation =
   | { ok: true; appUserId: string; scope: string; authTime: number }
   | { ok: false; reason: 'invalid' | 'reuse' };
 
+// Whether the user may still sign in: exists, not banned, not deleted.
+async function isActiveUser(
+  appUserId: string,
+  tx: TransactionClient,
+): Promise<boolean> {
+  const active = await tx.$count(
+    AppUser,
+    and(
+      eq(AppUser.id, appUserId),
+      isNull(AppUser.bannedAt),
+      isNull(AppUser.deletedAt),
+    ),
+  );
+  return active > 0;
+}
+
 /**
  * For a retried rotation: the presented token's successor, if it is the
- * family's only live newer token and was never used. Locks it first, so a
- * concurrent rotation of that successor either finished (and this returns
- * null) or waits and then finds it revoked.
+ * family's only live newer token. Under the family lock a successor that was
+ * used has a live successor of its own, so standing alone means unused.
  */
 async function unusedSuccessor(
   row: typeof OidcRefreshToken.$inferSelect,
   tx: TransactionClient,
 ): Promise<string | null> {
   const newer = await tx
-    .select({
-      id: OidcRefreshToken.id,
-      rotatedAt: OidcRefreshToken.rotatedAt,
-    })
+    .select({ id: OidcRefreshToken.id })
     .from(OidcRefreshToken)
     .where(
       and(
@@ -385,12 +411,8 @@ async function unusedSuccessor(
         // Successors an earlier retry already replaced don't count.
         isNull(OidcRefreshToken.revokedAt),
       ),
-    )
-    .for('update');
-  const [successor] = newer;
-  return newer.length === 1 && successor && !successor.rotatedAt
-    ? successor.id
-    : null;
+    );
+  return newer.length === 1 ? newer[0]!.id : null;
 }
 
 // Rotate a refresh token: validate, mark the presented token rotated, and return
@@ -401,20 +423,32 @@ export async function rotateRefreshToken(
   rawToken: string,
   clientId: string,
 ): Promise<{ rotation: RefreshRotation; newRefreshToken?: string }> {
-  // Serialize rotations of the same token with a row lock so reuse detection and
-  // successor minting can't interleave: two concurrent requests for one token
-  // would otherwise let the loser revoke the family *before* the winner inserts
-  // its successor, leaving a live successor in a family that should be dead.
+  // Hold the family's lock for the whole rotation so reuse detection and
+  // successor minting can't interleave: two concurrent requests in one family
+  // would otherwise let the loser revoke the family *before* the winner
+  // inserts its successor, leaving a live successor in a family that should
+  // be dead, or deadlock on each other's rows.
   return db.transaction(async (tx) => {
-    const [row] = await tx
-      .select()
+    const tokenHash = hashToken(rawToken);
+    const [owned] = await tx
+      .select({ familyId: OidcRefreshToken.familyId })
       .from(OidcRefreshToken)
-      .where(eq(OidcRefreshToken.tokenHash, hashToken(rawToken)))
-      .for('update');
-
-    if (!row || row.clientId !== clientId) {
-      return { rotation: { ok: false, reason: 'invalid' } };
-    }
+      .where(
+        and(
+          eq(OidcRefreshToken.tokenHash, tokenHash),
+          eq(OidcRefreshToken.clientId, clientId),
+        ),
+      );
+    if (!owned) return { rotation: { ok: false, reason: 'invalid' } };
+    await lockFamily(owned.familyId, tx);
+    // Read again under the lock. Tokens are never deleted (users are only
+    // soft-deleted), so the row is still there.
+    const row = (
+      await tx
+        .select()
+        .from(OidcRefreshToken)
+        .where(eq(OidcRefreshToken.tokenHash, tokenHash))
+    )[0]!;
 
     // Already rotated/revoked → presumed token theft; kill the whole family.
     // With the lock held, a concurrent winner has already committed (including
@@ -426,8 +460,8 @@ export async function rotateRefreshToken(
     // live token remains. A successor that was used means two parties hold
     // the family, which is the theft case.
     if (row.revokedAt || row.rotatedAt) {
+      // A revoked token's family is revoked whole, so it finds no successor.
       const successor =
-        !row.revokedAt &&
         row.rotatedAt &&
         Date.now() - row.rotatedAt.getTime() <= REFRESH_REUSE_GRACE_MS
           ? await unusedSuccessor(row, tx)
@@ -454,11 +488,7 @@ export async function rotateRefreshToken(
 
     // A ban or deletion ends every refresh-token family the user holds: login
     // already refuses them, so refresh must not keep minting tokens either.
-    const user = await tx.query.AppUser.findFirst({
-      where: eq(AppUser.id, row.appUserId),
-      columns: { bannedAt: true, deletedAt: true },
-    });
-    if (!user || user.bannedAt || user.deletedAt) {
+    if (!(await isActiveUser(row.appUserId, tx))) {
       await revokeFamily(row.familyId, tx);
       return { rotation: { ok: false, reason: 'invalid' } };
     }
