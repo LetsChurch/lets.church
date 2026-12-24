@@ -663,6 +663,29 @@ function ChannelUploadPage() {
     }),
   );
 
+  const dismissSeriesSuggestionMutation = useMutation(
+    trpc.dashboard.channels.dismissSeriesSuggestion.mutationOptions({
+      onSuccess: () =>
+        Promise.all([
+          queryClient.invalidateQueries({
+            queryKey: trpc.dashboard.channels.getUploadRecord.queryKey({
+              channelId,
+              uploadId,
+            }),
+          }),
+          // Its notification goes away with it.
+          queryClient.invalidateQueries({
+            queryKey: trpc.notifications.pathKey(),
+          }),
+        ]),
+      onError: (error) => {
+        showFailure({
+          message: error.message || 'Failed to dismiss the suggestion',
+        });
+      },
+    }),
+  );
+
   const createSeriesMutation = useMutation(
     trpc.dashboard.channels.createPlaylist.mutationOptions({
       onSuccess: async (data) => {
@@ -824,8 +847,12 @@ function ChannelUploadPage() {
               });
             }
           } finally {
-            // Playlist pages and counts changed too.
+            // Playlist pages and counts changed too, and a series
+            // suggestion's notification is gone.
             void markCacheStale(queryClient);
+            void queryClient.invalidateQueries({
+              queryKey: trpc.notifications.pathKey(),
+            });
             await queryClient.invalidateQueries({
               queryKey: trpc.dashboard.channels.getUploadRecord.queryKey({
                 channelId,
@@ -854,6 +881,9 @@ function ChannelUploadPage() {
     if (upload.series && !seriesMap.has(upload.series.id)) {
       seriesMap.set(upload.series.id, upload.series);
     }
+    if (upload.seriesSuggestion && !seriesMap.has(upload.seriesSuggestion.id)) {
+      seriesMap.set(upload.seriesSuggestion.id, upload.seriesSuggestion);
+    }
 
     const options = Array.from(seriesMap.values()).map((s) => ({
       value: s.id,
@@ -878,6 +908,7 @@ function ChannelUploadPage() {
     allChannelSeries,
     seriesSearchResults,
     upload.series,
+    upload.seriesSuggestion,
     debouncedSeriesSearch,
     canEditChannel,
   ]);
@@ -1568,6 +1599,54 @@ function ChannelUploadPage() {
                             </Combobox.Positioner>
                           </Combobox.Portal>
                         </Combobox.Root>
+                        {upload.seriesSuggestion && !field.state.value ? (
+                          <div
+                            role="group"
+                            aria-label="Suggested series"
+                            className="bg-brand/5 mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2 text-sm"
+                          >
+                            <IconSparkles
+                              size={16}
+                              aria-hidden
+                              className="text-brand shrink-0"
+                            />
+                            <p className="text-primary min-w-0 flex-1">
+                              Looks like part of{' '}
+                              <strong className="font-semibold">
+                                {upload.seriesSuggestion.title}
+                              </strong>
+                            </p>
+                            <div className="flex gap-2">
+                              <Button
+                                variant="light"
+                                size="xs"
+                                onClick={() => {
+                                  const suggestion = upload.seriesSuggestion;
+                                  if (!suggestion) return;
+                                  field.handleChange(suggestion.id);
+                                  setSeriesSearchValue(suggestion.title);
+                                }}
+                              >
+                                Use this series
+                              </Button>
+                              <Button
+                                variant="subtle"
+                                size="xs"
+                                loading={
+                                  dismissSeriesSuggestionMutation.isPending
+                                }
+                                onClick={() =>
+                                  dismissSeriesSuggestionMutation.mutate({
+                                    channelId,
+                                    uploadId,
+                                  })
+                                }
+                              >
+                                Dismiss
+                              </Button>
+                            </div>
+                          </div>
+                        ) : null}
                       </InputWrapper>
                     );
                   }}

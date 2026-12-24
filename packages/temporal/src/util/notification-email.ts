@@ -27,6 +27,8 @@ function subjectLine(
       return `${subjects.length} new comments on your uploads`;
     case 'PROCESSING_FAILED':
       return `${subjects.length} failed uploads or imports`;
+    case 'SERIES_SUGGESTED':
+      return `${subjects.length} imported uploads to add to a series`;
   }
 }
 

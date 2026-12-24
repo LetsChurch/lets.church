@@ -10,8 +10,11 @@ import {
   NotificationPreference,
   PushSubscription,
   type TransactionClient,
+  UploadList,
+  UploadListEntry,
   UploadModeration,
   UploadRecord,
+  UploadSeriesSuggestion,
   UploadUserComment,
 } from '@letschurch/db';
 import {
@@ -22,12 +25,14 @@ import {
   isNotNull,
   isNull,
   ne,
+  notInArray,
   or,
   type SQL,
   sql,
 } from 'drizzle-orm';
 
 import {
+  CHANNEL_ADMIN_KINDS,
   DEFAULT_NOTIFICATION_CHANNELS,
   NOTIFICATION_KINDS,
   type NotificationChannels,
@@ -292,6 +297,42 @@ export async function notifyAboutFailure({
   return { emailAdminIds: adminIds.filter((id) => channels.get(id)?.email) };
 }
 
+/**
+ * A SERIES_SUGGESTED notification's dedupe key, which also records the
+ * series it is about.
+ */
+const seriesSuggestionDedupeKey = (
+  uploadRecordId: string,
+  uploadListId: string,
+) => `series-suggested:${uploadRecordId}:${uploadListId}`;
+
+/**
+ * Tell a channel's admins that Jev picked a series for one of its imported
+ * uploads. Once per admin and series: a re-run with the same pick is quiet.
+ */
+export async function notifyAboutSeriesSuggestion({
+  adminIds,
+  channelId,
+  uploadRecordId,
+  uploadListId,
+}: {
+  adminIds: string[];
+  channelId: string;
+  uploadRecordId: string;
+  uploadListId: string;
+}): Promise<void> {
+  await createNotifications(
+    adminIds.map((appUserId) => ({
+      appUserId,
+      kind: 'SERIES_SUGGESTED' as const,
+      channelId,
+      uploadRecordId,
+      dedupeKey: seriesSuggestionDedupeKey(uploadRecordId, uploadListId),
+    })),
+    { deliverAt: new Date(), email: true },
+  );
+}
+
 const membership = (extra?: SQL) => sql`exists (
   select 1 from ${ChannelMembership}
   where ${ChannelMembership.channelId} = ${Notification.channelId}
@@ -328,8 +369,32 @@ export const visibleNotification = and(
       isNull(UploadRecord.deletedAt),
       membership(eq(ChannelMembership.isAdmin, true)),
     ),
+    // Only while the suggestion still stands: the same pick (its key names
+    // the series), not dismissed, and the upload not put in a series
+    // meanwhile.
     and(
-      ne(Notification.kind, 'PROCESSING_FAILED'),
+      eq(Notification.kind, 'SERIES_SUGGESTED'),
+      isNull(UploadRecord.deletedAt),
+      membership(eq(ChannelMembership.isAdmin, true)),
+      sql`exists (
+        select 1 from ${UploadSeriesSuggestion}
+        inner join ${UploadList} on ${UploadList.id} = ${UploadSeriesSuggestion.uploadListId}
+        where ${UploadSeriesSuggestion.uploadRecordId} = ${Notification.uploadRecordId}
+          and ${UploadSeriesSuggestion.dismissedAt} is null
+          and ${UploadList.type} = 'SERIES'
+          and ${Notification.dedupeKey} = 'series-suggested:'
+            || ${UploadSeriesSuggestion.uploadRecordId}::text || ':'
+            || ${UploadSeriesSuggestion.uploadListId}::text
+      )`,
+      sql`not exists (
+        select 1 from ${UploadListEntry}
+        inner join ${UploadList} on ${UploadList.id} = ${UploadListEntry.uploadListId}
+        where ${UploadListEntry.uploadRecordId} = ${Notification.uploadRecordId}
+          and ${UploadList.type} = 'SERIES'
+      )`,
+    ),
+    and(
+      notInArray(Notification.kind, [...CHANNEL_ADMIN_KINDS]),
       ne(Channel.visibility, 'PRIVATE'),
       sql`${Channel.approvedAt} is not null`,
       sql`${UploadRecord.id} is not null`,
@@ -403,6 +468,11 @@ export function notificationSubjects() {
         string | null
       >`coalesce(nullif(${AppUser.fullName}, ''), ${AppUser.username}::text)`,
       commentText: UploadUserComment.text,
+      seriesTitle: sql<string | null>`(
+        select ${UploadList.title} from ${UploadSeriesSuggestion}
+        inner join ${UploadList} on ${UploadList.id} = ${UploadSeriesSuggestion.uploadListId}
+        where ${UploadSeriesSuggestion.uploadRecordId} = ${Notification.uploadRecordId}
+      )`,
     })
     .from(Notification)
     .innerJoin(Channel, eq(Channel.id, Notification.channelId))

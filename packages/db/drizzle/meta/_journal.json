@@ -442,6 +442,13 @@
       "when": 1797630251008,
       "tag": "0062_drop_legacy_embedding_columns",
       "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797630268580,
+      "tag": "0063_series_suggestions",
+      "breakpoints": true
     }
   ]
 }

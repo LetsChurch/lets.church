@@ -203,6 +203,7 @@ export const NotificationKind = pgEnum('notification_kind', [
   'COMMENT_REPLY',
   'UPLOAD_COMMENT',
   'PROCESSING_FAILED',
+  'SERIES_SUGGESTED',
 ]);
 
 export const PushPlatform = pgEnum('push_platform', ['WEB', 'IOS']);
@@ -3305,6 +3306,50 @@ export const UploadList = pgTable(
     UploadList_createdAt_id_unique_idx: uniqueIndex(
       'UploadList_createdAt_id_key',
     ).on(UploadList.createdAt, UploadList.id),
+  }),
+);
+
+// The series Jev picked for an upload that isn't in one yet, after its
+// transcript is annotated (docs/series-suggestion-eval.md). Only kept when
+// the pick is a series, not "none", at SERIES_SUGGESTION_MIN_PROBABILITY or
+// above. Dismissing it keeps the row, and the upload gets no more suggestions.
+export const UploadSeriesSuggestion = pgTable(
+  'upload_series_suggestion',
+  {
+    uploadRecordId: uuid('upload_record_id').primaryKey(),
+    uploadListId: uuid('upload_list_id').notNull(),
+    probability: doublePrecision('probability').notNull(),
+    model: text('model').notNull(),
+    dismissedAt: timestamp('dismissed_at', { precision: 3 }),
+    dismissedById: uuid('dismissed_by_id'),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (UploadSeriesSuggestion) => ({
+    upload_series_suggestion_uploadRecord_fkey: foreignKey({
+      name: 'upload_series_suggestion_uploadRecord_fkey',
+      columns: [UploadSeriesSuggestion.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    upload_series_suggestion_uploadList_fkey: foreignKey({
+      name: 'upload_series_suggestion_uploadList_fkey',
+      columns: [UploadSeriesSuggestion.uploadListId],
+      foreignColumns: [UploadList.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    upload_series_suggestion_dismissedBy_fkey: foreignKey({
+      name: 'upload_series_suggestion_dismissedBy_fkey',
+      columns: [UploadSeriesSuggestion.dismissedById],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    upload_series_suggestion_upload_list_id_idx: index(
+      'upload_series_suggestion_upload_list_id_idx',
+    ).on(UploadSeriesSuggestion.uploadListId),
   }),
 );
 

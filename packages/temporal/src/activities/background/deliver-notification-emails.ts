@@ -24,7 +24,7 @@ import {
   withNotificationQueue,
 } from '../../util/notification-store';
 import { signUnsubscribeToken } from '../../util/notification-unsubscribe';
-import { nextDigestAt } from '../../util/notifications';
+import { isChannelAdminKind, nextDigestAt } from '../../util/notifications';
 import sendEmail from './send-email';
 
 const moduleLogger = logger.child({ module: 'deliver-notification-emails' });
@@ -112,7 +112,7 @@ export async function deliverNotificationEmails(): Promise<number> {
           subjects.map((subject) => ({
             ...subject,
             uploadId:
-              subject.uploadId && kind !== 'PROCESSING_FAILED'
+              subject.uploadId && !isChannelAdminKind(kind)
                 ? idTranslator.fromUUID(subject.uploadId)
                 : subject.uploadId,
           })),

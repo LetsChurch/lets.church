@@ -46,6 +46,7 @@ import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
 import { moderateUploadWorkflow } from './moderate-upload';
 import { moveUploadRecordWorkflow } from './storage-move';
+import { suggestUploadSeriesWorkflow } from './suggest-upload-series';
 import { summarizeUploadWorkflow } from './summarize-upload';
 import { isUploadDeletedFailure, uploadIsDeleted } from './upload-deleted';
 
@@ -276,6 +277,10 @@ export async function processMediaWorkflow(
   // Screen each newly transcribed upload against the moderation policy.
   const moderateAfterTranscribe = patched(
     'moderate-upload-after-transcribe-v1',
+  );
+  // Suggest a series for each newly annotated upload.
+  const suggestSeriesAfterAnnotate = patched(
+    'suggest-series-after-annotate-v1',
   );
   // Propagate UploadId to every child / grandchild so the whole tree is
   // searchable in the Temporal UI by upload. Temporal does NOT inherit
@@ -583,6 +588,40 @@ export async function processMediaWorkflow(
         });
       } catch (err) {
         annotateError = err;
+      }
+
+      if (suggestSeriesAfterAnnotate && annotateError === null) {
+        // Detached, after annotate (it reads the cited passages and outline),
+        // and only a suggestion: it must never hold up or fail processing.
+        // Not when annotate failed: without passages and outline the pick is
+        // unreliable, and a "none" would clear an earlier, better one.
+        try {
+          await startChild(suggestUploadSeriesWorkflow, {
+            // One per processing run, like the moderation screen: a
+            // re-transcription is asked again.
+            workflowId: `suggestUploadSeries:${workflowInfo().firstExecutionRunId}`,
+            args: [targetId],
+            taskQueue: BACKGROUND_QUEUE,
+            workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+            parentClosePolicy: ParentClosePolicy.ABANDON,
+            priority: inheritChildPriority
+              ? inheritPriority()
+              : { priorityKey: PRIORITY_USER },
+            typedSearchAttributes: childSearchAttrs,
+            ...staticMeta({ summary: 'Suggest series', links }),
+          });
+        } catch (err) {
+          if (CancellationScope.current().consideredCancelled) throw err;
+          if (
+            !(err instanceof Error) ||
+            err.name !== 'WorkflowExecutionAlreadyStartedError'
+          ) {
+            log.warn('Could not start series suggestion', {
+              uploadRecordId: targetId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
       }
 
       setCurrentDetails('Summarizing');

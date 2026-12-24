@@ -80,6 +80,7 @@ export {
   moderateCommentWorkflow,
 } from './moderate-comment';
 export { indexDocumentWorkflow } from './index-document';
+export { suggestUploadSeriesWorkflow } from './suggest-upload-series';
 export {
   type MuxImportRecordingWorkflowParams,
   muxImportRecordingWorkflow,

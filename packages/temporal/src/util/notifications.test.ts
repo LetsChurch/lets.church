@@ -55,6 +55,21 @@ describe('describeNotification', () => {
     });
   });
 
+  test('names the suggested series and links to the upload in the dashboard', () => {
+    expect(
+      describeNotification({
+        ...base,
+        kind: 'SERIES_SUGGESTED',
+        uploadTitle: 'The Grand Adventure',
+        seriesTitle: 'Luke (2023–2026)',
+      }),
+    ).toEqual({
+      title: 'Add “The Grand Adventure” to a series?',
+      body: 'It looks like the next part of “Luke (2023–2026)” in Grace Church.',
+      path: '/dashboard/channels/channel-id/uploads/abc',
+    });
+  });
+
   test('keeps the longest push payload well under the 4 KB limit', () => {
     const long = '🙏'.repeat(5000);
     const { title, body } = describeNotification({

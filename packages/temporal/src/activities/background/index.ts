@@ -187,6 +187,7 @@ export {
   buildCommentModerationAlertEmail,
   buildModerationAlertEmail,
 } from './moderation-alert';
+export { suggestUploadSeries } from './suggest-upload-series';
 export { default as storeTranscriptParagraphs } from './store-transcript-paragraphs';
 export { default as clearTranscriptParagraphs } from './clear-transcript-paragraphs';
 export { default as subscribeNewsletter } from './subscribe-newsletter';

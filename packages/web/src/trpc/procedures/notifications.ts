@@ -8,6 +8,7 @@ import {
 import { verifyUnsubscribeToken } from '@letschurch/temporal/util/notification-unsubscribe';
 import {
   describeNotification,
+  isChannelAdminKind,
   NOTIFICATION_KIND_INFO,
   NOTIFICATION_KINDS,
 } from '@letschurch/temporal/util/notifications';
@@ -107,7 +108,7 @@ export const notificationProcedures = {
           ...describeNotification({
             ...n,
             uploadId:
-              n.uploadId && n.kind !== 'PROCESSING_FAILED'
+              n.uploadId && !isChannelAdminKind(n.kind)
                 ? OutgoingIdSchema.parse(n.uploadId)
                 : n.uploadId,
           }),

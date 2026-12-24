@@ -9,8 +9,10 @@ web push. They choose per kind and channel at `/dashboard/account/notifications`
 | `COMMENT_REPLY`     | The author of the comment replied to             | Yes                    |
 | `UPLOAD_COMMENT`    | The uploader, while still a member of the channel | Yes                   |
 | `PROCESSING_FAILED` | The channel's admins                             | Yes                    |
+| `SERIES_SUGGESTED`  | The channel's admins, for new imported uploads Jev matched to a series | Yes (no push by default) |
 
-On-site and push are on by default for every kind; push also needs a browser the
+On-site is on by default for every kind, and push for every kind but
+`SERIES_SUGGESTED`; push also needs a browser the
 user turned it on in. Security, donation and account emails aren't notifications
 and can't be turned off here. Defaults and wording live in
 `packages/temporal/src/util/notifications.ts`, shared by the web app and worker.

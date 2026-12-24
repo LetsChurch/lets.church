@@ -9,9 +9,23 @@ export const NOTIFICATION_KINDS = [
   'COMMENT_REPLY',
   'UPLOAD_COMMENT',
   'PROCESSING_FAILED',
+  'SERIES_SUGGESTED',
 ] as const;
 
 export type NotificationKindValue = (typeof NOTIFICATION_KINDS)[number];
+
+/**
+ * Kinds for a channel's admins about its uploads: they link to the dashboard,
+ * which takes the upload's UUID, and only admins may see them.
+ */
+export const CHANNEL_ADMIN_KINDS = [
+  'PROCESSING_FAILED',
+  'SERIES_SUGGESTED',
+] as const satisfies ReadonlyArray<NotificationKindValue>;
+
+export function isChannelAdminKind(kind: NotificationKindValue) {
+  return (CHANNEL_ADMIN_KINDS as ReadonlyArray<string>).includes(kind);
+}
 
 export const NOTIFICATION_CHANNELS = ['inApp', 'email', 'push'] as const;
 
@@ -32,6 +46,7 @@ export const DEFAULT_NOTIFICATION_CHANNELS: Record<
   COMMENT_REPLY: { inApp: true, email: true, push: true },
   UPLOAD_COMMENT: { inApp: true, email: true, push: true },
   PROCESSING_FAILED: { inApp: true, email: true, push: true },
+  SERIES_SUGGESTED: { inApp: true, email: true, push: false },
 };
 
 export const NOTIFICATION_KIND_INFO: Record<
@@ -55,6 +70,11 @@ export const NOTIFICATION_KIND_INFO: Record<
     label: 'Failed uploads and imports',
     description: 'An upload or import fails in a channel you administer.',
   },
+  SERIES_SUGGESTED: {
+    label: 'Series suggestions',
+    description:
+      'A new imported upload in a channel you administer looks like the next part of one of its series.',
+  },
 };
 
 export type NotificationSubject = {
@@ -67,6 +87,8 @@ export type NotificationSubject = {
   uploadCount: number;
   actorName: string | null;
   commentText: string | null;
+  /** The suggested series, for SERIES_SUGGESTED. */
+  seriesTitle?: string | null;
 };
 
 const MAX_TEXT = 200;
@@ -134,6 +156,14 @@ export function describeNotification(n: NotificationSubject): {
             body: `An import source for ${channelName} stopped with an error.`,
             path: `/dashboard/channels/${n.channelId}`,
           };
+    case 'SERIES_SUGGESTED':
+      return {
+        title: `Add “${uploadTitle}” to a series?`,
+        body: n.seriesTitle
+          ? `It looks like the next part of “${clip(n.seriesTitle, 120)}” in ${channelName}.`
+          : `It looks like part of a series in ${channelName}.`,
+        path: `/dashboard/channels/${n.channelId}/uploads/${n.uploadId}`,
+      };
   }
 }
 

@@ -207,11 +207,9 @@ function activitySignal(): AbortSignal | undefined {
 }
 
 /**
- * One Jev screen, audited in llm_call like every model call. Shared by the
- * upload and comment screens; the state holds the item under the key the
- * questions name.
+ * One Jev request, audited in llm_call like every model call.
  */
-export async function screenWithJev({
+export async function askJev({
   activity,
   uploadRecordId,
   state,
@@ -221,7 +219,7 @@ export async function screenWithJev({
   uploadRecordId: string | null;
   state: Record<string, unknown>;
   questions: Record<string, JevQuestion>;
-}): Promise<ScreenResult> {
+}): Promise<JevResponse> {
   const started = await startLlmCall({
     model: JEV_MODEL_ID,
     activity,
@@ -239,7 +237,7 @@ export async function screenWithJev({
       outcome: 'success',
       responseText: JSON.stringify(response.answers),
     });
-    return toScreenResult(response);
+    return response;
   } catch (error) {
     await completeLlmCall(started, {
       promptTokens: null,
@@ -253,6 +251,16 @@ export async function screenWithJev({
     }).catch(() => {});
     throw error;
   }
+}
+
+/**
+ * One Jev screen. Shared by the upload and comment screens; the state holds
+ * the item under the key the questions name.
+ */
+export async function screenWithJev(
+  request: Parameters<typeof askJev>[0],
+): Promise<ScreenResult> {
+  return toScreenResult(await askJev(request));
 }
 
 function screenChunk(

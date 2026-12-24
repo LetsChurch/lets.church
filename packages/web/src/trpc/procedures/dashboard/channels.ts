@@ -16,6 +16,7 @@ import {
   UploadList,
   UploadListEntry,
   UploadRecord,
+  UploadSeriesSuggestion,
   UploadUserComment,
   UploadView,
 } from '@letschurch/db';
@@ -588,6 +589,31 @@ const channelEditProcedure = channelProcedure.use(async ({ ctx, next }) => {
  * Channel-wide changes (creating series, playlists, or speakers) stay with
  * `channelEditProcedure`.
  */
+/**
+ * Putting an upload in a series answers Jev's suggestion for it (taken, or
+ * another series chosen), and so does taking it out of one. Close the
+ * suggestion so it, and its notification, don't come back however the upload
+ * later leaves its series.
+ */
+async function closeSeriesSuggestion(
+  executor: Pick<TransactionClient, 'update'> | typeof db,
+  { uploadId, appUserId }: { uploadId: string; appUserId: string },
+) {
+  await executor
+    .update(UploadSeriesSuggestion)
+    .set({
+      dismissedAt: new Date(),
+      dismissedById: appUserId,
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(UploadSeriesSuggestion.uploadRecordId, uploadId),
+        isNull(UploadSeriesSuggestion.dismissedAt),
+      ),
+    );
+}
+
 const uploadEditProcedure = channelProcedure
   .input(z.object({ uploadId: uploadIdSchema }))
   .use(async ({ ctx, input, next }) => {
@@ -3398,6 +3424,27 @@ export const channelRouter = router({
           e.uploadList.channelId === input.channelId,
       );
 
+      // Jev's pick of an ongoing series, while the upload isn't in one and
+      // nobody has dismissed it.
+      const seriesSuggestion = seriesEntry
+        ? null
+        : await db
+            .select({ id: UploadList.id, title: UploadList.title })
+            .from(UploadSeriesSuggestion)
+            .innerJoin(
+              UploadList,
+              eq(UploadList.id, UploadSeriesSuggestion.uploadListId),
+            )
+            .where(
+              and(
+                eq(UploadSeriesSuggestion.uploadRecordId, input.uploadId),
+                isNull(UploadSeriesSuggestion.dismissedAt),
+                eq(UploadList.channelId, input.channelId),
+                eq(UploadList.type, 'SERIES'),
+              ),
+            )
+            .then((r) => r[0] ?? null);
+
       // Internal processing metadata, surfaced only to site admins via the
       // upload page's debug modal.
       const debug = ctx.isSiteAdmin
@@ -3442,6 +3489,7 @@ export const channelRouter = router({
                 type: seriesEntry.uploadList.type,
               }
             : null,
+          seriesSuggestion,
           hasActiveWorkflow,
           // A video with no audio track finishes without a transcript, so
           // there are no speakers to label. True when the probe can't tell.
@@ -3801,7 +3849,7 @@ export const channelRouter = router({
    */
   patchUploadRecord: uploadEditProcedure
     .input(patchUploadRecordSchema)
-    .mutation(async ({ input }) => {
+    .mutation(async ({ ctx, input }) => {
       const {
         channelId,
         uploadId,
@@ -3942,6 +3990,10 @@ export const channelRouter = router({
               uploadRecordId: uploadId,
             });
           }
+          await closeSeriesSuggestion(tx, {
+            uploadId,
+            appUserId: ctx.session.appUserId,
+          });
         }
 
         return metadataResult;
@@ -4437,6 +4489,31 @@ export const channelRouter = router({
             message: 'Playlist not found or not owned by channel',
           });
         }
+        if (updatedPlaylist.type === 'SERIES') {
+          // Its uploads just joined a series: that answers their series
+          // suggestions, as closeSeriesSuggestion does for one upload.
+          await db
+            .update(UploadSeriesSuggestion)
+            .set({
+              dismissedAt: new Date(),
+              dismissedById: ctx.session.appUserId,
+              updatedAt: new Date(),
+            })
+            .where(
+              and(
+                isNull(UploadSeriesSuggestion.dismissedAt),
+                inArray(
+                  UploadSeriesSuggestion.uploadRecordId,
+                  db
+                    .select({ id: UploadListEntry.uploadRecordId })
+                    .from(UploadListEntry)
+                    .where(
+                      eq(UploadListEntry.uploadListId, updatedPlaylist.id),
+                    ),
+                ),
+              ),
+            );
+        }
         return { success: true, playlist: updatedPlaylist };
       } catch (error) {
         if (error instanceof TRPCError) {
@@ -4540,6 +4617,37 @@ export const channelRouter = router({
         });
       }
       return candidates;
+    }),
+
+  dismissSeriesSuggestion: uploadEditProcedure
+    .input(uploadQuerySchema)
+    .mutation(async ({ ctx, input }) => {
+      await db
+        .update(UploadSeriesSuggestion)
+        .set({
+          dismissedAt: new Date(),
+          dismissedById: ctx.session.appUserId,
+          updatedAt: new Date(),
+        })
+        .where(
+          and(
+            eq(UploadSeriesSuggestion.uploadRecordId, input.uploadId),
+            isNull(UploadSeriesSuggestion.dismissedAt),
+            // The procedure checked the user against this channel.
+            inArray(
+              UploadSeriesSuggestion.uploadRecordId,
+              db
+                .select({ id: UploadRecord.id })
+                .from(UploadRecord)
+                .where(
+                  and(
+                    eq(UploadRecord.id, input.uploadId),
+                    eq(UploadRecord.channelId, input.channelId),
+                  ),
+                ),
+            ),
+          ),
+        );
     }),
 
   addToPlaylist: uploadEditProcedure
@@ -4667,6 +4775,12 @@ export const channelRouter = router({
           uploadListId: input.playlistId,
           uploadRecordId: input.uploadId,
         });
+        if (playlist.type === 'SERIES') {
+          await closeSeriesSuggestion(db, {
+            uploadId: input.uploadId,
+            appUserId: ctx.session.appUserId,
+          });
+        }
 
         moduleLogger.info(
           {
@@ -4715,7 +4829,7 @@ export const channelRouter = router({
       try {
         // SECURITY: Verify the playlist belongs to the channel the user has permission for
         const playlist = await db.query.UploadList.findFirst({
-          columns: { channelId: true },
+          columns: { channelId: true, type: true },
           where: (t, { eq }) => eq(t.id, input.playlistId),
         });
 
@@ -4770,6 +4884,13 @@ export const channelRouter = router({
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Upload not found in playlist',
+          });
+        }
+
+        if (playlist.type === 'SERIES') {
+          await closeSeriesSuggestion(db, {
+            uploadId: input.uploadId,
+            appUserId: ctx.session.appUserId,
           });
         }
 

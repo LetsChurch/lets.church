@@ -14,7 +14,10 @@ import {
   visibleNotification,
   withNotificationQueue,
 } from '../../util/notification-store';
-import { describeNotification } from '../../util/notifications';
+import {
+  describeNotification,
+  isChannelAdminKind,
+} from '../../util/notifications';
 
 const moduleLogger = logger.child({ module: 'deliver-notification-pushes' });
 
@@ -180,7 +183,7 @@ export async function deliverNotificationPushes(): Promise<number> {
         const { title, body, path } = describeNotification({
           ...subject,
           uploadId:
-            subject.uploadId && subject.kind !== 'PROCESSING_FAILED'
+            subject.uploadId && !isChannelAdminKind(subject.kind)
               ? idTranslator.fromUUID(subject.uploadId)
               : subject.uploadId,
         });
