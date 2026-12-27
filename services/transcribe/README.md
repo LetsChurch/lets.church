@@ -123,7 +123,7 @@ location every pre-existing upload was backfilled to.
 | `DIARIZATION_MIN_WINDOW_SIZE`             |       No | `1.0`                                         | Minimum window length in seconds                               |
 | `DIARIZATION_MAX_SPEAKERS`                |       No | `8`                                           | Maximum clusters considered during automatic speaker selection |
 | `DIARIZATION_NUM_SPEAKERS`                |       No | unset                                         | Fixed speaker count; unset selects the count automatically     |
-| `DIARIZATION_DISTANCE_THRESHOLD`          |       No | `0.8`                                         | Agglomerative-clustering distance threshold                    |
+| `DIARIZATION_DISTANCE_THRESHOLD`          |       No | `0.7`                                         | Agglomerative-clustering distance threshold                    |
 | `DIARIZATION_MIN_RELIABLE_SECS`           |       No | `1.5`                                         | Minimum duration for a reliable segment embedding              |
 | `DIARIZATION_MIN_TOTAL_SECS`              |       No | `3.0`                                         | Minimum total duration for a speaker cluster                   |
 | `STORAGE_<ID>_INGEST_BUCKET`              |      Yes | none                                          | Bucket containing the source object                            |

@@ -187,7 +187,9 @@ class TitanetDiarizer:
             _ns = os.getenv("DIARIZATION_NUM_SPEAKERS")
             num_speakers = int(_ns) if _ns else None
         if distance_threshold is None:
-            distance_threshold = float(os.getenv("DIARIZATION_DISTANCE_THRESHOLD", "0.8"))
+            # At 0.8 two people were sometimes one speaker: on VoxConverse, 11% of
+            # speech went to the wrong one, and 4.5% at 0.7.
+            distance_threshold = float(os.getenv("DIARIZATION_DISTANCE_THRESHOLD", "0.7"))
         if min_reliable_secs is None:
             min_reliable_secs = float(os.getenv("DIARIZATION_MIN_RELIABLE_SECS", "1.5"))
         if min_total_secs is None:
