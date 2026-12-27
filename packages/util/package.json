@@ -8,6 +8,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./donations": "./src/donations.ts",
+    "./original-words": "./src/original-words.ts",
     "./rate-limit": "./src/rate-limit.ts",
     "./request-ip": "./src/request-ip.ts",
     "./singularize": "./src/singularize.ts",

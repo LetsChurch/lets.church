@@ -184,6 +184,13 @@ lb-export-verse-text:
   gzip -t packages/temporal/src/util/scripture/data/verse-text.tsv.gz.tmp
   mv packages/temporal/src/util/scripture/data/verse-text.tsv.gz.tmp packages/temporal/src/util/scripture/data/verse-text.tsv.gz
 
+# Regenerate the Greek, Hebrew and Aramaic words that original-language words in
+# transcripts are checked against, from the committed STEPBible seed. HOST-only.
+lb-export-original-words:
+  pnpm --silent --filter @letschurch/lets.bible run export:original-words > packages/temporal/src/util/scripture/data/original-words.tsv.gz.tmp
+  gzip -t packages/temporal/src/util/scripture/data/original-words.tsv.gz.tmp
+  mv packages/temporal/src/util/scripture/data/original-words.tsv.gz.tmp packages/temporal/src/util/scripture/data/original-words.tsv.gz
+
 # Seed all Bible translations (BSB + MSB + KJV + WEB) in one step
 lb-seed-bible: lb-seed-bsb lb-seed-msb lb-seed-kjv lb-seed-web
 

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 
+import { originalSchema } from './original-language';
 import { speakerEmbeddingSchema } from './speaker-embedding';
 
 // camelCase contract emitted by the Python transcribe worker
@@ -8,7 +9,12 @@ import { speakerEmbeddingSchema } from './speaker-embedding';
 // embeddings. The paragraph-storage activity is the sole consumer.
 export const transcriptJsonSchema = z.object({
   language: z.string(),
+  // Absent from transcripts from before there was a choice (Whisper's), and
+  // null from the worker's standalone script.
+  engine: z.string().nullish(),
   duration: z.number().nullable().optional(),
+  // Set by touchUpTranscript, so a retry doesn't pay for it twice.
+  touchedUp: z.boolean().optional(),
   text: z.string().optional(),
   speakerEmbeddings: z.record(z.string(), speakerEmbeddingSchema).optional(),
   segments: z.array(
@@ -34,6 +40,9 @@ export const transcriptJsonSchema = z.object({
           speaker: z.string().nullable().optional(),
           originalStart: z.number().optional(),
           originalEnd: z.number().optional(),
+          // Set by touchUpTranscript on the first of `length` words that were
+          // said in Greek, Hebrew or Aramaic.
+          original: originalSchema.extend({ length: z.number() }).optional(),
         }),
       ),
     }),
