@@ -125,6 +125,7 @@ import { Route as MainDashboardAdminOrganizationsRouteImport } from './routes/_m
 import { Route as MainDashboardAdminProcessingUploadsRouteImport } from './routes/_main/dashboard/admin_.processing-uploads'
 import { Route as MainDashboardAdminReindexRouteImport } from './routes/_main/dashboard/admin_.reindex'
 import { Route as MainDashboardAdminReprocessRouteImport } from './routes/_main/dashboard/admin_.reprocess'
+import { Route as MainDashboardAdminRetranscribeRouteImport } from './routes/_main/dashboard/admin_.retranscribe'
 import { Route as MainDashboardAdminSearchesRouteImport } from './routes/_main/dashboard/admin_/searches'
 import { Route as MainDashboardAdminSpeakerQueueRouteImport } from './routes/_main/dashboard/admin_.speaker-queue'
 import { Route as MainDashboardAdminSpeakersRouteImport } from './routes/_main/dashboard/admin_.speakers'
@@ -779,6 +780,12 @@ const MainDashboardAdminReprocessRoute =
     path: '/admin/reprocess',
     getParentRoute: () => MainDashboardRoute,
   } as any)
+const MainDashboardAdminRetranscribeRoute =
+  MainDashboardAdminRetranscribeRouteImport.update({
+    id: '/admin_/retranscribe',
+    path: '/admin/retranscribe',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
 const MainDashboardAdminSearchesRoute =
   MainDashboardAdminSearchesRouteImport.update({
     id: '/admin_/searches',
@@ -1087,6 +1094,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/admin/processing-uploads': typeof MainDashboardAdminProcessingUploadsRoute
   '/dashboard/admin/reindex': typeof MainDashboardAdminReindexRoute
   '/dashboard/admin/reprocess': typeof MainDashboardAdminReprocessRoute
+  '/dashboard/admin/retranscribe': typeof MainDashboardAdminRetranscribeRoute
   '/dashboard/admin/searches': typeof MainDashboardAdminSearchesRoute
   '/dashboard/admin/speaker-queue': typeof MainDashboardAdminSpeakerQueueRoute
   '/dashboard/admin/speakers': typeof MainDashboardAdminSpeakersRoute
@@ -1234,6 +1242,7 @@ export interface FileRoutesByTo {
   '/dashboard/admin/processing-uploads': typeof MainDashboardAdminProcessingUploadsRoute
   '/dashboard/admin/reindex': typeof MainDashboardAdminReindexRoute
   '/dashboard/admin/reprocess': typeof MainDashboardAdminReprocessRoute
+  '/dashboard/admin/retranscribe': typeof MainDashboardAdminRetranscribeRoute
   '/dashboard/admin/searches': typeof MainDashboardAdminSearchesRoute
   '/dashboard/admin/speaker-queue': typeof MainDashboardAdminSpeakerQueueRoute
   '/dashboard/admin/speakers': typeof MainDashboardAdminSpeakersRoute
@@ -1385,6 +1394,7 @@ export interface FileRoutesById {
   '/_main/dashboard/admin_/processing-uploads': typeof MainDashboardAdminProcessingUploadsRoute
   '/_main/dashboard/admin_/reindex': typeof MainDashboardAdminReindexRoute
   '/_main/dashboard/admin_/reprocess': typeof MainDashboardAdminReprocessRoute
+  '/_main/dashboard/admin_/retranscribe': typeof MainDashboardAdminRetranscribeRoute
   '/_main/dashboard/admin_/searches': typeof MainDashboardAdminSearchesRoute
   '/_main/dashboard/admin_/speaker-queue': typeof MainDashboardAdminSpeakerQueueRoute
   '/_main/dashboard/admin_/speakers': typeof MainDashboardAdminSpeakersRoute
@@ -1536,6 +1546,7 @@ export interface FileRouteTypes {
     | '/dashboard/admin/processing-uploads'
     | '/dashboard/admin/reindex'
     | '/dashboard/admin/reprocess'
+    | '/dashboard/admin/retranscribe'
     | '/dashboard/admin/searches'
     | '/dashboard/admin/speaker-queue'
     | '/dashboard/admin/speakers'
@@ -1683,6 +1694,7 @@ export interface FileRouteTypes {
     | '/dashboard/admin/processing-uploads'
     | '/dashboard/admin/reindex'
     | '/dashboard/admin/reprocess'
+    | '/dashboard/admin/retranscribe'
     | '/dashboard/admin/searches'
     | '/dashboard/admin/speaker-queue'
     | '/dashboard/admin/speakers'
@@ -1833,6 +1845,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/admin_/processing-uploads'
     | '/_main/dashboard/admin_/reindex'
     | '/_main/dashboard/admin_/reprocess'
+    | '/_main/dashboard/admin_/retranscribe'
     | '/_main/dashboard/admin_/searches'
     | '/_main/dashboard/admin_/speaker-queue'
     | '/_main/dashboard/admin_/speakers'
@@ -2725,6 +2738,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardAdminReprocessRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/admin_/retranscribe': {
+      id: '/_main/dashboard/admin_/retranscribe'
+      path: '/admin/retranscribe'
+      fullPath: '/dashboard/admin/retranscribe'
+      preLoaderRoute: typeof MainDashboardAdminRetranscribeRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
     '/_main/dashboard/admin_/searches': {
       id: '/_main/dashboard/admin_/searches'
       path: '/admin/searches'
@@ -3018,6 +3038,7 @@ interface MainDashboardRouteChildren {
   MainDashboardAdminProcessingUploadsRoute: typeof MainDashboardAdminProcessingUploadsRoute
   MainDashboardAdminReindexRoute: typeof MainDashboardAdminReindexRoute
   MainDashboardAdminReprocessRoute: typeof MainDashboardAdminReprocessRoute
+  MainDashboardAdminRetranscribeRoute: typeof MainDashboardAdminRetranscribeRoute
   MainDashboardAdminSearchesRoute: typeof MainDashboardAdminSearchesRoute
   MainDashboardAdminSpeakerQueueRoute: typeof MainDashboardAdminSpeakerQueueRoute
   MainDashboardAdminSpeakersRoute: typeof MainDashboardAdminSpeakersRoute
@@ -3100,6 +3121,7 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
     MainDashboardAdminProcessingUploadsRoute,
   MainDashboardAdminReindexRoute: MainDashboardAdminReindexRoute,
   MainDashboardAdminReprocessRoute: MainDashboardAdminReprocessRoute,
+  MainDashboardAdminRetranscribeRoute: MainDashboardAdminRetranscribeRoute,
   MainDashboardAdminSearchesRoute: MainDashboardAdminSearchesRoute,
   MainDashboardAdminSpeakerQueueRoute: MainDashboardAdminSpeakerQueueRoute,
   MainDashboardAdminSpeakersRoute: MainDashboardAdminSpeakersRoute,

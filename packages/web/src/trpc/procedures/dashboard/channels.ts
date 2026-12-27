@@ -30,7 +30,11 @@ import {
 } from '@letschurch/temporal/util/dashboard-links';
 import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
-import { makeReprocessUploadWorkflowId } from '@letschurch/temporal/workflow-ids';
+import {
+  makeReprocessUploadWorkflowId,
+  makeRestoreTranscriptWorkflowId,
+  makeRetranscribeUploadWorkflowId,
+} from '@letschurch/temporal/workflow-ids';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -425,9 +429,9 @@ async function finalizeUploadMetadataSideEffects({
 const RETRANSCRIBE_BUCKET = { capacity: 5, refillTokensPerSecond: 1 / 600 };
 
 /**
- * Whether the upload is being processed: its processMedia run, or a
- * reprocess-all child, which runs processMedia under its own id (both checked
- * directly, since visibility lags a fresh start), or any other processMedia
+ * Whether the upload is being processed: its processMedia run, a
+ * reprocess-all child, which runs processMedia under its own id, or a
+ * retranscription or the undoing of one (all checked directly, since visibility lags a fresh start), or any other processMedia
  * run tagged with it. A language change then would race the new transcript.
  * A replacement file still uploading doesn't count: that workflow type also
  * carries thumbnail uploads, which can wait a day for an abandoned upload.
@@ -440,6 +444,8 @@ async function isUploadProcessing(
   const ids = [
     ...(processMediaWorkflowId ? [processMediaWorkflowId] : []),
     makeReprocessUploadWorkflowId(uploadId),
+    makeRetranscribeUploadWorkflowId(uploadId),
+    makeRestoreTranscriptWorkflowId(uploadId),
   ];
   for (const id of ids) {
     if (await isWorkflowRunning(id, temporalClient)) return true;

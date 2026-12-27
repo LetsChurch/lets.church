@@ -617,6 +617,16 @@ function AdminPage() {
             </Text>
           </div>
         </Link>
+        <Link to="/dashboard/admin/retranscribe" className="block">
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Retranscribe</Text>
+            </div>
+            <Text size="sm" c="dimmed">
+              Replace Whisper transcripts with Transcribe 2, and compare speeds
+            </Text>
+          </div>
+        </Link>
         <Link to="/dashboard/admin/storage" className="block">
           <div className="dashboard-card" data-interactive="true">
             <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">

@@ -2,6 +2,8 @@ import {
   IconCheck,
   IconSearch,
   IconShield,
+  IconMicrophone,
+  IconMicrophoneOff,
   IconShieldOff,
   IconTrash,
   IconUsers,
@@ -160,6 +162,30 @@ function ChannelApprovalsPage() {
         });
         queryClient.invalidateQueries({
           queryKey: trpc.dashboard.admin.moderation.pathKey(),
+        });
+      },
+      onError: (error) => {
+        notifications.show({
+          title: 'Error',
+          message: error.message,
+          color: 'red',
+        });
+      },
+    }),
+  );
+
+  const alwaysWhisperMutation = useMutation(
+    trpc.dashboard.admin.retranscribe.setAlwaysWhisper.mutationOptions({
+      onSuccess: (_, vars) => {
+        notifications.show({
+          title: 'Success',
+          message: vars.alwaysWhisper
+            ? 'This channel will always be transcribed with Whisper'
+            : 'This channel will use Transcribe 2 where it can',
+          color: 'green',
+        });
+        queryClient.invalidateQueries({
+          queryKey: trpc.dashboard.admin.getAllChannels.queryKey(),
         });
       },
       onError: (error) => {
@@ -364,6 +390,16 @@ function ChannelApprovalsPage() {
                             Not moderated
                           </Badge>
                         ) : null}
+                        {channel.alwaysWhisper ? (
+                          <Badge
+                            color="gray"
+                            variant="light"
+                            size="sm"
+                            className="ml-1.5"
+                          >
+                            Always Whisper
+                          </Badge>
+                        ) : null}
                       </Table.Td>
                       <Table.Td>
                         <Badge
@@ -463,6 +499,41 @@ function ChannelApprovalsPage() {
                                 <IconShield size={14} />
                               ) : (
                                 <IconShieldOff size={14} />
+                              )}
+                            </ActionIcon>
+                          </Tooltip>
+                          <Tooltip
+                            label={
+                              channel.alwaysWhisper
+                                ? 'Use Transcribe 2 where it can'
+                                : 'Always transcribe with Whisper'
+                            }
+                          >
+                            <ActionIcon
+                              color="gray"
+                              variant="light"
+                              size="sm"
+                              onClick={() =>
+                                alwaysWhisperMutation.mutate({
+                                  channelId: channel.id,
+                                  alwaysWhisper: !channel.alwaysWhisper,
+                                })
+                              }
+                              loading={
+                                alwaysWhisperMutation.isPending &&
+                                alwaysWhisperMutation.variables?.channelId ===
+                                  channel.id
+                              }
+                              aria-label={
+                                channel.alwaysWhisper
+                                  ? 'Use Transcribe 2 where it can'
+                                  : 'Always transcribe with Whisper'
+                              }
+                            >
+                              {channel.alwaysWhisper ? (
+                                <IconMicrophone size={14} />
+                              ) : (
+                                <IconMicrophoneOff size={14} />
                               )}
                             </ActionIcon>
                           </Tooltip>

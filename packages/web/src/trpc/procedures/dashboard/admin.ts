@@ -46,6 +46,10 @@ import {
   SUMMARY_MODEL,
 } from '@letschurch/temporal/util/llm';
 import { assertProductionPricingCoverage } from '@letschurch/temporal/util/llm-pricing';
+import {
+  makeRestoreTranscriptWorkflowId,
+  makeRetranscribeUploadWorkflowId,
+} from '@letschurch/temporal/workflow-ids';
 import { TRPCError } from '@trpc/server';
 import * as argon2 from 'argon2';
 import {
@@ -149,6 +153,7 @@ import { imageUrl } from '@/util/server-env';
 import {
   filterUploadsWithActiveWorkflows,
   filterUploadsWithoutActiveWorkflows,
+  isWorkflowRunning,
 } from '@/util/temporal-workflow';
 import { resolveThumbnailUrl } from '@/util/thumbnails';
 import { sendTwoFactorNotice } from '@/util/two-factor/notice';
@@ -167,6 +172,7 @@ import { newsletterListsRouter } from '../newsletter-lists';
 import { adminBackfillAnnotationsRouter } from './admin-backfill-annotations';
 import { adminLinkSuggestionsRouter } from './admin-link-suggestions';
 import { adminModerationRouter } from './admin-moderation';
+import { adminRetranscribeRouter } from './admin-retranscribe';
 import { adminStorageRouter } from './admin-storage';
 import { deleteUserAccount } from './delete-user';
 import { getDuplicateUploads } from './duplicate-uploads';
@@ -242,6 +248,22 @@ assertProductionPricingCoverage({
   annotate: ANNOTATE_MODEL,
   embed: EMBED_MODEL,
 });
+
+/** Two of these at once would overwrite each other's transcript. */
+async function assertNotRetranscribing(uploadRecordId: string) {
+  const temporalClient = await client;
+  for (const id of [
+    makeRetranscribeUploadWorkflowId(uploadRecordId),
+    makeRestoreTranscriptWorkflowId(uploadRecordId),
+  ]) {
+    if (await isWorkflowRunning(id, temporalClient)) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: 'The transcript is being replaced or restored right now',
+      });
+    }
+  }
+}
 
 const adminProcedure = authProcedure.use(async ({ ctx, next }) => {
   if (ctx.session.appUser.role !== 'ADMIN') {
@@ -976,6 +998,7 @@ export const adminRouter = router({
             avatarLocation: true,
             visibility: true,
             excludeFromModeration: true,
+            alwaysWhisper: true,
           },
           where: whereCondition ? () => whereCondition : undefined,
           with: {
@@ -4246,6 +4269,7 @@ export const adminRouter = router({
         const scope = processingRetryScope(upload);
 
         // Start the workflow
+        await assertNotRetranscribing(input.uploadRecordId);
         const links = uploadDashboardLinks(
           upload.channelId,
           input.uploadRecordId,
@@ -4372,6 +4396,7 @@ export const adminRouter = router({
           }
         }
 
+        await assertNotRetranscribing(input.uploadRecordId);
         const links = uploadDashboardLinks(
           upload.channelId,
           input.uploadRecordId,
@@ -4869,6 +4894,7 @@ export const adminRouter = router({
         );
 
         try {
+          await assertNotRetranscribing(upload.id);
           // Determine what needs to be processed
           const scope = processingRetryScope(upload);
 
@@ -5174,6 +5200,7 @@ export const adminRouter = router({
   backfillAnnotations: adminBackfillAnnotationsRouter,
   linkSuggestions: adminLinkSuggestionsRouter,
   moderation: adminModerationRouter,
+  retranscribe: adminRetranscribeRouter,
 
   getReindexStatus: adminProcedure.query(async () => {
     const kinds: ReindexKind[] = [

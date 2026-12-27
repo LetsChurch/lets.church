@@ -42,6 +42,7 @@ import {
   makeProcessMediaWorkflowId,
   makeReprocessAllWorkflowId,
   makeResetPasswordWorkflowId,
+  makeRestoreTranscriptWorkflowId,
   makeScheduledPublishWorkflowId,
   makeScrapeAndImportWorkflowId,
   makeStorageAuditWorkflowId,
@@ -51,6 +52,7 @@ import {
   makeUpdateUploadRecordWorkflowId,
   makeVerificationEmailWorkflowId,
   type ReprocessScope,
+  RETRANSCRIBE_WORKFLOW_ID,
 } from '@letschurch/temporal/workflow-ids';
 
 export type { ReprocessScope };
@@ -76,6 +78,7 @@ import type {
   BulkBackupToGlacierWorkflowParams,
   CleanupStaleUploadStatesWorkflowParams,
   ReindexWorkflowParams,
+  RetranscribeParams,
   SendVerificationEmailArgs,
 } from '@letschurch/temporal/workflows/background';
 
@@ -95,6 +98,7 @@ import {
   getBulkBackupProgressQuery,
   getCleanupProgressQuery,
   getReindexProgressQuery,
+  getRetranscribeProgressQuery,
   getStorageAuditProgressQuery,
   muxRenditionReadySignal,
   rebalanceCancelSignal,
@@ -1951,6 +1955,80 @@ export async function getBackfillAnnotationsProgress() {
 
 export async function cancelBackfillAnnotations() {
   await (await backfillAnnotationsHandle()).cancel();
+}
+
+// Retranscription (docs/cohere-transcribe-2-migration.md)
+
+export async function startRetranscribe(
+  params: Omit<RetranscribeParams, 'webUrl' | 'runId' | 'picked' | 'total'>,
+) {
+  // No workflow retry: its activities already wait out an outage, and a retry
+  // would start counting toward `limit` again.
+  return startBackground('retranscribeWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_REPROCESS },
+    ...staticMeta({
+      summary: `Retranscribe (${params.mode}${params.dryRun ? ', dry run' : ''})`,
+    }),
+    workflowId: RETRANSCRIBE_WORKFLOW_ID,
+    args: [{ ...params, webUrl: process.env.WEB_URL }],
+  });
+}
+
+/** Null when no run has ever started, or Temporal has forgotten it. */
+export async function getRetranscribeStatus() {
+  const handle = (await client).workflow.getHandle(RETRANSCRIBE_WORKFLOW_ID);
+  try {
+    return (await handle.describe()).status.name.toLowerCase();
+  } catch (err) {
+    if (err instanceof Error && err.name === 'WorkflowNotFoundError') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Why the latest run failed as a whole, once it has. */
+export async function getRetranscribeFailure() {
+  const handle = (await client).workflow.getHandle(RETRANSCRIBE_WORKFLOW_ID);
+  try {
+    await withTimeout(() => handle.result(), 5000);
+    return 'unknown';
+  } catch (err) {
+    let cause = err;
+    while (cause instanceof Error && cause.cause instanceof Error) {
+      cause = cause.cause;
+    }
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+/**
+ * Null when no worker answers in time: only a worker can, and Temporal waits a
+ * long time for one that is busy or restarting.
+ */
+export async function getRetranscribeProgress() {
+  const handle = (await client).workflow.getHandle(RETRANSCRIBE_WORKFLOW_ID);
+  return withTimeout(
+    () => handle.query(getRetranscribeProgressQuery),
+    5000,
+  ).catch(() => null);
+}
+
+export async function cancelRetranscribe() {
+  await (await client).workflow.getHandle(RETRANSCRIBE_WORKFLOW_ID).cancel();
+}
+
+export async function startRestoreTranscript(uploadRecordId: string) {
+  return startBackground('restoreTranscriptWorkflow', {
+    ...retryOps,
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: `Restore the transcript of ${uploadRecordId}` }),
+    workflowId: makeRestoreTranscriptWorkflowId(uploadRecordId),
+    args: [uploadRecordId],
+    typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadRecordId }],
+  });
 }
 
 // Task queues we surface stats for on the admin dashboard, in rough

@@ -21,6 +21,7 @@ export {
 } from './input';
 export { Pagination } from './pagination';
 export { Progress } from './progress';
+export { SegmentedControl } from './segmented-control';
 export { Slider } from './slider';
 export { Switch } from './switch';
 export { Table } from './table';

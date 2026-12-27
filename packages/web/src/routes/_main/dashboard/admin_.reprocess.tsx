@@ -1,8 +1,6 @@
-import { Toggle } from '@base-ui/react/toggle';
-import { ToggleGroup } from '@base-ui/react/toggle-group';
 import { IconAlertTriangle } from '@tabler/icons-react';
 import { useMutation, useQuery, useSuspenseQuery } from '@tanstack/react-query';
-import { createFileRoute, redirect } from '@tanstack/react-router';
+import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import { useDeferredValue, useState } from 'react';
 
 import {
@@ -10,54 +8,13 @@ import {
   Badge,
   Button,
   Checkbox,
+  SegmentedControl,
   Text,
   TextInput,
   Title,
 } from '@/components/ui';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { useTRPC } from '@/trpc/react';
-import { cn } from '@/util/cn';
-
-// Segmented single-select control (replaces Mantine's SegmentedControl) built on
-// Base UI's ToggleGroup so it stays keyboard-accessible. Single-select: clicking
-// the active option is a no-op (never deselects to empty).
-function SegmentedControl({
-  value,
-  onChange,
-  data,
-  disabled,
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  data: ReadonlyArray<{ value: string; label: string }>;
-  disabled?: boolean;
-}) {
-  return (
-    <ToggleGroup
-      value={[value]}
-      onValueChange={(next) => {
-        const v = next[0];
-        if (typeof v === 'string') onChange(v);
-      }}
-      disabled={disabled}
-      className="border-fancy-pants inline-flex w-fit items-center gap-0.5 rounded-lg bg-gray-950/5 p-0.5 dark:bg-white/5"
-    >
-      {data.map((item) => (
-        <Toggle
-          key={item.value}
-          value={item.value}
-          className={cn(
-            'rounded-md px-3 py-1 font-medium text-secondary text-xs transition-colors hover:text-primary',
-            'data-[pressed]:bg-white data-[pressed]:text-primary data-[pressed]:shadow-sm dark:data-[pressed]:bg-zinc-700',
-            'disabled:cursor-not-allowed disabled:opacity-60',
-          )}
-        >
-          {item.label}
-        </Toggle>
-      ))}
-    </ToggleGroup>
-  );
-}
 
 export const Route = createFileRoute('/_main/dashboard/admin_/reprocess')({
   component: ReprocessPage,
@@ -206,6 +163,22 @@ function ReprocessPage() {
           OpenAI Flex with durable Temporal retries.
         </Text>
       </div>
+
+      <Alert
+        icon={<IconAlertTriangle size={16} />}
+        color="orange"
+        title="Transcribing again can remove speaker names"
+      >
+        “Transcribe” and “Everything” replace the paragraphs, which removes
+        speaker labels set on single paragraphs. Where Transcribe 2 takes over
+        from Whisper, or the other way round, the speakers&apos; names go too,
+        unless there is only one speaker. This can&apos;t be undone here. To
+        keep the names, use{' '}
+        <Link to="/dashboard/admin/retranscribe" className="underline">
+          Retranscribe
+        </Link>{' '}
+        with Reconcile or Whole sermon.
+      </Alert>
 
       {/* New transcription pipeline */}
       <div className="border-fancy-pants overflow-hidden rounded-xl bg-white dark:bg-zinc-900">
