@@ -7,6 +7,7 @@ import {
   type BibleAnnotationMeta,
 } from '@/util/bible-annotations';
 import { parseVerseRef } from '@/util/bible-url';
+import { escapeHtml } from '@/util/html-escape';
 
 // Resolving a Bible verse to the transcript paragraphs that teach it — the
 // join OpenSearch can't do (its `bibleRefs` facet is a doc-level rollup with no
@@ -19,7 +20,7 @@ import { parseVerseRef } from '@/util/bible-url';
  * For a set of uploads, the transcript paragraphs whose BIBLE annotation covers
  * any of the given OSIS verse tokens ("John.3.16"), grouped by upload id
  * (chronological, deduped). Times are milliseconds — the `MediaSegment` /
- * search-UI contract. Returns an empty map when there's nothing to resolve.
+ * search-UI contract — and the text is escaped HTML, which the UI expects. Returns an empty map when there's nothing to resolve.
  */
 export async function getVerseParagraphsByUpload(
   uploadIds: string[],
@@ -72,7 +73,7 @@ export async function getVerseParagraphsByUpload(
     list.push({
       start: row.start * 1000,
       end: row.end * 1000,
-      text: row.text,
+      text: escapeHtml(row.text),
     });
     out.set(row.uploadRecordId, list);
   }
