@@ -174,6 +174,7 @@ import { adminLinkSuggestionsRouter } from './admin-link-suggestions';
 import { adminModerationRouter } from './admin-moderation';
 import { adminRetranscribeRouter } from './admin-retranscribe';
 import { adminStorageRouter } from './admin-storage';
+import { adminTranscriptStepsRouter } from './admin-transcript-steps';
 import { deleteUserAccount } from './delete-user';
 import { getDuplicateUploads } from './duplicate-uploads';
 import {
@@ -5201,6 +5202,7 @@ export const adminRouter = router({
   linkSuggestions: adminLinkSuggestionsRouter,
   moderation: adminModerationRouter,
   retranscribe: adminRetranscribeRouter,
+  transcriptSteps: adminTranscriptStepsRouter,
 
   getReindexStatus: adminProcedure.query(async () => {
     const kinds: ReindexKind[] = [

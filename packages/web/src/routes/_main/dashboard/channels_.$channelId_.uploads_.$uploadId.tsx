@@ -16,6 +16,7 @@ import {
   IconEyeOff,
   IconFlask,
   IconLink,
+  IconListDetails,
   IconMovie,
   IconPhoto,
   IconRefresh,
@@ -87,6 +88,7 @@ import { stopMediaElement } from '@/util/stop-media-element';
 
 import { MoveStorageModal } from './-components/move-storage-modal';
 import { SpeakerLabelingModal } from './-components/speaker-labeling-modal';
+import { TranscriptStepsModal } from './-components/transcript-steps-modal';
 import {
   $localVideoThumbnails,
   $deletedUploads,
@@ -312,6 +314,7 @@ function ChannelUploadPage() {
   const [showDebugModal, setShowDebugModal] = useState(false);
   const [showReprocessModal, setShowReprocessModal] = useState(false);
   const [showMoveStorageModal, setShowMoveStorageModal] = useState(false);
+  const [showStepsModal, setShowStepsModal] = useState(false);
   const [reprocessScope, setReprocessScope] = useState<
     'transcode' | 'transcribe' | 'everything'
   >('everything');
@@ -1844,6 +1847,15 @@ function ChannelUploadPage() {
                         Debug Info
                       </MenuItemButton>
 
+                      {upload.transcribingFinishedAt && upload.hasAudio ? (
+                        <MenuItemButton
+                          icon={<IconListDetails size={16} />}
+                          onClick={() => setShowStepsModal(true)}
+                        >
+                          Transcript Steps
+                        </MenuItemButton>
+                      ) : null}
+
                       <MenuItemButton
                         icon={<IconDatabase size={16} />}
                         onClick={() => setShowMoveStorageModal(true)}
@@ -2406,6 +2418,15 @@ function ChannelUploadPage() {
           uploadId={uploadId}
           open={showMoveStorageModal}
           onClose={() => setShowMoveStorageModal(false)}
+        />
+      ) : null}
+
+      {/* What each step changed in the transcript (site admin) */}
+      {isSiteAdmin ? (
+        <TranscriptStepsModal
+          uploadId={uploadId}
+          open={showStepsModal}
+          onClose={() => setShowStepsModal(false)}
         />
       ) : null}
 
