@@ -1,3 +1,5 @@
+# One-off evaluation scripts (docs/cohere-transcribe-2-migration.md).
+extend-exclude = ["scripts/bakeoff"]
 line-length = 100
 target-version = "py311"
 
