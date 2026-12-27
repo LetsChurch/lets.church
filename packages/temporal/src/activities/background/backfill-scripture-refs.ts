@@ -16,6 +16,7 @@ import {
   inArray,
   isNotNull,
   lt,
+  ne,
 } from 'drizzle-orm';
 import pRetry from 'p-retry';
 
@@ -133,7 +134,18 @@ export async function backfillScriptureRefsForUpload(
         metadata: Annotation.metadata,
       })
       .from(Annotation)
-      .where(inArray(Annotation.paragraphId, paragraphIds));
+      .where(
+        and(
+          inArray(Annotation.paragraphId, paragraphIds),
+          // These come with the transcript, before it's annotated.
+          ne(Annotation.kind, 'ORIGINAL'),
+        ),
+      )
+      .then((found) =>
+        found.flatMap(({ kind, ...a }) =>
+          kind === 'ORIGINAL' ? [] : [{ ...a, kind }],
+        ),
+      );
     // An upload the LLM hasn't annotated yet (pending, or a failed annotate)
     // must stay empty: annotateTranscript skips any upload that already has
     // annotation rows, so writing ours would cost it its outline and keywords.

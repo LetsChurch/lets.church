@@ -1,4 +1,6 @@
 import {
+  indexOriginals,
+  isPartOf,
   keywordLabel,
   type TranscriptParagraph,
 } from '@/components/transcript-paragraphs';
@@ -26,6 +28,7 @@ export function buildKeywordIndex(
   const byKey = new Map<string, KeywordIndexEntry>();
 
   for (const paragraph of paragraphs) {
+    const originals = indexOriginals(paragraph);
     for (const annotation of paragraph.annotations) {
       if (
         annotation.kind !== 'KEYWORD' ||
@@ -42,6 +45,8 @@ export function buildKeywordIndex(
         lo,
         Math.min(annotation.endWord, paragraph.words.length),
       );
+      // Only how part of a Greek or Hebrew passage was misheard.
+      if (isPartOf(originals, lo, hi)) continue;
       const { key, text } = keywordLabel(paragraph.words.slice(lo, hi));
       if (text.length === 0) continue;
 

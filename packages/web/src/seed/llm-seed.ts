@@ -85,7 +85,7 @@ export type LlmSeedSnapshot = {
     // descriptions until a re-summarize + re-dump.
     annotations: Array<{
       id?: string;
-      kind: 'OUTLINE' | 'BIBLE' | 'KEYWORD';
+      kind: 'OUTLINE' | 'BIBLE' | 'KEYWORD' | 'ORIGINAL';
       startWord: number | null;
       endWord: number | null;
       rawSpan: string | null;

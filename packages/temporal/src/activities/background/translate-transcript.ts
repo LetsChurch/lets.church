@@ -213,7 +213,7 @@ async function translateTranscriptActivity(
     }
   }
 
-  const annotations: TranslationAnnotation[] = await db
+  const rows = await db
     .select({
       id: Annotation.id,
       paragraphId: Annotation.paragraphId,
@@ -224,6 +224,11 @@ async function translateTranscriptActivity(
     })
     .from(Annotation)
     .where(inArray(Annotation.paragraphId, paragraphIds));
+  // The words an ORIGINAL one covers are in the original transcript only.
+  const annotations = rows.flatMap(
+    ({ kind, ...row }): TranslationAnnotation[] =>
+      kind === 'ORIGINAL' ? [] : [{ ...row, kind }],
+  );
 
   const chunks = buildTranslationChunks(paragraphs, annotations);
   activityLogger.info(

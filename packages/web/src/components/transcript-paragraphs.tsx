@@ -1,4 +1,8 @@
 import { normalizeSingleChapterRef } from '@letschurch/temporal/util/scripture/books';
+import {
+  type OriginalPassage,
+  parseOriginal,
+} from '@letschurch/util/original-words';
 import { keywordKey } from '@letschurch/util/singularize';
 import { useStore } from '@nanostores/react';
 import {
@@ -29,6 +33,10 @@ import {
   MenuItemRouterLink,
 } from '@/components/lc-menu';
 import { LcTooltip } from '@/components/lc-tooltip';
+import {
+  OriginalLanguageProvider,
+  OriginalPhrase,
+} from '@/components/original-language';
 import { useCopied } from '@/hooks/use-copied';
 import { $currentTime, seekTo } from '@/stores/player';
 import {
@@ -79,7 +87,7 @@ export function wordsJoinWithoutSpace(prev: string, next: string): boolean {
 export type TranscriptWord = { word: string; start: number; end: number };
 
 export type TranscriptAnnotation = {
-  kind: 'OUTLINE' | 'BIBLE' | 'KEYWORD';
+  kind: 'OUTLINE' | 'BIBLE' | 'KEYWORD' | 'ORIGINAL';
   startWord: number | null;
   endWord: number | null;
   // oxlint-disable-next-line typescript/no-empty-object-type -- matches the JSON-safe shape from `getTranscriptParagraphs` (see comment in `trpc/procedures/media.ts`).
@@ -132,6 +140,47 @@ type Pill =
   | { kind: 'BIBLE'; key: string; ref: string; url: string }
   | { kind: 'KEYWORD'; key: string; text: string };
 
+/** A Greek, Hebrew or Aramaic passage over words [startWord, endWord). */
+type OriginalSpan = {
+  startWord: number;
+  endWord: number;
+  passage: OriginalPassage;
+};
+
+/** By the word each starts at. Never overlapping. */
+export function indexOriginals({
+  annotations,
+  words,
+}: TranscriptParagraph): Map<number, OriginalSpan> {
+  const spans = new Map<number, OriginalSpan>();
+  let end = 0;
+  for (const { kind, startWord, endWord, metadata } of annotations.toSorted(
+    (a, b) => (a.startWord ?? 0) - (b.startWord ?? 0),
+  )) {
+    if (kind !== 'ORIGINAL' || startWord === null || endWord === null) continue;
+    const passage = parseOriginal(metadata);
+    if (!passage || startWord < end || endWord <= startWord) continue;
+    if (endWord > words.length) continue;
+    spans.set(startWord, { startWord, endWord, passage });
+    end = endWord;
+  }
+  return spans;
+}
+
+/** Whether words [start, end) are inside a passage, and not all of it. */
+export function isPartOf(
+  originals: ReturnType<typeof indexOriginals>,
+  start: number,
+  end: number,
+): boolean {
+  return [...originals.values()].some(
+    (o) =>
+      o.startWord <= start &&
+      end <= o.endWord &&
+      end - start < o.endWord - o.startWord,
+  );
+}
+
 // Build a per-word annotation index for the paragraph. Overlap policy: BIBLE
 // wins over KEYWORD (scripture refs are higher-signal than generic keyword
 // highlights) — BIBLE fills first, KEYWORD only paints empty cells.
@@ -142,7 +191,9 @@ function indexParagraph(paragraph: TranscriptParagraph): {
   outline: TranscriptAnnotation | null;
   chunks: Array<WordChunk>;
   pills: Array<Pill>;
+  originals: Map<number, OriginalSpan>;
 } {
+  const originals = indexOriginals(paragraph);
   const outline =
     paragraph.annotations.find((a) => a.kind === 'OUTLINE') ?? null;
 
@@ -217,7 +268,7 @@ function indexParagraph(paragraph: TranscriptParagraph): {
 
   // Second pass: refine KEYWORD chunk keys to the joined-span text so
   // two distinct keyword phrases get distinct pills + hover targets.
-  const chunks: Array<WordChunk> = rawChunks.map((c) => {
+  const cited: Array<WordChunk> = rawChunks.map((c) => {
     if (c.annotation?.kind !== 'KEYWORD') return c;
     const { key } = keywordLabel(paragraph.words.slice(c.startIdx, c.endIdx));
     return { ...c, key: `KEYWORD:${key}` };
@@ -226,7 +277,7 @@ function indexParagraph(paragraph: TranscriptParagraph): {
   // Deduplicate chunks into pills, preserving first-occurrence order.
   const pills: Array<Pill> = [];
   const seen = new Set<string>();
-  for (const c of chunks) {
+  for (const c of cited) {
     if (!c.annotation || !c.key || seen.has(c.key)) continue;
     if (c.annotation.kind === 'BIBLE') {
       const meta = parseBibleMetadata(c.annotation.metadata);
@@ -235,6 +286,8 @@ function indexParagraph(paragraph: TranscriptParagraph): {
       pills.push({ kind: 'BIBLE', key: c.key, ref: formatBibleRef(meta), url });
       seen.add(c.key);
     } else if (c.annotation.kind === 'KEYWORD') {
+      // Part of a passage is only how it was misheard: "halagos".
+      if (isPartOf(originals, c.startIdx, c.endIdx)) continue;
       const { text } = keywordLabel(
         paragraph.words.slice(c.startIdx, c.endIdx),
       );
@@ -244,7 +297,36 @@ function indexParagraph(paragraph: TranscriptParagraph): {
     }
   }
 
-  return { outline, chunks, pills };
+  // A passage in its own letters can't be cut where another annotation starts:
+  // it's all in the Bible quotation it belongs to, or in a keyword of its own.
+  // Only in the text: the pills above have every one.
+  type Cell = Pick<WordChunk, 'annotation' | 'key'>;
+  const cells = cited.flatMap(({ annotation, key, startIdx, endIdx }) =>
+    Array.from({ length: endIdx - startIdx }, (): Cell => ({
+      annotation,
+      key,
+    })),
+  );
+  for (const { startWord, endWord } of originals.values()) {
+    const own = cells.slice(startWord, endWord);
+    if (own.every((cell) => cell.key === own[0]?.key)) continue;
+    cells.fill(
+      own.find((cell) => cell.annotation?.kind === 'BIBLE') ?? {
+        annotation: null,
+        key: null,
+      },
+      startWord,
+      endWord,
+    );
+  }
+  const chunks: Array<WordChunk> = [];
+  for (const [i, cell] of cells.entries()) {
+    const last = chunks.at(-1);
+    if (last && last.key === cell.key) last.endIdx = i + 1;
+    else chunks.push({ ...cell, startIdx: i, endIdx: i + 1 });
+  }
+
+  return { outline, chunks, pills, originals };
 }
 
 // Render a single word as the existing seek-on-click button. Lifted out so
@@ -453,7 +535,7 @@ const ParagraphView = memo(function ParagraphView({
   onSeek: (start: number) => void;
   highlightPattern: RegExp | null;
 }) {
-  const { outline, chunks, pills } = useMemo(
+  const { outline, chunks, pills, originals } = useMemo(
     () => indexParagraph(paragraph),
     [paragraph],
   );
@@ -562,10 +644,20 @@ const ParagraphView = memo(function ParagraphView({
               const groups: Array<{
                 offset: number;
                 words: typeof chunkWords;
+                original?: OriginalSpan;
               }> = [];
+              let originalEnd = 0;
               chunkWords.forEach((w, i) => {
+                if (chunk.startIdx + i < originalEnd) return;
+                const original = originals.get(chunk.startIdx + i);
+                if (original) {
+                  originalEnd = original.endWord;
+                  groups.push({ offset: i, words: [w], original });
+                  return;
+                }
                 const gluedToPrev =
                   i > 0 &&
+                  !groups.at(-1)?.original &&
                   wordsJoinWithoutSpace(chunkWords[i - 1]?.word ?? '', w.word);
                 if (gluedToPrev && groups.length > 0) {
                   groups[groups.length - 1]?.words.push(w);
@@ -575,6 +667,21 @@ const ParagraphView = memo(function ParagraphView({
               });
 
               const wordButtons = groups.map((group) => {
+                if (group.original) {
+                  const { startWord, endWord, passage } = group.original;
+                  const covers = (i: number) => i >= startWord && i < endWord;
+                  return (
+                    <Fragment key={`${startWord}-original`}>
+                      <OriginalPhrase
+                        passage={passage}
+                        heard={paragraph.words.slice(startWord, endWord)}
+                        isActive={covers(activeWordIndex)}
+                        isMatched={[...matchSet].some(covers)}
+                        onSeek={() => onSeek(group.words[0]?.start ?? 0)}
+                      />{' '}
+                    </Fragment>
+                  );
+                }
                 const buttons = group.words.map((w, gi) => {
                   const wordIdx = chunk.startIdx + group.offset + gi;
                   return (
@@ -789,26 +896,28 @@ export function TranscriptParagraphs({
   return (
     <LinkPathContext.Provider value={linkPath}>
       <LcTooltip.Provider>
-        <div
-          ref={containerRef}
-          className="size-full overflow-auto py-5 pr-5 pl-2"
-        >
-          <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-3">
-            {paragraphs.map((p, pi) => (
-              <ParagraphView
-                key={p.order}
-                paragraph={p}
-                activeWordIndex={
-                  pi === active.paragraphIndex ? active.wordIndex : -1
-                }
-                isActive={pi === active.paragraphIndex}
-                isFirstParagraph={pi === 0}
-                onSeek={handleSeek}
-                highlightPattern={highlightPattern}
-              />
-            ))}
+        <OriginalLanguageProvider>
+          <div
+            ref={containerRef}
+            className="size-full overflow-auto py-5 pr-5 pl-2"
+          >
+            <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-3">
+              {paragraphs.map((p, pi) => (
+                <ParagraphView
+                  key={p.order}
+                  paragraph={p}
+                  activeWordIndex={
+                    pi === active.paragraphIndex ? active.wordIndex : -1
+                  }
+                  isActive={pi === active.paragraphIndex}
+                  isFirstParagraph={pi === 0}
+                  onSeek={handleSeek}
+                  highlightPattern={highlightPattern}
+                />
+              ))}
+            </div>
           </div>
-        </div>
+        </OriginalLanguageProvider>
       </LcTooltip.Provider>
     </LinkPathContext.Provider>
   );

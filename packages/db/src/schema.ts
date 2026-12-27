@@ -128,12 +128,13 @@ export const InvitationStatus = pgEnum('invitation_status', [
 ]);
 
 // Kinds of automatic + future-user annotations on transcript_paragraph rows.
-// Today only the three automatic kinds; user/author kinds (USER_PRIVATE,
+// Today only the automatic kinds; user/author kinds (USER_PRIVATE,
 // AUTHOR_PUBLIC) will be added via ALTER TYPE when those code paths ship.
 export const AnnotationKind = pgEnum('annotation_kind', [
   'OUTLINE',
   'BIBLE',
   'KEYWORD',
+  'ORIGINAL',
 ]);
 
 export const OrganizationTagCategory = pgEnum('organization_tag_category', [
@@ -2409,7 +2410,7 @@ export const Annotation = pgTable(
     paragraphId: uuid('paragraph_id').notNull(),
     kind: AnnotationKind('kind').notNull(),
     // Half-open word range [startWord, endWord) into paragraph.words[].
-    // Set for inline kinds (BIBLE, KEYWORD); null for block kinds (OUTLINE
+    // Set for inline kinds (BIBLE, KEYWORD, ORIGINAL); null for block kinds (OUTLINE
     // attaches to the whole paragraph as "this paragraph opens a section").
     // Word-level (not char) granularity is robust to the LLM lightly editing
     // surrounding text — at worst we lose an annotation, never cut a word.
@@ -2429,6 +2430,10 @@ export const Annotation = pgTable(
     //   BIBLE:   { book: string /* OSIS, e.g. "1Cor" */, chapter: number,
     //              verse?: number, endChapter?: number, endVerse?: number }
     //   KEYWORD: {} (placeholder for future per-keyword metadata)
+    //   ORIGINAL: { language: 'el' | 'he' | 'arc', text: string, words: Array<{
+    //              word, transliteration, strongs, lemma, meaning }> } — what was
+    //              said in Greek, Hebrew or Aramaic over the words as heard.
+    //              Written with the transcript, not by annotateTranscript.
     metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull(),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),

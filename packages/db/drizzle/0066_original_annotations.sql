@@ -1,0 +1,1 @@
+ALTER TYPE "public"."annotation_kind" ADD VALUE 'ORIGINAL';
