@@ -17,6 +17,7 @@
     "./schedules": "./src/schedules.ts",
     "./util/temporal": "./src/util/temporal.ts",
     "./util/activity-error": "./src/util/activity-error.ts",
+    "./util/annotation-backfill": "./src/util/annotation-backfill.ts",
     "./util/dashboard-links": "./src/util/dashboard-links.ts",
     "./util/moderation-policy": "./src/util/moderation-policy.ts",
     "./util/org-channel-link-suggestions": "./src/util/org-channel-link-suggestions.ts",

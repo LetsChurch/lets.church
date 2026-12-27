@@ -247,3 +247,6 @@ export function makeStorageMoveCleanupWorkflowId(storageMoveId: string) {
 export function makeStorageRebalanceWorkflowId(storageMoveId: string) {
   return `storageRebalance:${storageMoveId}`;
 }
+
+// Fixed, so only one backfill runs at a time and the admin page can find it.
+export const BACKFILL_ANNOTATIONS_WORKFLOW_ID = 'backfill-annotations';

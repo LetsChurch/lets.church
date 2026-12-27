@@ -104,6 +104,7 @@ import { Route as MainDashboardAccountParticipationRouteImport } from './routes/
 import { Route as MainDashboardAccountProfileRouteImport } from './routes/_main/dashboard/account_.profile'
 import { Route as MainDashboardAccountSecurityRouteImport } from './routes/_main/dashboard/account_.security'
 import { Route as MainDashboardAdminAnalyticsRouteImport } from './routes/_main/dashboard/admin_.analytics'
+import { Route as MainDashboardAdminBackfillAnnotationsRouteImport } from './routes/_main/dashboard/admin_.backfill-annotations'
 import { Route as MainDashboardAdminBackfillFilenamesRouteImport } from './routes/_main/dashboard/admin_.backfill-filenames'
 import { Route as MainDashboardAdminChannelsRouteImport } from './routes/_main/dashboard/admin_.channels'
 import { Route as MainDashboardAdminDeletingUploadsRouteImport } from './routes/_main/dashboard/admin_.deleting-uploads'
@@ -652,6 +653,12 @@ const MainDashboardAdminAnalyticsRoute =
     path: '/admin/analytics',
     getParentRoute: () => MainDashboardRoute,
   } as any)
+const MainDashboardAdminBackfillAnnotationsRoute =
+  MainDashboardAdminBackfillAnnotationsRouteImport.update({
+    id: '/admin_/backfill-annotations',
+    path: '/admin/backfill-annotations',
+    getParentRoute: () => MainDashboardRoute,
+  } as any)
 const MainDashboardAdminBackfillFilenamesRoute =
   MainDashboardAdminBackfillFilenamesRouteImport.update({
     id: '/admin_/backfill-filenames',
@@ -1059,6 +1066,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
   '/dashboard/admin/analytics': typeof MainDashboardAdminAnalyticsRoute
+  '/dashboard/admin/backfill-annotations': typeof MainDashboardAdminBackfillAnnotationsRoute
   '/dashboard/admin/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/dashboard/admin/channels': typeof MainDashboardAdminChannelsRoute
   '/dashboard/admin/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1205,6 +1213,7 @@ export interface FileRoutesByTo {
   '/dashboard/account/profile': typeof MainDashboardAccountProfileRoute
   '/dashboard/account/security': typeof MainDashboardAccountSecurityRoute
   '/dashboard/admin/analytics': typeof MainDashboardAdminAnalyticsRoute
+  '/dashboard/admin/backfill-annotations': typeof MainDashboardAdminBackfillAnnotationsRoute
   '/dashboard/admin/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/dashboard/admin/channels': typeof MainDashboardAdminChannelsRoute
   '/dashboard/admin/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1355,6 +1364,7 @@ export interface FileRoutesById {
   '/_main/dashboard/account_/profile': typeof MainDashboardAccountProfileRoute
   '/_main/dashboard/account_/security': typeof MainDashboardAccountSecurityRoute
   '/_main/dashboard/admin_/analytics': typeof MainDashboardAdminAnalyticsRoute
+  '/_main/dashboard/admin_/backfill-annotations': typeof MainDashboardAdminBackfillAnnotationsRoute
   '/_main/dashboard/admin_/backfill-filenames': typeof MainDashboardAdminBackfillFilenamesRoute
   '/_main/dashboard/admin_/channels': typeof MainDashboardAdminChannelsRoute
   '/_main/dashboard/admin_/deleting-uploads': typeof MainDashboardAdminDeletingUploadsRoute
@@ -1505,6 +1515,7 @@ export interface FileRouteTypes {
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
     | '/dashboard/admin/analytics'
+    | '/dashboard/admin/backfill-annotations'
     | '/dashboard/admin/backfill-filenames'
     | '/dashboard/admin/channels'
     | '/dashboard/admin/deleting-uploads'
@@ -1651,6 +1662,7 @@ export interface FileRouteTypes {
     | '/dashboard/account/profile'
     | '/dashboard/account/security'
     | '/dashboard/admin/analytics'
+    | '/dashboard/admin/backfill-annotations'
     | '/dashboard/admin/backfill-filenames'
     | '/dashboard/admin/channels'
     | '/dashboard/admin/deleting-uploads'
@@ -1800,6 +1812,7 @@ export interface FileRouteTypes {
     | '/_main/dashboard/account_/profile'
     | '/_main/dashboard/account_/security'
     | '/_main/dashboard/admin_/analytics'
+    | '/_main/dashboard/admin_/backfill-annotations'
     | '/_main/dashboard/admin_/backfill-filenames'
     | '/_main/dashboard/admin_/channels'
     | '/_main/dashboard/admin_/deleting-uploads'
@@ -2565,6 +2578,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof MainDashboardAdminAnalyticsRouteImport
       parentRoute: typeof MainDashboardRoute
     }
+    '/_main/dashboard/admin_/backfill-annotations': {
+      id: '/_main/dashboard/admin_/backfill-annotations'
+      path: '/admin/backfill-annotations'
+      fullPath: '/dashboard/admin/backfill-annotations'
+      preLoaderRoute: typeof MainDashboardAdminBackfillAnnotationsRouteImport
+      parentRoute: typeof MainDashboardRoute
+    }
     '/_main/dashboard/admin_/backfill-filenames': {
       id: '/_main/dashboard/admin_/backfill-filenames'
       path: '/admin/backfill-filenames'
@@ -2977,6 +2997,7 @@ interface MainDashboardRouteChildren {
   MainDashboardAccountProfileRoute: typeof MainDashboardAccountProfileRoute
   MainDashboardAccountSecurityRoute: typeof MainDashboardAccountSecurityRoute
   MainDashboardAdminAnalyticsRoute: typeof MainDashboardAdminAnalyticsRoute
+  MainDashboardAdminBackfillAnnotationsRoute: typeof MainDashboardAdminBackfillAnnotationsRoute
   MainDashboardAdminBackfillFilenamesRoute: typeof MainDashboardAdminBackfillFilenamesRoute
   MainDashboardAdminChannelsRoute: typeof MainDashboardAdminChannelsRoute
   MainDashboardAdminDeletingUploadsRoute: typeof MainDashboardAdminDeletingUploadsRoute
@@ -3048,6 +3069,8 @@ const MainDashboardRouteChildren: MainDashboardRouteChildren = {
   MainDashboardAccountProfileRoute: MainDashboardAccountProfileRoute,
   MainDashboardAccountSecurityRoute: MainDashboardAccountSecurityRoute,
   MainDashboardAdminAnalyticsRoute: MainDashboardAdminAnalyticsRoute,
+  MainDashboardAdminBackfillAnnotationsRoute:
+    MainDashboardAdminBackfillAnnotationsRoute,
   MainDashboardAdminBackfillFilenamesRoute:
     MainDashboardAdminBackfillFilenamesRoute,
   MainDashboardAdminChannelsRoute: MainDashboardAdminChannelsRoute,

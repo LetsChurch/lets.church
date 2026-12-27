@@ -22,6 +22,7 @@ import {
   TRANSCRIBE_QUEUE,
 } from '@letschurch/temporal/queues';
 import {
+  BACKFILL_ANNOTATIONS_WORKFLOW_ID,
   DELIVER_NOTIFICATIONS_WORKFLOW_ID,
   makeAnnotateTranscriptWorkflowId,
   makeAnnounceChannelWorkflowId,
@@ -68,6 +69,7 @@ export type InvitationEmailArgs = {
 // at compile time. See https://github.com/temporalio/sdk-typescript/issues/2098.
 import type * as bg from '@letschurch/temporal/workflows/background';
 import type {
+  BackfillAnnotationsWorkflowParams,
   BackfillFilenamesWorkflowParams,
   BackfillUploadStateSizesWorkflowParams,
   BackfillUploadStatesWorkflowParams,
@@ -86,6 +88,7 @@ import { createRequire } from 'node:module';
 import {
   completeResetPasswordSignal,
   emptySignal,
+  getBackfillAnnotationsProgressQuery,
   getBackfillFilenamesProgressQuery,
   getBackfillProgressQuery,
   getBackfillSizesProgressQuery,
@@ -125,6 +128,7 @@ import type {
   WorkflowSignalWithStartOptions,
   WorkflowStartOptions,
 } from '@temporalio/client';
+import { withTimeout } from 'es-toolkit/promise';
 import PLazy from 'p-lazy';
 import waitOn from 'wait-on';
 import { z } from 'zod';
@@ -1868,6 +1872,85 @@ export async function cancelReprocess(scope: ReprocessScope) {
     makeReprocessAllWorkflowId(scope),
   );
   await handle.cancel();
+}
+
+// Annotation backfill (docs/annotation-evaluation.md)
+
+// Kept with the run, so its page can offer to resume it without a worker.
+const backfillAnnotationsMemoSchema = z.object({
+  since: z.string(),
+  strategy: z.string(),
+  limit: z.number().nullable(),
+});
+
+const backfillAnnotationsHandle = async () =>
+  (await client).workflow.getHandle(BACKFILL_ANNOTATIONS_WORKFLOW_ID);
+
+export async function startBackfillAnnotations({
+  since,
+  strategy,
+  limit,
+}: Required<Pick<BackfillAnnotationsWorkflowParams, 'since' | 'strategy'>> &
+  Pick<BackfillAnnotationsWorkflowParams, 'limit'>) {
+  // No workflow retry: its activities already wait out an outage, and a retry
+  // would start counting toward `limit` again.
+  return startBackground('backfillAnnotationsWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_REPROCESS },
+    ...staticMeta({ summary: `Backfill annotations (${strategy})` }),
+    workflowId: BACKFILL_ANNOTATIONS_WORKFLOW_ID,
+    memo: { since, strategy, limit: limit ?? null },
+    args: [{ since, strategy, limit }],
+  });
+}
+
+/** The latest run, or null when there is none that Temporal remembers. */
+export async function getBackfillAnnotationsRun() {
+  const handle = await backfillAnnotationsHandle();
+  try {
+    const { status, memo } = await handle.describe();
+    return {
+      status: status.name.toLowerCase(),
+      // Missing when the run was started by hand.
+      options: backfillAnnotationsMemoSchema.safeParse(memo).data ?? null,
+    };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'WorkflowNotFoundError') {
+      return null;
+    }
+    throw err;
+  }
+}
+
+/** Why the latest run failed as a whole, once it has. */
+export async function getBackfillAnnotationsFailure() {
+  const handle = await backfillAnnotationsHandle();
+  try {
+    await withTimeout(() => handle.result(), 5000);
+    return null;
+  } catch (err) {
+    let cause = err;
+    while (cause instanceof Error && cause.cause instanceof Error) {
+      cause = cause.cause;
+    }
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+}
+
+/**
+ * How far the latest run is, or got. Null when no worker answers in time: only
+ * a worker can, and Temporal waits a long time for one that is restarting.
+ */
+export async function getBackfillAnnotationsProgress() {
+  const handle = await backfillAnnotationsHandle();
+  return withTimeout(
+    () => handle.query(getBackfillAnnotationsProgressQuery),
+    5000,
+  ).catch(() => null);
+}
+
+export async function cancelBackfillAnnotations() {
+  await (await backfillAnnotationsHandle()).cancel();
 }
 
 // Task queues we surface stats for on the admin dashboard, in rough

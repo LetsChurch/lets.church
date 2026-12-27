@@ -1,5 +1,10 @@
 export { annotateTranscriptWorkflow } from './annotate-transcript';
 export {
+  type BackfillAnnotationsWorkflowParams,
+  backfillAnnotationsWorkflow,
+  getBackfillAnnotationsProgressQuery,
+} from './backfill-annotations';
+export {
   type BackfillFilenamesWorkflowParams,
   backfillFilenamesWorkflow,
   getBackfillFilenamesProgressQuery,

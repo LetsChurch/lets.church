@@ -97,6 +97,24 @@ export const getReindexProgressQuery = query<
   'getReindexProgress'
 >('getReindexProgress');
 
+export type BackfillAnnotationsProgress = {
+  processed: number;
+  failed: number;
+  /** Unfinished uploads when the backfill started; null until counted. */
+  total: number | null;
+  activeShards: number;
+  /** OpenSearch disk usage at the last check; null before the first. */
+  diskPercent: number | null;
+  /** Waiting for OpenSearch disk usage to drop. */
+  paused: boolean;
+};
+
+export const getBackfillAnnotationsProgressQuery = query<
+  BackfillAnnotationsProgress,
+  [],
+  'getBackfillAnnotationsProgress'
+>('getBackfillAnnotationsProgress');
+
 export type BackfillScriptureRefsProgress = {
   processed: number;
   changed: number;

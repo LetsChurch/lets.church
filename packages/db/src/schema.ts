@@ -2046,6 +2046,12 @@ export const UploadRecord = pgTable(
     storyboardGeneratedAt: timestamp('storyboard_generated_at', {
       precision: 3,
     }),
+    // When backfillAnnotationsWorkflow last finished every step for the
+    // upload, reindexing included; null if it never has. Lets a stopped
+    // backfill resume without repeating or missing uploads.
+    annotationsBackfilledAt: timestamp('annotations_backfilled_at', {
+      precision: 3,
+    }),
     lengthSeconds: doublePrecision('length_seconds'),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 })

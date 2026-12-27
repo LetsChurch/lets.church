@@ -29,6 +29,13 @@ export {
   backfillOriginalImageUploadStatesBatch,
 } from './backfill-original-image-upload-states';
 export {
+  backfillAnnotationsBatch,
+  type BackfillAnnotationsBatchParams,
+  type BackfillAnnotationsBatchResult,
+  getBackfillAnnotationsCount,
+  getBackfillAnnotationsPage,
+} from './backfill-annotations';
+export {
   type BackfillScriptureRefsBatchParams,
   type BackfillScriptureRefsBatchResult,
   backfillScriptureRefsBatch,

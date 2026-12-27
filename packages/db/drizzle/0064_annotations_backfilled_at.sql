@@ -1,0 +1,1 @@
+ALTER TABLE "upload_record" ADD COLUMN "annotations_backfilled_at" timestamp (3);
