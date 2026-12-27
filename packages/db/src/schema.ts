@@ -1608,6 +1608,10 @@ export const Channel = pgTable(
     excludeFromModeration: boolean('exclude_from_moderation')
       .notNull()
       .default(false),
+    // Set by site admins only: this channel's uploads always use Whisper, for
+    // material Transcribe 2 gets wrong without reporting it (Koine Greek
+    // lessons came back as other languages).
+    alwaysWhisper: boolean('always_whisper').notNull().default(false),
     createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { precision: 3 })
       .notNull()
@@ -2091,6 +2095,10 @@ export const UploadRecord = pgTable(
     // language. Transcription is forced to it, and search uses it in place of
     // transcriptLanguage. Null means detect.
     languageOverride: text('language_override'),
+    // The speech model that wrote the transcript (util/transcript-engine.ts
+    // names them). Null for transcripts from before this was tracked, which
+    // are all Whisper's.
+    transcriptEngine: text('transcript_engine'),
     deletedAt: timestamp('deleted_at', { precision: 3 }),
     variants: UploadVariant('variants').array().notNull(),
     score: doublePrecision('score').notNull().default(0),
@@ -4806,5 +4814,101 @@ export const LlmCall = pgTable(
     llm_call_outcome_created_at_idx: index(
       'llm_call_outcome_created_at_idx',
     ).on(LlmCall.outcome, LlmCall.createdAt),
+  }),
+);
+
+/**
+ * One finished transcription and how long it took, so the speech models can be
+ * compared on the same upload and overall. Reprocessing overwrites the
+ * upload's own `transcribing_*` columns, so this is the only history.
+ */
+export const TranscriptionRun = pgTable(
+  'transcription_run',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    uploadRecordId: uuid('upload_record_id').notNull(),
+    // Identifies the run across activity retries, which must not count twice.
+    runKey: text('run_key').notNull(),
+    // 'whisper' or 'cohere-transcribe-2.0'.
+    engine: text('engine').notNull(),
+    // The weights, when the engine has several (e.g. 'large-v2').
+    model: text('model'),
+    // What ran:
+    //   pipeline — the whole transcribe activity.
+    //   reword — speech recognition alone, for new words on old paragraphs.
+    //   backfilled — copied from the upload's transcribing_* columns, for a
+    //     run from before this table; only `totalSeconds` is known.
+    kind: text('kind').$type<'pipeline' | 'reword' | 'backfilled'>().notNull(),
+    language: text('language'),
+    gpu: text('gpu'),
+    audioSeconds: doublePrecision('audio_seconds'),
+    // Speech recognition alone: the number to compare engines by.
+    recognizeSeconds: doublePrecision('recognize_seconds'),
+    // Whisper needs a separate pass for word timings; Transcribe 2 doesn't.
+    alignSeconds: doublePrecision('align_seconds'),
+    diarizeSeconds: doublePrecision('diarize_seconds'),
+    // Wall time of the activity, download and upload included.
+    totalSeconds: doublePrecision('total_seconds'),
+    finishedAt: timestamp('finished_at', { precision: 3 })
+      .notNull()
+      .defaultNow(),
+  },
+  (TranscriptionRun) => ({
+    transcription_run_uploadRecord_fkey: foreignKey({
+      name: 'transcription_run_uploadRecord_fkey',
+      columns: [TranscriptionRun.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    transcription_run_upload_record_id_run_key_idx: uniqueIndex(
+      'transcription_run_upload_record_id_run_key_idx',
+    ).on(TranscriptionRun.uploadRecordId, TranscriptionRun.runKey),
+  }),
+);
+
+/** One upload's outcome in one retranscription run (docs/cohere-transcribe-2-migration.md). */
+export const Retranscription = pgTable(
+  'retranscription',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    // The run that picked the upload; a run handles each upload once.
+    runId: text('run_id').notNull(),
+    uploadRecordId: uuid('upload_record_id').notNull(),
+    mode: text('mode')
+      .$type<'reconcile' | 'whole-sermon' | 'full' | 'touch-up'>()
+      .notNull(),
+    //   running — picked, not finished.
+    //   done — the transcript was replaced.
+    //   checked — a dry run that would have replaced it.
+    //   held_back — nothing changed; `reason` says why.
+    //   failed — an error; `reason` has it.
+    //   restored — replaced, then put back by hand.
+    status: text('status')
+      .$type<
+        'running' | 'done' | 'checked' | 'held_back' | 'failed' | 'restored'
+      >()
+      .notNull()
+      .default('running'),
+    dryRun: boolean('dry_run').notNull(),
+    reason: text('reason'),
+    stats: jsonb('stats').$type<Record<string, unknown>>(),
+    startedAt: timestamp('started_at', { precision: 3 }).notNull().defaultNow(),
+    finishedAt: timestamp('finished_at', { precision: 3 }),
+  },
+  (Retranscription) => ({
+    retranscription_uploadRecord_fkey: foreignKey({
+      name: 'retranscription_uploadRecord_fkey',
+      columns: [Retranscription.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    retranscription_run_id_upload_record_id_idx: uniqueIndex(
+      'retranscription_run_id_upload_record_id_idx',
+    ).on(Retranscription.runId, Retranscription.uploadRecordId),
+    retranscription_upload_record_id_idx: index(
+      'retranscription_upload_record_id_idx',
+    ).on(Retranscription.uploadRecordId),
   }),
 );
