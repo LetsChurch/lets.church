@@ -1,0 +1,77 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import type { TranscriptParagraph } from '@/components/transcript-paragraphs';
+
+import {
+  $searchResults,
+  performSearch,
+  resetSearch,
+} from './transcript-search';
+
+vi.mock('@/components/ui', () => ({ notifications: { show: vi.fn() } }));
+
+const paragraph = (
+  text: string,
+  order: number,
+  annotations: TranscriptParagraph['annotations'] = [],
+): TranscriptParagraph => ({
+  order,
+  start: order,
+  end: order + 1,
+  speaker: null,
+  speakerName: null,
+  text,
+  words: text.split(' ').map((word) => ({ word, start: order, end: order })),
+  annotations,
+});
+const paragraphs = [
+  paragraph('In John it says halagos there.', 0, [
+    {
+      kind: 'ORIGINAL',
+      startWord: 4,
+      endWord: 5,
+      metadata: {
+        language: 'el',
+        text: 'ὁ λόγος',
+        words: [
+          {
+            word: 'λόγος',
+            lemma: 'λόγος',
+            transliteration: 'logos',
+            meaning: 'word',
+            strongs: 'G3056',
+          },
+        ],
+      },
+    },
+  ]),
+  paragraph('John wrote his word down in 3:16.', 1),
+  paragraph('Nothing to see.', 2),
+];
+const search = async (query: string) => {
+  await performSearch(query, paragraphs);
+  return $searchResults.get().toSorted();
+};
+
+describe('performSearch', () => {
+  beforeEach(resetSearch);
+
+  it.each([
+    ['logos', [0]],
+    ['λογος', [0]],
+    ['G3056', [0]],
+    ['greek', [0]],
+    ['halagos', [0]],
+    ['word', [0, 1]],
+    ['John logos', [0]],
+    ['logos John', [0]],
+    ['john - word', [0, 1]],
+    ['wrote logos', []],
+    ['3:16', [1]],
+    ['noth', [2]],
+    ['...', []],
+    ['  ', []],
+  ])('finds %s', async (query, expected) => {
+    await expect(search(query)).resolves.toEqual(expected);
+  });
+});

@@ -102,6 +102,20 @@ describe('a passage in its original language', () => {
     }
   });
 
+  test('is found by the words as heard and by what they are', () => {
+    const passage = annotation('ORIGINAL', 2, 6, greek);
+    const isMarked = (query: string) =>
+      /bg-orange[^>]*><span lang="el"/.test(
+        render([passage], undefined, query),
+      );
+    expect(isMarked('theos')).toBe(true);
+    expect(isMarked('Word')).toBe(false);
+    // By what it is, too: the passage has only "kai" for its words here.
+    expect(isMarked('καί')).toBe(true);
+    expect(isMarked('G2532')).toBe(true);
+    expect(isMarked('G2531')).toBe(false);
+  });
+
   test('highlights the word being said, in one passage to hover', () => {
     const spoken = ['kai', 'theos', 'ēn', 'ho', 'logos'];
     const words = greek.text.split(' ').map((word, i) => ({

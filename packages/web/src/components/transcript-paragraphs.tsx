@@ -2,6 +2,7 @@ import { normalizeSingleChapterRef } from '@letschurch/temporal/util/scripture/b
 import {
   type OriginalPassage,
   parseOriginal,
+  searchTerms,
 } from '@letschurch/util/original-words';
 import { keywordKey } from '@letschurch/util/singularize';
 import { useStore } from '@nanostores/react';
@@ -45,6 +46,7 @@ import {
   parseBibleMetadata,
 } from '@/util/bible-url';
 import { formatTime } from '@/util/format';
+import { isTypedAs, searchable } from '@/util/original-search';
 import { scrollToCenterWithin } from '@/util/scroll-container';
 
 // Strip leading/trailing punctuation from a word, preserving inner
@@ -523,6 +525,7 @@ const ParagraphView = memo(function ParagraphView({
   isFirstParagraph,
   onSeek,
   highlightPattern,
+  highlightTerms,
 }: {
   paragraph: TranscriptParagraph;
   activeWordIndex: number;
@@ -534,6 +537,7 @@ const ParagraphView = memo(function ParagraphView({
   isFirstParagraph: boolean;
   onSeek: (start: number) => void;
   highlightPattern: RegExp | null;
+  highlightTerms: string[];
 }) {
   const { outline, chunks, pills, originals } = useMemo(
     () => indexParagraph(paragraph),
@@ -558,6 +562,17 @@ const ParagraphView = memo(function ParagraphView({
     }
     return set;
   }, [paragraph.words, highlightPattern]);
+  // The passages it matches, by their first word.
+  const matchedOriginals = useMemo(() => {
+    const set = new Set<number>();
+    if (highlightTerms.length === 0) return set;
+    for (const [start, { passage }] of originals) {
+      const target = searchable(passage);
+      if (highlightTerms.some((term) => isTypedAs(target, term)))
+        set.add(start);
+    }
+    return set;
+  }, [originals, highlightTerms]);
 
   // OUTLINE title: stored as `metadata.title`. Defensive in case a
   // future variant of the metadata shape lands without it.
@@ -676,7 +691,10 @@ const ParagraphView = memo(function ParagraphView({
                         passage={passage}
                         heard={paragraph.words.slice(startWord, endWord)}
                         isActive={covers(activeWordIndex)}
-                        isMatched={[...matchSet].some(covers)}
+                        isMatched={
+                          matchedOriginals.has(startWord) ||
+                          [...matchSet].some(covers)
+                        }
                         onSeek={() => onSeek(group.words[0]?.start ?? 0)}
                       />{' '}
                     </Fragment>
@@ -816,6 +834,10 @@ export function TranscriptParagraphs({
     () => buildHighlightPattern(highlightQuery),
     [highlightQuery],
   );
+  const highlightTerms = useMemo(
+    () => searchTerms(highlightQuery ?? ''),
+    [highlightQuery],
+  );
 
   // Flattened word starts (seconds) for binary search; each maps back to its
   // paragraph + word position.
@@ -913,6 +935,7 @@ export function TranscriptParagraphs({
                   isFirstParagraph={pi === 0}
                   onSeek={handleSeek}
                   highlightPattern={highlightPattern}
+                  highlightTerms={highlightTerms}
                 />
               ))}
             </div>

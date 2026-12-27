@@ -1,6 +1,13 @@
+import { searchTerms } from '@letschurch/util/original-words';
 import type { Document } from 'flexsearch';
 import { atom } from 'nanostores';
 import PLazy from 'p-lazy';
+
+import {
+  indexOriginals,
+  type TranscriptParagraph,
+} from '@/components/transcript-paragraphs';
+import { isTypedAs, searchable } from '@/util/original-search';
 
 type IndexedParagraph = {
   id: number;
@@ -14,12 +21,21 @@ export const $searchQuery = atom<string>('');
 export const $searchResults = atom<number[]>([]);
 export const $isSearchActive = atom<boolean>(false);
 
+type SearchIndex = {
+  text: Document<IndexedParagraph>;
+  /** The Greek, Hebrew and Aramaic of each paragraph that has any. */
+  originals: Array<{
+    id: number;
+    passages: Array<ReturnType<typeof searchable>>;
+  }>;
+};
+
 // Lazy-loaded FlexSearch index
-let flexSearchIndexPromise: PLazy<Document<IndexedParagraph>> | null = null;
+let flexSearchIndexPromise: PLazy<SearchIndex> | null = null;
 
 export function initializeSearchIndex(
-  paragraphs: Array<{ text: string }>,
-): PLazy<Document<IndexedParagraph>> {
+  paragraphs: TranscriptParagraph[],
+): PLazy<SearchIndex> {
   if (!flexSearchIndexPromise) {
     flexSearchIndexPromise = PLazy.from(async () => {
       const { Document } = await import('flexsearch');
@@ -27,7 +43,6 @@ export function initializeSearchIndex(
       const index = new Document<IndexedParagraph>({
         document: {
           id: 'id',
-          store: true,
           index: [
             {
               field: 'text',
@@ -41,7 +56,13 @@ export function initializeSearchIndex(
         index.add({ id: i, text: p.text });
       });
 
-      return index;
+      const originals = paragraphs.flatMap((p, id) => {
+        const passages = [...indexOriginals(p).values()].map((o) =>
+          searchable(o.passage),
+        );
+        return passages.length > 0 ? [{ id, passages }] : [];
+      });
+      return { text: index, originals };
     });
   }
 
@@ -50,32 +71,32 @@ export function initializeSearchIndex(
 
 export async function performSearch(
   query: string,
-  paragraphs: Array<{ text: string }>,
+  paragraphs: TranscriptParagraph[],
 ): Promise<void> {
   if (!query.trim()) {
     $searchResults.set([]);
     return;
   }
 
-  const index = await initializeSearchIndex(paragraphs);
+  const { text, originals } = await initializeSearchIndex(paragraphs);
 
-  const results = await index.search(query, {
-    enrich: true,
-    limit: 1000,
-  });
-
-  // FlexSearch returns results grouped by field
-  const ids: number[] = [];
-
-  if (results.length > 0 && results[0]?.result) {
-    for (const item of results[0].result) {
-      if (item && typeof item === 'object' && 'doc' in item) {
-        ids.push((item.doc as IndexedParagraph).id);
-      }
+  // A paragraph has to have every word, in its text or in a passage: "John
+  // logos" finds both.
+  const found = searchTerms(query).map((term) => {
+    const ids = new Set(
+      text
+        .search(term, { limit: paragraphs.length })
+        .flatMap(({ result }) => result as number[]),
+    );
+    for (const { id, passages } of originals) {
+      if (passages.some((passage) => isTypedAs(passage, term))) ids.add(id);
     }
-  }
-
-  $searchResults.set(ids);
+    return ids;
+  });
+  const [first = new Set<number>(), ...rest] = found;
+  $searchResults.set(
+    [...first].filter((id) => rest.every((ids) => ids.has(id))),
+  );
 }
 
 export function resetSearch(): void {
