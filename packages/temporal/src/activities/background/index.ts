@@ -18,7 +18,7 @@ export { updateImportSourceTimestamps } from '../import-source/update-import-sou
 export { updateImportSourceWorkflowStatus } from '../import-source/update-import-source-workflow-status';
 export { default as abortMultipartUpload } from './abort-multipart-upload';
 export { default as addUploadToSeries } from './add-upload-to-series';
-export { default as annotateTranscript } from './annotate-transcript';
+export { default as annotateTranscript } from './annotate-upload';
 export {
   type BackfillFilenamesBatchResult,
   backfillFilenamesBatch,

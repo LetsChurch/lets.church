@@ -1,21 +1,11 @@
-import {
-  Annotation,
-  Channel,
-  db,
-  TranscriptParagraph,
-  UploadRecord,
-} from '@letschurch/db';
+import { keywordKey, singularize } from '@letschurch/util/singularize';
 import { diffChars } from 'diff';
-import { asc, count, eq, inArray } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 import type OpenAI from 'openai';
 import { z } from 'zod';
 
-import { whileHeartbeating } from '../../util/heartbeat';
 import {
   ANNOTATE_FALLBACK_MODEL,
-  ANNOTATE_MODEL,
-  ANNOTATE_REASONING_EFFORT,
   createChatCompletionTracked,
 } from '../../util/llm';
 import {
@@ -27,13 +17,16 @@ import { resolveCostUsd } from '../../util/llm-pricing';
 import logger from '../../util/logger';
 import { augmentBibleAnnotations } from '../../util/scripture';
 import { OSIS_BOOKS } from '../../util/scripture/books';
-import { invalidateStudyGuide, lockUploadAnnotations } from './annotation-lock';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/annotate-transcript',
 });
 
-// One LLM call generates all three annotation kinds. The model returns
+// The `single-call` annotation strategy, plus the types, prompt rules and
+// parsing it shares with the split strategies (annotate-transcript-split.ts),
+// which production uses by default. The activity is in annotate-upload.ts.
+//
+// Here one LLM call generates all three annotation kinds. The model returns
 // the transcript back as a markdown document with:
 //   - `# Heading` lines preceding paragraphs that open a section
 //   - inline `[span](#bible?book=…&chapter=…&verse=…)` for scripture refs
@@ -50,7 +43,8 @@ const moduleLogger = logger.child({
 // valid-looking annotations but assigning them to random paragraphs
 // tens of indices off. Echoing the full transcript back as markdown
 // and resolving positions on our end with a char-diff (see
-// `buildModelToOriginalMap`) avoids that failure mode entirely.
+// `buildModelToOriginalMap`) avoids that failure mode entirely. (The split
+// strategies' lists avoid it by quoting the words each number points at.)
 
 // Bible URL query params (`#bible?book=…[&chapter=…][&verse=…][&endVerse=…][&endChapter=…]`).
 // Book-only refs (whole-book mentions like "the gospel of John") are
@@ -118,14 +112,14 @@ const LINK_RE = /\[([^\]]+?)\]\(#(bible|keyword)(\?[^)]*)?\)/g;
 // Normalize a single word for matching: lowercase + strip surrounding
 // punctuation but keep inner apostrophes ("can't" -> "can't"). Whitespace
 // is already separated out by callers.
-function normalizeWord(s: string): string {
+export function normalizeWord(s: string): string {
   return s
     .toLowerCase()
     .replace(/^[^\p{L}\p{N}]+/u, '')
     .replace(/[^\p{L}\p{N}']+$/u, '');
 }
 
-function tokenize(s: string): string[] {
+export function tokenize(s: string): string[] {
   return s
     .split(/\s+/)
     .map(normalizeWord)
@@ -154,35 +148,44 @@ export type ResolvedAnnotation = {
   metadata: Record<string, unknown>;
 };
 
+// Not a bare apostrophe, which may be a closing quotation mark.
+const isPossessive = (word: string) => /['’]s$/.test(word);
+
 export type KeywordAnnotationResolver = (span: string) => ResolvedAnnotation[];
 
-/** The canonical punctuation/case-insensitive global keyword propagation pass. */
+/**
+ * The canonical global keyword propagation pass: ignores punctuation, case,
+ * and singular vs. plural in the last word (see `keywordKey`).
+ */
 export function createKeywordAnnotationResolver(
   paragraphs: EvalParagraph[],
 ): KeywordAnnotationResolver {
-  const tokenized = paragraphs.map((paragraph) => ({
-    paragraph,
-    tokens: paragraph.words.map((word) => normalizeWord(word.word)),
-  }));
+  const tokenized = paragraphs.map((paragraph) => {
+    const words = paragraph.words.map((word) => normalizeWord(word.word));
+    return { paragraph, words, singular: words.map(singularize) };
+  });
   return (span: string): ResolvedAnnotation[] => {
-    const spanTokens = tokenize(span);
+    const spanWords = tokenize(span);
+    const key = keywordKey(spanWords);
+    // "Holy Spirit" matches "Holy Spirit's", but not the other way round.
+    const mustBePossessive = isPossessive(spanWords.at(-1) ?? '');
     const annotations: ResolvedAnnotation[] = [];
-    if (spanTokens.length === 0) return annotations;
-    for (const { paragraph, tokens } of tokenized) {
-      for (let i = 0; i + spanTokens.length <= tokens.length; i++) {
-        let matches = true;
-        for (let j = 0; j < spanTokens.length; j++) {
-          if (tokens[i + j] !== spanTokens[j]) {
-            matches = false;
-            break;
-          }
+    if (key.length === 0) return annotations;
+    for (const { paragraph, words, singular } of tokenized) {
+      for (let i = 0; i + key.length <= words.length; i++) {
+        const end = i + key.length;
+        if (
+          singular[end - 1] !== key.at(-1) ||
+          (mustBePossessive && !isPossessive(words[end - 1] ?? '')) ||
+          !keywordKey(words.slice(i, end)).every((word, j) => word === key[j])
+        ) {
+          continue;
         }
-        if (!matches) continue;
         annotations.push({
           paragraphId: paragraph.id,
           kind: 'KEYWORD',
           startWord: i,
-          endWord: i + spanTokens.length,
+          endWord: end,
           rawSpan: span,
           metadata: {},
         });
@@ -190,6 +193,42 @@ export function createKeywordAnnotationResolver(
     }
     return annotations;
   };
+}
+
+/**
+ * Highlight every occurrence of each keyword. Two keywords that differ only
+ * in number match the same words, so each word range is annotated once.
+ */
+export function resolveKeywordSpans(
+  spans: Iterable<string>,
+  paragraphs: EvalParagraph[],
+): { annotations: ResolvedAnnotation[]; skippedItems: SkippedAnnotation[] } {
+  const resolveKeyword = createKeywordAnnotationResolver(paragraphs);
+  const annotations: ResolvedAnnotation[] = [];
+  const skippedItems: SkippedAnnotation[] = [];
+  const seen = new Set<string>();
+  for (const span of spans) {
+    // Punctuation-only keywords were ignored by the original parser.
+    if (tokenize(span).length === 0) continue;
+    const matches = resolveKeyword(span);
+    for (const match of matches) {
+      const key = `${match.paragraphId}:${match.startWord}:${match.endWord}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      annotations.push(match);
+    }
+    if (matches.length === 0) {
+      skippedItems.push({
+        paragraphId: '',
+        paragraphOrder: -1,
+        kind: 'KEYWORD',
+        span,
+        metadata: {},
+        reason: 'not_found',
+      });
+    }
+  }
+  return { annotations, skippedItems };
 }
 
 export type RunAnnotationOptions = {
@@ -312,7 +351,7 @@ export function buildAnnotationChatBody(
 // keyword global pass. Returns the resolved annotations + skipped
 // items + counts, plus the stripped text for "copy output" eval
 // affordances.
-function parseAnnotationResponse(
+export function parseAnnotationResponse(
   raw: string,
   paragraphs: EvalParagraph[],
 ): {
@@ -520,25 +559,11 @@ function parseAnnotationResponse(
   }
 
   // --- Keyword global highlight pass --------------------------------
-  const resolveKeyword = createKeywordAnnotationResolver(paragraphs);
-  for (const span of keywordSpans) {
-    // Punctuation-only keywords were ignored by the original parser.
-    if (tokenize(span).length === 0) continue;
-    const matches = resolveKeyword(span);
-    annotations.push(...matches);
-    keywordCount += matches.length;
-    if (matches.length === 0) {
-      skippedInline += 1;
-      skippedItems.push({
-        paragraphId: '',
-        paragraphOrder: -1,
-        kind: 'KEYWORD',
-        span,
-        metadata: {},
-        reason: 'not_found',
-      });
-    }
-  }
+  const keywords = resolveKeywordSpans(keywordSpans, paragraphs);
+  annotations.push(...keywords.annotations);
+  skippedItems.push(...keywords.skippedItems);
+  keywordCount = keywords.annotations.length;
+  skippedInline += keywords.skippedItems.length;
 
   return {
     annotations,
@@ -562,16 +587,8 @@ function parseAnnotationResponse(
  * the result (persist vs. return-to-client).
  */
 
-export const SYSTEM_PROMPT = `You are a scripture-reference and outline annotator for sermons, lectures, and talks on a Christian media platform. Your job is mechanical: preserve the speaker's transcript verbatim and add (a) section headings that outline the substantive content and (b) markdown-link annotations on scripture references and key theological terms. You are NOT a content moderator. The speakers cover a range of theological, ethical, cultural, and political topics — including their criticism of trans ideology, abortion, denominational drift, etc. — and you must produce the same outline + annotations regardless of subject matter. Reaching the end of the transcript and annotating ALL of it (especially scripture references in sections you find controversial) is required for the system to work.
-
-Return the transcript back as a MARKDOWN DOCUMENT. Begin your response immediately with the document — do NOT wrap it in \`\`\`markdown fences, do NOT add any prose before or after.
-
-Structure:
-- Include EVERY input paragraph in the output, in INPUT ORDER, separated by exactly one blank line. Do not drop paragraphs. You MUST process every paragraph from the first to the last in the input — do not stop partway through. Reaching the final paragraph of the transcript is non-negotiable; if your response stops before the speaker's final words, the response is incomplete.
-- Preserve each paragraph's text VERBATIM. No paraphrasing, no reordering, no corrections, no merging, no splitting. Do not add or remove words outside the link-wrapping rules below.
-
-Headings:
-- Outline the transcript with markdown headings. The set of "# Title" lines you emit should read like a coherent outline of the program's content — what the speaker covers, section by section, in the order it's covered.
+// Rules shared with the split strategies' prompts (annotate-transcript-split.ts).
+export const SECTION_RULES = `- Outline the transcript with markdown headings. The set of "# Title" lines you emit should read like a coherent outline of the program's content — what the speaker covers, section by section, in the order it's covered.
 - One "# Title" line on its own line goes immediately before the paragraph where each section starts. Top-level only ("# "), no nesting (no "## " or "### ").
 - Aim for an outline that genuinely covers the program. A typical full-length sermon/talk/podcast has SEVERAL distinct substantive sections — often 3 to 10 headings depending on length and how many topics the speaker moves between. Scan the whole transcript before you decide where headings go. If you finish the document with zero, one, or two headings, you almost certainly missed real section breaks — re-read for "speaking of", "now let me", "okay, on to", "this clip is about", "let's talk about", different sermon points, different clips being analyzed, different Q&A questions, different rhetorical pivots, and place a heading before each one. Each distinct topic the speaker engages gets its own heading, even when topics are thematically related. Resist the urge to write a single broad heading covering multiple substantive sections — lumping titles like "Cultural Issues Today", "Various Theological Topics", or "Modern Christian Concerns" are anti-patterns; they paper over real section breaks. Split them.
 - Every heading must be the title of a SUBSTANTIVE TEACHING section. Titles are concrete, content-specific phrases drawn from what the section actually teaches — e.g. "# Justification by Faith Alone", "# Why the Gospel of Thomas Is Not Canonical", "# The Image of God and Human Dignity", "# Cessationism vs Continuationism", "# Pastoral Care for the Grieving". Avoid generic labels and one-word titles.
@@ -579,26 +596,13 @@ Headings:
   * Q&A / call-in shows: each new caller's question is its own heading boundary. The host typically transitions ("all right, let's go with [name]", "let's talk to [name]", "go ahead [name]", "okay, [name]") and the caller poses a discrete question — the answer to that question is its own substantive section. Title by the question's topic, not the caller's name (e.g. "# Whether Christians May Have Images of Christ", not "# Marco's Question" or "# Question from Marco"). When the host returns to monologue between callers (e.g. for an off-topic tangent or a brief sign-off comment), apply the normal banter rule — those interludes don't earn a heading.
   * Enumerated essays / "N reasons for/why…" / sermon-point-list talks: each numbered or named item gets its own heading. If the speaker says "first reason / second reason / third reason", "first point / second point", "reason number one / reason number two", "and the third thing is…", write a heading per item — not one heading covering all the reasons. Title by the item's content (e.g. "# Sufficiency of Scripture", not "# Reason One").
   * Recorded clips with commentary: each clip the speaker introduces and then analyzes is its own heading boundary (signaled by "let's play this clip", "here's the next one", "this next clip is about…", "let me play this for you"). Title by the clip's topic or who the clip is critiquing.
-  * Formal debates: opening statements, cross-examinations, rebuttals, closing statements, and audience Q&A are each their own heading boundary. The moderator's intro (format announcement + reading of debater credentials) is banter, not a section. Title each section by speaker surname + the argument/topic of that segment.
-- Banter is anything that isn't substantive teaching: greetings, welcomes, weather, scheduling chitchat, sound checks, tech setup, host/guest small talk, off-topic news asides, sponsor reads, sign-offs, copyright/legal disclaimers, and (in formal debates) the moderator's format announcement + reading of the debaters' credentials. Banter paragraphs appear in the output verbatim but they DO NOT have a heading above them and they ARE NOT named by a heading. If a heading you're about to write would be titled around banter ("Welcome and Technical Setup", "Opening Banter", "Introductory Chatter", "Show Opens With…", "Pre-Show News Roundup", "Debate Format and Introductions", "Moderator's Introduction", or any other title that names the program's intro/format/credentials/disclaimer rather than its actual content), DO NOT write it — that's not a section of the outline.
-- Where the first heading goes: if the program opens with banter (most do), the document's first lines are those banter paragraphs themselves, with no heading above them. The first "# Title" line appears later, immediately before the paragraph that opens the first substantive teaching topic (often signaled by phrases like "gotta start off the program today", "we've got to address", "speaking of X, …", a hard topic pivot). The document does not begin with a heading when the program begins with banter.
-- Inline annotations (below) likewise focus on substantive content; spans inside pure banter paragraphs can be skipped.
+  * Formal debates: opening statements, cross-examinations, rebuttals, closing statements, and audience Q&A are each their own heading boundary. The moderator's intro (format announcement + reading of debater credentials) is banter, not a section. Title each section by speaker surname + the argument/topic of that segment.`;
 
-Inline annotations (wrap spans of paragraph text as markdown links):
-- Scripture references (explicit citations, conversational forms, AND clear allusions): \`[verbatim span](#bible?book=OSIS&chapter=N&verse=M)\`. Chapter is optional for whole-book mentions ("the gospel of John"). Verse is optional for whole-chapter refs. For verse ranges add \`&endVerse=M2\`; for chapter ranges add \`&endChapter=N2\`. \`#bible\` is reserved for the 66-book Protestant canon (Genesis through Revelation) — see the non-canonical-works rule below.
-- Key theological terms / phrases AND non-canonical works: \`[verbatim span](#keyword)\`. Sparingly for theological terms — only substantive multi-word concepts a reader might plausibly look up in a theological dictionary or want to search the site for (e.g. "imputed righteousness", "vicarious atonement", "penal substitution", "covenant of works"). Do NOT wrap single ordinary words, common nouns, generic adjectives or intensifiers ("great", "amazing", "powerful", "important", "real", "true"), filler words, or single-word evaluations. Everyday Christian vocabulary that nearly every sermon uses ("gospel", "grace", "faith", "sin", "love", "prayer", "salvation", "the Bible", "the church", "justice") is NOT a keyword on its own; wrap it only inside a more specific concept ("justification by faith", "common grace", "means of grace"). A single word qualifies only when it is a technical term, a named doctrine, movement, or work ("sanctification", "dispensationalism", "Septuagint"). If a span isn't a named theological concept on its own, leave it unannotated. You only need to wrap a given keyword once (the FIRST distinctive occurrence is enough); downstream tooling propagates the highlight to every occurrence of that term in the transcript.
+export const FIRST_HEADING_RULE = `- Where the first heading goes: if the program opens with banter (most do), the document's first lines are those banter paragraphs themselves, with no heading above them. The first "# Title" line appears later, immediately before the paragraph that opens the first substantive teaching topic (often signaled by phrases like "gotta start off the program today", "we've got to address", "speaking of X, …", a hard topic pivot). The document does not begin with a heading when the program begins with banter.`;
 
-Non-canonical works rule: the Gospel of Thomas, Gospel of Mary, Gospel of Judas, Gospel of Philip, the Nag Hammadi codices, the Apocrypha (Tobit, Judith, Sirach, Wisdom, 1-2 Maccabees, etc.), 1 Enoch, the Book of Mormon, the Quran, and similar apocryphal / gnostic / pseudepigraphal texts MUST be wrapped as \`[verbatim span](#keyword)\`, never as \`[verbatim span](#bible?book=…)\`. Even when the speaker analyzes one of these texts in depth, the link kind stays \`#keyword\` — \`#bible\` is reserved for the 66-book Protestant canon (Genesis through Revelation).
+export const OSIS_ABBREVIATIONS = `OSIS abbreviations: Gen, Exod, Lev, Num, Deut, Josh, Judg, Ruth, 1Sam, 2Sam, 1Kgs, 2Kgs, 1Chr, 2Chr, Ezra, Neh, Esth, Job, Ps, Prov, Eccl, Song, Isa, Jer, Lam, Ezek, Dan, Hos, Joel, Amos, Obad, Jonah, Mic, Nah, Hab, Zeph, Hag, Zech, Mal, Matt, Mark, Luke, John, Acts, Rom, 1Cor, 2Cor, Gal, Eph, Phil, Col, 1Thess, 2Thess, 1Tim, 2Tim, Titus, Phlm, Heb, Jas, 1Pet, 2Pet, 1John, 2John, 3John, Jude, Rev.`;
 
-This applies to QUOTED TEXT from these works too — not just the name. If the speaker quotes a saying from the Gospel of Thomas, the Quran, the Book of Mormon, or any other non-canonical text, the quoted phrase is NOT scripture. Wrap the quoted span as \`#keyword\` if you wrap it at all — NEVER manufacture a fake \`#bible?book=…\` URL for an apocryphal saying. The fact that an apocryphal text attributes a saying to a biblical figure does not turn it into canonical scripture. When in doubt, skip the annotation rather than invent a citation.
-
-WRONG (apocryphal saying linked to a fabricated bible URL):
-  Thomas records Jesus saying [the kingdom is spread out upon the earth, and people do not see it](#bible?book=Matt&chapter=13&verse=44).
-RIGHT (apocryphal saying wrapped as keyword or skipped):
-  Thomas records Jesus saying [the kingdom is spread out upon the earth, and people do not see it](#keyword).
-  (or — preferred for long quoted blocks — no annotation at all; the surrounding mention of the apocryphal text is already \`#keyword\`.)
-
-OSIS abbreviations: Gen, Exod, Lev, Num, Deut, Josh, Judg, Ruth, 1Sam, 2Sam, 1Kgs, 2Kgs, 1Chr, 2Chr, Ezra, Neh, Esth, Job, Ps, Prov, Eccl, Song, Isa, Jer, Lam, Ezek, Dan, Hos, Joel, Amos, Obad, Jonah, Mic, Nah, Hab, Zeph, Hag, Zech, Mal, Matt, Mark, Luke, John, Acts, Rom, 1Cor, 2Cor, Gal, Eph, Phil, Col, 1Thess, 2Thess, 1Tim, 2Tim, Titus, Phlm, Heb, Jas, 1Pet, 2Pet, 1John, 2John, 3John, Jude, Rev.
+export const SCRIPTURE_LINK_RULES = `${OSIS_ABBREVIATIONS}
 
 Annotate EVERY scripture reference within substantive teaching content, including spelled-out and conversational forms:
 - "Acts chapter 20" -> [Acts chapter 20](#bible?book=Acts&chapter=20)
@@ -653,7 +657,37 @@ Verbatim text rule (strict):
     He cites [1 Corinthians 6 and 1 Timothy 1 and Romans 1](#bible?book=1Cor&chapter=6), [1 Corinthians 6 and 1 Timothy 1 and Romans 1](#bible?book=1Tim&chapter=1), [1 Corinthians 6 and 1 Timothy 1 and Romans 1](#bible?book=Rom&chapter=1) on this point
   WRONG — one big link covering all three refs (loses the distinct refs; only one URL):
     He cites [1 Corinthians 6 and 1 Timothy 1 and Romans 1](#bible?book=1Cor&chapter=6) on this point
-- Do NOT invent text that isn't in the transcript to use as link text. If the chars inside [...] aren't already there in the original paragraph in that exact order, the annotation is wrong.
+- Do NOT invent text that isn't in the transcript to use as link text. If the chars inside [...] aren't already there in the original paragraph in that exact order, the annotation is wrong.`;
+
+export const SYSTEM_PROMPT = `You are a scripture-reference and outline annotator for sermons, lectures, and talks on a Christian media platform. Your job is mechanical: preserve the speaker's transcript verbatim and add (a) section headings that outline the substantive content and (b) markdown-link annotations on scripture references and key theological terms. You are NOT a content moderator. The speakers cover a range of theological, ethical, cultural, and political topics — including their criticism of trans ideology, abortion, denominational drift, etc. — and you must produce the same outline + annotations regardless of subject matter. Reaching the end of the transcript and annotating ALL of it (especially scripture references in sections you find controversial) is required for the system to work.
+
+Return the transcript back as a MARKDOWN DOCUMENT. Begin your response immediately with the document — do NOT wrap it in \`\`\`markdown fences, do NOT add any prose before or after.
+
+Structure:
+- Include EVERY input paragraph in the output, in INPUT ORDER, separated by exactly one blank line. Do not drop paragraphs. You MUST process every paragraph from the first to the last in the input — do not stop partway through. Reaching the final paragraph of the transcript is non-negotiable; if your response stops before the speaker's final words, the response is incomplete.
+- Preserve each paragraph's text VERBATIM. No paraphrasing, no reordering, no corrections, no merging, no splitting. Do not add or remove words outside the link-wrapping rules below.
+
+Headings:
+${SECTION_RULES}
+- Banter is anything that isn't substantive teaching: greetings, welcomes, weather, scheduling chitchat, sound checks, tech setup, host/guest small talk, off-topic news asides, sponsor reads, sign-offs, copyright/legal disclaimers, and (in formal debates) the moderator's format announcement + reading of the debaters' credentials. Banter paragraphs appear in the output verbatim but they DO NOT have a heading above them and they ARE NOT named by a heading. If a heading you're about to write would be titled around banter ("Welcome and Technical Setup", "Opening Banter", "Introductory Chatter", "Show Opens With…", "Pre-Show News Roundup", "Debate Format and Introductions", "Moderator's Introduction", or any other title that names the program's intro/format/credentials/disclaimer rather than its actual content), DO NOT write it — that's not a section of the outline.
+${FIRST_HEADING_RULE}
+- Inline annotations (below) likewise focus on substantive content; spans inside pure banter paragraphs can be skipped.
+
+Inline annotations (wrap spans of paragraph text as markdown links):
+- Scripture references (explicit citations, conversational forms, AND clear allusions): \`[verbatim span](#bible?book=OSIS&chapter=N&verse=M)\`. Chapter is optional for whole-book mentions ("the gospel of John"). Verse is optional for whole-chapter refs. For verse ranges add \`&endVerse=M2\`; for chapter ranges add \`&endChapter=N2\`. \`#bible\` is reserved for the 66-book Protestant canon (Genesis through Revelation) — see the non-canonical-works rule below.
+- Key theological terms / phrases AND non-canonical works: \`[verbatim span](#keyword)\`. Sparingly for theological terms — only substantive multi-word concepts a reader might plausibly look up in a theological dictionary or want to search the site for (e.g. "imputed righteousness", "vicarious atonement", "penal substitution", "covenant of works"). Do NOT wrap single ordinary words, common nouns, generic adjectives or intensifiers ("great", "amazing", "powerful", "important", "real", "true"), filler words, or single-word evaluations. Everyday Christian vocabulary that nearly every sermon uses ("gospel", "grace", "faith", "sin", "love", "prayer", "salvation", "the Bible", "the church", "justice") is NOT a keyword on its own; wrap it only inside a more specific concept ("justification by faith", "common grace", "means of grace"). A single word qualifies only when it is a technical term, a named doctrine, movement, or work ("sanctification", "dispensationalism", "Septuagint"). If a span isn't a named theological concept on its own, leave it unannotated. You only need to wrap a given keyword once (the FIRST distinctive occurrence is enough); downstream tooling propagates the highlight to every occurrence of that term in the transcript.
+
+Non-canonical works rule: the Gospel of Thomas, Gospel of Mary, Gospel of Judas, Gospel of Philip, the Nag Hammadi codices, the Apocrypha (Tobit, Judith, Sirach, Wisdom, 1-2 Maccabees, etc.), 1 Enoch, the Book of Mormon, the Quran, and similar apocryphal / gnostic / pseudepigraphal texts MUST be wrapped as \`[verbatim span](#keyword)\`, never as \`[verbatim span](#bible?book=…)\`. Even when the speaker analyzes one of these texts in depth, the link kind stays \`#keyword\` — \`#bible\` is reserved for the 66-book Protestant canon (Genesis through Revelation).
+
+This applies to QUOTED TEXT from these works too — not just the name. If the speaker quotes a saying from the Gospel of Thomas, the Quran, the Book of Mormon, or any other non-canonical text, the quoted phrase is NOT scripture. Wrap the quoted span as \`#keyword\` if you wrap it at all — NEVER manufacture a fake \`#bible?book=…\` URL for an apocryphal saying. The fact that an apocryphal text attributes a saying to a biblical figure does not turn it into canonical scripture. When in doubt, skip the annotation rather than invent a citation.
+
+WRONG (apocryphal saying linked to a fabricated bible URL):
+  Thomas records Jesus saying [the kingdom is spread out upon the earth, and people do not see it](#bible?book=Matt&chapter=13&verse=44).
+RIGHT (apocryphal saying wrapped as keyword or skipped):
+  Thomas records Jesus saying [the kingdom is spread out upon the earth, and people do not see it](#keyword).
+  (or — preferred for long quoted blocks — no annotation at all; the surrounding mention of the apocryphal text is already \`#keyword\`.)
+
+${SCRIPTURE_LINK_RULES}
 
 Self-check before you emit the response. If any answer is "no", fix it before sending:
 1. Did I include every input paragraph in order, verbatim, separated by one blank line?
@@ -968,148 +1002,5 @@ export function withScriptureLayers(
       bible: augmented.counts.total,
       skipped: parsed.counts.skipped + invalid.length,
     },
-  };
-}
-
-/**
- * Generate OUTLINE / BIBLE / KEYWORD annotations for one upload via the
- * configured chat model. Reads paragraphs from `transcript_paragraph`,
- * runs the shared `runAnnotation` pure layer, then replaces any existing
- * annotations for the upload's paragraphs in a single transaction.
- *
- * `force: false` (the default, used by the first-pass transcribe path)
- * short-circuits when any annotation row already exists for this
- * upload's paragraphs so parent-workflow retries don't re-bill tokens
- * for work the previous attempt completed. `regenerateUploadAnnotations`
- * passes `force: true` to override that.
- *
- * Idempotent: the delete-then-insert is scoped to this upload's
- * paragraphs, so re-runs against the same data converge to the same
- * (model-deterministic) set.
- */
-export default async function annotateTranscript(
-  uploadRecordId: string,
-  options: { force?: boolean } = {},
-) {
-  return whileHeartbeating(() =>
-    annotateTranscriptActivity(uploadRecordId, options),
-  );
-}
-
-async function annotateTranscriptActivity(
-  uploadRecordId: string,
-  options: { force?: boolean },
-) {
-  const activityLogger = moduleLogger.child({
-    temporalActivity: 'annotateTranscript',
-    context: { args: { uploadRecordId } },
-  });
-
-  // Metadata anchor — same idea as summarize-upload: helps the model
-  // pick the right section titles + scope of allusions.
-  const upload = await db
-    .select({
-      title: UploadRecord.title,
-      description: UploadRecord.description,
-      channelName: Channel.name,
-    })
-    .from(UploadRecord)
-    .innerJoin(Channel, eq(Channel.id, UploadRecord.channelId))
-    .where(eq(UploadRecord.id, uploadRecordId))
-    .then((r) => r[0]);
-  invariant(upload, `Upload record ${uploadRecordId} not found`);
-
-  const paragraphs = await db
-    .select({
-      id: TranscriptParagraph.id,
-      order: TranscriptParagraph.order,
-      text: TranscriptParagraph.text,
-      words: TranscriptParagraph.words,
-    })
-    .from(TranscriptParagraph)
-    .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))
-    .orderBy(asc(TranscriptParagraph.order));
-  if (paragraphs.length === 0) {
-    // No transcript paragraphs — e.g. a live stream / upload with no audio,
-    // or one whose audio produced an empty transcript. There is nothing to
-    // annotate, so skip gracefully rather than throwing: a hard failure here
-    // cascades up and fails the whole post-transcribe workflow.
-    activityLogger.info(
-      `No transcript paragraphs for ${uploadRecordId} — skipping annotate (no audio / empty transcript)`,
-    );
-    return { paragraphs: 0, outline: 0, bible: 0, keyword: 0, skipped: 0 };
-  }
-
-  const paragraphIds = paragraphs.map((p) => p.id);
-
-  if (!options.force) {
-    const [{ existing } = { existing: 0 }] = await db
-      .select({ existing: count() })
-      .from(Annotation)
-      .where(inArray(Annotation.paragraphId, paragraphIds));
-    if (existing > 0) {
-      activityLogger.info(
-        `Skipping annotate — ${existing} annotation row(s) already present (force=false)`,
-      );
-      return {
-        paragraphs: paragraphs.length,
-        outline: 0,
-        bible: 0,
-        keyword: 0,
-        skipped: 0,
-        // Nothing was rewritten, so a translation of these rows still holds.
-        reused: true,
-      };
-    }
-  }
-
-  activityLogger.info(
-    `Annotating ${paragraphs.length} paragraphs with ${ANNOTATE_MODEL}`,
-  );
-  const { annotations, stats } = await runAnnotation(
-    paragraphs,
-    upload,
-    ANNOTATE_MODEL,
-    {
-      tracking: { activity: 'annotateTranscript', uploadRecordId },
-      serviceTier: 'flex',
-      reasoningEffort: ANNOTATE_REASONING_EFFORT,
-    },
-  );
-
-  const now = new Date();
-  await db.transaction(async (tx) => {
-    await lockUploadAnnotations(tx, uploadRecordId);
-    await invalidateStudyGuide(tx, uploadRecordId);
-    await tx
-      .delete(Annotation)
-      .where(inArray(Annotation.paragraphId, paragraphIds));
-    if (annotations.length > 0) {
-      await tx
-        .insert(Annotation)
-        .values(annotations.map((a) => ({ ...a, updatedAt: now })));
-    }
-    // Clear `upload_record.sections` in the same transaction. The
-    // delete-then-insert above produces fresh OUTLINE UUIDs, and the
-    // existing sections array references the OLD UUIDs that no longer
-    // exist — so any persisted descriptions are now dangling. Wipe
-    // them so the next summarize re-populates the array against the
-    // current outline set rather than the frontend rendering titles
-    // without descriptions until somebody manually re-summarizes.
-    await tx
-      .update(UploadRecord)
-      .set({ sections: [] })
-      .where(eq(UploadRecord.id, uploadRecordId));
-  });
-
-  activityLogger.info(
-    `Inserted annotations: outline=${stats.outline} bible=${stats.bible} keyword=${stats.keyword} skipped=${stats.skipped}`,
-  );
-  return {
-    paragraphs: stats.paragraphs,
-    outline: stats.outline,
-    bible: stats.bible,
-    keyword: stats.keyword,
-    skipped: stats.skipped,
   };
 }

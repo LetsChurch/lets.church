@@ -144,6 +144,7 @@ services:
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
       OPENROUTER_SUMMARY_MODEL: ${OPENROUTER_SUMMARY_MODEL:-openai/gpt-6-luna}
       OPENROUTER_ANNOTATE_MODEL: ${OPENROUTER_ANNOTATE_MODEL:-openai/gpt-6-luna}
+      ANNOTATE_STRATEGY: ${ANNOTATE_STRATEGY:-windows}
       # Mux live streaming. Webhook secret is the signing secret printed by
       # `mux webhooks listen` (mux-webhooks service) — persists across runs.
       MUX_WEBHOOK_SECRET: ${MUX_WEBHOOK_SECRET:-}
@@ -270,6 +271,7 @@ services:
       TYPESAFE_AI_API_KEY: ${TYPESAFE_AI_API_KEY:-}
       OPENROUTER_SUMMARY_MODEL: ${OPENROUTER_SUMMARY_MODEL:-openai/gpt-6-luna}
       OPENROUTER_ANNOTATE_MODEL: ${OPENROUTER_ANNOTATE_MODEL:-openai/gpt-6-luna}
+      ANNOTATE_STRATEGY: ${ANNOTATE_STRATEGY:-windows}
       OPENROUTER_ANNOTATE_FALLBACK_MODEL: ${OPENROUTER_ANNOTATE_FALLBACK_MODEL:-anthropic/claude-haiku-4-5}
       OPENROUTER_SUMMARY_FALLBACK_MODEL: ${OPENROUTER_SUMMARY_FALLBACK_MODEL:-anthropic/claude-haiku-4-5}
       <<: [*app-env, *s3-ingest-env, *s3-public-env, *s3-backup-env, *mux-env]

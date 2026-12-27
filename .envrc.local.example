@@ -90,6 +90,8 @@ export POSTHOG_AI_CAPTURE_CONTENT=false
 # Optional OpenRouter models for content-filtered chat completions. Empty
 # disables the corresponding fallback.
 # export OPENROUTER_ANNOTATE_FALLBACK_MODEL=anthropic/claude-haiku-4-5
+# windows (default), whole-sermon, or single-call; see docs/annotation-evaluation.md
+# export ANNOTATE_STRATEGY=windows
 # export OPENROUTER_SUMMARY_FALLBACK_MODEL=anthropic/claude-haiku-4-5
 # Optional summary-model override. Default is openai/gpt-6-luna.
 # export OPENROUTER_SUMMARY_MODEL=openai/gpt-6-luna

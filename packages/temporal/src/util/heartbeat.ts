@@ -7,8 +7,16 @@ import { Context } from '@temporalio/activity';
  * notice a dead worker (e.g. one replaced by a deploy) within the heartbeat
  * timeout instead of the whole start-to-close timeout, and it is how the
  * activity hears about cancellation. A no-op wrapper outside an activity.
+ *
+ * `details` supplies what each heartbeat records. A retry of the activity
+ * reads the last one back from `Context.current().info.heartbeatDetails`, so
+ * finished work can survive a failed attempt; a final heartbeat goes out
+ * before a failure propagates to capture whatever finished since the last.
  */
-export async function whileHeartbeating<T>(fn: () => Promise<T>): Promise<T> {
+export async function whileHeartbeating<T>(
+  fn: () => Promise<T>,
+  details?: () => unknown,
+): Promise<T> {
   let ctx: Context;
   try {
     ctx = Context.current();
@@ -19,10 +27,14 @@ export async function whileHeartbeating<T>(fn: () => Promise<T>): Promise<T> {
   // (The SDK batches them to the server.)
   const timeoutMs = ctx.info.heartbeatTimeoutMs;
   const intervalMs = timeoutMs ? Math.max(1000, timeoutMs / 4) : 30_000;
-  ctx.heartbeat();
-  const timer = setInterval(() => ctx.heartbeat(), intervalMs);
+  const beat = () => ctx.heartbeat(details?.());
+  beat();
+  const timer = setInterval(beat, intervalMs);
   try {
     return await fn();
+  } catch (err) {
+    if (details) beat();
+    throw err;
   } finally {
     clearInterval(timer);
   }

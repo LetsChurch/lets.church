@@ -9,6 +9,7 @@ export const DETERMINISTIC_LLM_FALLBACK_FAILURE =
 const DETERMINISTIC_FALLBACK_OUTCOMES: Record<string, true> = {
   guard_length_truncation: true,
   guard_silent_summarization: true,
+  guard_invalid_response: true,
 };
 
 /** The outcomes `isDeterministicFallbackOutcome` accepts. */

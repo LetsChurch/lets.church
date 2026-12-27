@@ -10,6 +10,7 @@
     "./donations": "./src/donations.ts",
     "./rate-limit": "./src/rate-limit.ts",
     "./request-ip": "./src/request-ip.ts",
+    "./singularize": "./src/singularize.ts",
     "./server/encrypted-payload": "./src/server/encrypted-payload.ts",
     "./server/encrypted-payload-types": "./src/server/encrypted-payload-types.ts",
     "./server/knn-vector": "./src/server/knn-vector.ts",

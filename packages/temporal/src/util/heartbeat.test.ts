@@ -46,6 +46,26 @@ describe('whileHeartbeating', () => {
     expect(heartbeat).toHaveBeenCalledTimes(1);
   });
 
+  it('records details, including what finished just before a failure', async () => {
+    const heartbeat = vi.fn();
+    vi.spyOn(Context, 'current').mockReturnValue({
+      heartbeat,
+      info: { heartbeatTimeoutMs: 4000 },
+    } as never);
+
+    const done: string[] = [];
+    await expect(
+      whileHeartbeating(
+        async () => {
+          done.push('first');
+          throw new Error('boom');
+        },
+        () => [...done],
+      ),
+    ).rejects.toThrow('boom');
+    expect(heartbeat.mock.calls).toEqual([[[]], [['first']]]);
+  });
+
   it('falls back to a 30s interval without a heartbeat timeout', async () => {
     vi.useFakeTimers();
     const heartbeat = vi.fn();

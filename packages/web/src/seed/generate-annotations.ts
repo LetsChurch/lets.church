@@ -13,7 +13,9 @@
 // The activity is a plain async function (no temporalio/activity runtime
 // dependency) so we can invoke it directly here, no Temporal workflow.
 
-import annotateTranscript from '@letschurch/temporal/activities/background/annotate-transcript';
+import { annotateUpload } from '@letschurch/temporal/activities/background/annotate-upload';
+import pRetry from 'p-retry';
+
 import { LLM_SEEDED_UPLOAD_IDS } from './llm-seed';
 
 let succeeded = 0;
@@ -24,7 +26,12 @@ for (const uploadId of LLM_SEEDED_UPLOAD_IDS) {
     // `force: true` so re-running this script after a prompt change
     // actually re-annotates; the activity's default idempotency check
     // would otherwise skip any upload that already has annotation rows.
-    const res = await annotateTranscript(uploadId, { force: true });
+    // Flex often answers 429, so retry, keeping the calls that finished.
+    const completed = new Map();
+    const res = await pRetry(
+      () => annotateUpload(uploadId, { force: true, completed }),
+      { retries: 5, minTimeout: 15_000 },
+    );
     console.log(
       `[annotate] ${uploadId} done (${res.paragraphs} paragraphs → ` +
         `${res.outline} outline + ${res.bible} bible + ${res.keyword} keyword, ` +

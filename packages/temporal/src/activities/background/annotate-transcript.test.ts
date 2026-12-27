@@ -21,9 +21,10 @@ vi.mock('../../util/llm', () => ({
 
 let buildAnnotationChatBody: typeof import('./annotate-transcript').buildAnnotationChatBody;
 let runAnnotation: typeof import('./annotate-transcript').runAnnotation;
+let resolveKeywordSpans: typeof import('./annotate-transcript').resolveKeywordSpans;
 
 beforeAll(async () => {
-  ({ buildAnnotationChatBody, runAnnotation } =
+  ({ buildAnnotationChatBody, resolveKeywordSpans, runAnnotation } =
     await import('./annotate-transcript'));
 });
 
@@ -254,5 +255,84 @@ describe('Bible annotation normalization', () => {
       result.annotations.filter((annotation) => annotation.kind === 'BIBLE'),
     ).toHaveLength(2);
     expect(result.stats.bible).toBe(2);
+  });
+});
+
+describe('keyword highlighting', () => {
+  it('tells a possessive from a verb', () => {
+    const text = "God's love: God loves you. The Holy Spirit's gifts.";
+    const { annotations } = resolveKeywordSpans(
+      ["God's love", 'Holy Spirit'],
+      [
+        {
+          id: 'p1',
+          order: 0,
+          text,
+          words: text.split(' ').map((word) => ({ word, start: 0, end: 0 })),
+        },
+      ],
+    );
+    expect(annotations.map((a) => [a.startWord, a.endWord])).toEqual([
+      [0, 2],
+      [6, 8],
+    ]);
+  });
+
+  it("doesn't take sons of God for the Son of God", () => {
+    const text = 'The Son of God makes us sons of God';
+    const { annotations } = resolveKeywordSpans(
+      ['Son of God'],
+      [
+        {
+          id: 'p1',
+          order: 0,
+          text,
+          words: text.split(' ').map((word) => ({ word, start: 0, end: 0 })),
+        },
+      ],
+    );
+    expect(annotations.map((a) => a.startWord)).toEqual([1]);
+  });
+
+  it('ignores quotation marks around a keyword', () => {
+    const text = "The 'Word of Faith' movement. Word of Faith teachers";
+    const { annotations } = resolveKeywordSpans(
+      ["'Word of Faith'"],
+      [
+        {
+          id: 'p1',
+          order: 0,
+          text,
+          words: text.split(' ').map((word) => ({ word, start: 0, end: 0 })),
+        },
+      ],
+    );
+    expect(annotations.map((a) => a.startWord)).toEqual([1, 5]);
+  });
+
+  it('covers singular and plural forms, at word boundaries', async () => {
+    const text = 'Idols and an idol are idolatry. IDOL!';
+    mocks.createChatCompletionTracked.mockResolvedValue({
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { content: text.replace('an idol', 'an [idol](#keyword)') },
+        },
+      ],
+      usage: { prompt_tokens: 10, completion_tokens: 20 },
+    });
+    const { annotations } = await runAnnotation(
+      [
+        {
+          id: 'p1',
+          order: 0,
+          text,
+          words: text.split(' ').map((word) => ({ word, start: 0, end: 0 })),
+        },
+      ],
+      { channelName: 'Test channel', title: null, description: null },
+      'openai/test-model',
+    );
+    expect(annotations.map((a) => a.startWord)).toEqual([0, 3, 6]);
   });
 });

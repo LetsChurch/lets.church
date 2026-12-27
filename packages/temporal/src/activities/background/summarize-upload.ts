@@ -9,9 +9,12 @@ import { and, asc, eq, isNotNull } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 import { z } from 'zod';
 
+import { asError } from '../../util/activity-error';
 import { whileHeartbeating } from '../../util/heartbeat';
 import {
   createChatCompletionTracked,
+  llmFailureOutcome,
+  recordLlmCall,
   SUMMARY_FALLBACK_MODEL,
   SUMMARY_MODEL,
 } from '../../util/llm';
@@ -344,6 +347,44 @@ export async function runSummary(
   };
 }
 
+// The admin failed-summaries list goes by an upload's latest `llm_call` of this
+// activity.
+const SUMMARIZE_ACTIVITY = 'summarizeUpload';
+
+/**
+ * End a run whose calls were recorded under another activity with a row of
+ * this one, so the list shows how it went.
+ */
+export async function recordSummaryRun(
+  uploadRecordId: string,
+  err?: unknown,
+): Promise<void> {
+  try {
+    await recordLlmCall({
+      model: SUMMARY_MODEL,
+      activity: SUMMARIZE_ACTIVITY,
+      uploadRecordId,
+      promptTokens: null,
+      completionTokens: null,
+      durationMs: 0,
+      outcome: err === undefined ? 'success' : llmFailureOutcome(err),
+      errorMessage: err === undefined ? null : asError(err).message,
+    });
+  } catch (error) {
+    // Only the list is affected.
+    moduleLogger.error(
+      { uploadRecordId, err: asError(error) },
+      'Failed to record how a summary run ended',
+    );
+  }
+}
+
+export type SummarizeUploadOptions = {
+  force?: boolean;
+  /** The `llm_call` activity to record calls under. */
+  activity?: string;
+};
+
 /**
  * Generate both a display summary and a search-optimized summary in a single
  * OpenRouter chat completion, then persist them to upload_record along with
@@ -358,7 +399,7 @@ export async function runSummary(
  */
 export default async function summarizeUpload(
   uploadRecordId: string,
-  options: { force?: boolean } = {},
+  options: SummarizeUploadOptions = {},
 ) {
   return whileHeartbeating(() =>
     summarizeUploadActivity(uploadRecordId, options),
@@ -367,7 +408,7 @@ export default async function summarizeUpload(
 
 async function summarizeUploadActivity(
   uploadRecordId: string,
-  options: { force?: boolean },
+  { force, activity = SUMMARIZE_ACTIVITY }: SummarizeUploadOptions,
 ) {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'summarizeUpload',
@@ -401,7 +442,7 @@ async function summarizeUploadActivity(
   // `sections` empty even though OUTLINE annotations now exist.
   const sectionInputs = await loadOutlineSectionsForSummary(uploadRecordId);
 
-  if (!options.force && upload.summary && upload.searchSummary) {
+  if (!force && upload.summary && upload.searchSummary) {
     // Skip when persisted section ids exactly match the current outline
     // set — same set both ways means a re-run wouldn't add information.
     // Mismatch (typically `outlines > 0 && sections === 0` after a
@@ -455,7 +496,7 @@ async function summarizeUploadActivity(
     SUMMARY_MODEL,
     {
       sections: sectionInputs,
-      tracking: { activity: 'summarizeUpload', uploadRecordId },
+      tracking: { activity, uploadRecordId },
       serviceTier: 'flex',
     },
   );
@@ -469,6 +510,8 @@ async function summarizeUploadActivity(
       summarizedAt: new Date(),
     })
     .where(eq(UploadRecord.id, uploadRecordId));
+
+  if (activity !== SUMMARIZE_ACTIVITY) await recordSummaryRun(uploadRecordId);
 
   activityLogger.info(
     `Saved summaries: display=${stats.summaryLength}ch, search=${stats.searchSummaryLength}ch, sections=${stats.sectionCount}`,

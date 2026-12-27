@@ -240,11 +240,10 @@ Snapshot-based seed (the default flow):
 Refreshing the snapshots (`just dump-llm-seed-data` against a freshly
 live-pipeline-seeded DB):
 
-- 1 OpenAI Flex chat completion per upload using the model configured by
-  `OPENROUTER_ANNOTATE_MODEL` (default `openai/gpt-6-luna`) —
-  ~$0.01–0.03 per upload. Annotate echoes the transcript back with inline
-  section headings and scripture/keyword annotations, so completion tokens
-  scale with transcript length.
+- About 1 OpenAI Flex chat completion per 8 paragraphs, plus one for headings
+  and keywords, using the model configured by `OPENROUTER_ANNOTATE_MODEL`
+  (default `openai/gpt-6-luna`) — ~$0.01 per upload. `ANNOTATE_STRATEGY`
+  picks cheaper ways to ask; see `docs/annotation-evaluation.md`.
 - 1 OpenAI Flex chat completion per upload using `OPENROUTER_SUMMARY_MODEL`
   (default `openai/gpt-6-luna`) — ~$0.005–0.01 per upload. Summarize consumes
   the outline + paragraphs and emits prose summary + searchSummary +
@@ -303,7 +302,7 @@ prompt changes.
 | `just generate-seed-annotations`                  | `Justfile`                                                                   |
 | Narrow summary bootstrap script                   | `packages/web/src/seed/generate-summaries.ts`                                |
 | `just generate-seed-summaries`                    | `Justfile`                                                                   |
-| Annotation pipeline activity                      | `packages/temporal/src/activities/background/annotate-transcript.ts`         |
+| Annotation pipeline activity                      | `packages/temporal/src/activities/background/annotate-upload.ts`             |
 | Bind mount of seed-data into web                  | `docker-compose.yml` (`web.volumes`)                                         |
 | LFS rule for snapshots                            | `.gitattributes` (`seed-data/llm/*.json filter=lfs …`)                       |
 | Storage activity (live pipeline)                  | `packages/temporal/src/activities/background/store-transcript-paragraphs.ts` |

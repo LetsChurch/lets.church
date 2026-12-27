@@ -21,11 +21,20 @@ export const FLEX_ACTIVITY_OPTIONS = {
 // The LLM activities heartbeat while they wait on the model, so a worker that
 // dies mid-call (a deploy replacing its pod) is noticed within minutes rather
 // than after the 75-minute ceiling.
-export const {
-  annotateTranscript: annotateTranscriptFlex,
-  summarizeUpload: summarizeUploadFlex,
-} = proxyActivities<typeof backgroundActivities>({
+export const { summarizeUpload: summarizeUploadFlex } = proxyActivities<
+  typeof backgroundActivities
+>({
   ...FLEX_ACTIVITY_OPTIONS,
+  heartbeatTimeout: '5 minutes',
+});
+
+// Annotating a long transcript makes several rounds of calls, each of which
+// Flex may take up to an hour over. Calls in flight at the ceiling are lost.
+export const { annotateTranscript: annotateTranscriptFlex } = proxyActivities<
+  typeof backgroundActivities
+>({
+  ...FLEX_ACTIVITY_OPTIONS,
+  startToCloseTimeout: '4 hours',
   heartbeatTimeout: '5 minutes',
 });
 

@@ -61,6 +61,16 @@ export function compactActivityError(err: unknown): unknown {
   return err;
 }
 
+/**
+ * For errors an activity logs or stores instead of throwing: always an Error,
+ * and of a reasonable size.
+ */
+export function asError(err: unknown): Error {
+  const error = err instanceof Error ? err : new Error(String(err));
+  compactActivityError(error);
+  return error;
+}
+
 type Next<I> = (input: I) => Promise<unknown>;
 
 /**

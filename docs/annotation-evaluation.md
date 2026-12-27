@@ -2,7 +2,40 @@
 
 ## Purpose
 
-The annotation activity (`packages/temporal/src/activities/background/annotate-transcript.ts`) sends transcripts directly to OpenAI and gets back a markdown-formatted version with section headings and inline scripture/keyword links. The `SYSTEM_PROMPT` constant in that file is the system prompt; changing it changes every uploaded transcript's annotations. Production runs against `openai/gpt-6-luna` with `reasoning_effort: 'high'` (`ANNOTATE_REASONING_EFFORT` in `packages/temporal/src/util/llm.ts`) and otherwise default sampling parameters. On a 235-sermon sample of real uploads, high effort beat the default on headings in a blind comparison, found nearly twice as many Scripture allusions at the same precision, and was refused by the content filter no more often, for about 35% more annotate cost. The content-filter fallback does not receive the reasoning effort. The admin eval page and model-matrix CLI route through OpenRouter so arbitrary models can be compared, and they send no reasoning effort, so a luna eval there reflects the default effort rather than production. Neither path sends `temperature`, because supported overrides vary by model.
+The annotation activity (`packages/temporal/src/activities/background/annotate-upload.ts`) finds a transcript's section headings, Scripture references and keywords with `openai/gpt-6-luna` on OpenAI Flex. How it asks is a strategy, set for new uploads by `ANNOTATE_STRATEGY`:
+
+| Strategy | Calls | References found (allusions) | Flex cost per sermon |
+| --- | --- | --- | --- |
+| `windows` (default) | One per 8 paragraphs for verses (medium effort), plus one for headings and keywords (medium effort) | 90% (81%) | about $0.0095 |
+| `whole-sermon` | One for verses (medium effort), plus one for headings and keywords (medium effort) | 84% (63%) | about $0.0035 |
+| `single-call` | One for everything (high effort) | 70% (27%) | about $0.003 |
+
+Measured in December 2026 on the 12 gold-set sermons (`just eval-scripture-refs`), with the deterministic layers merged in. Headings matched human-made chapters about as well with either split strategy as with `single-call`. To go back to the old behavior, set `ANNOTATE_STRATEGY=single-call` on the background worker and restart it; no code change is needed.
+
+- `windows` has the model echo eight paragraphs with links added, and shows it the paragraphs around them for context.
+- `whole-sermon` has it list each reference as a paragraph number, the exact words, and the verse. The code finds those words in the transcript, correcting a wrong paragraph number and dropping words that aren't there.
+- Both ask for headings as a paragraph number, that paragraph's opening words and a title, and for keywords as plain words. The code then highlights every occurrence of a keyword, matching singular and plural forms of its last word.
+- A failed call doesn't discard the others: finished calls are kept in the activity's heartbeat details, so a retry only repeats what failed. If the content filter refuses one window, only that window goes to the fallback model. If up to a quarter of the windows can't be annotated at all, the upload is saved without them; the deterministic layers still find the citations and quotations there.
+
+The split prompts are in `annotate-transcript-split.ts`. Everything below about evaluating the prompt describes `single-call`, whose `SYSTEM_PROMPT` is in `annotate-transcript.ts` and which the admin eval page and model-matrix CLI run. The split prompts reuse its section and Scripture-link rules, so changing those rules changes every strategy.
+
+### Re-annotating the archive
+
+Start it from **Redo Annotations** in the admin area (`/dashboard/admin/backfill-annotations`). The page shows how many uploads are left and roughly what they will cost, and follows, cancels and resumes the run. Try it on about 100 uploads first: that is the limit it suggests.
+
+It runs `backfillAnnotationsWorkflow` with `whole-sermon`, or with `windows` if you choose it. For each transcribed upload it annotates, rewrites the English translation when there is one, rewrites the summary and chapter descriptions (they are tied to the headings), and reindexes. At December 2026 prices `whole-sermon` costs about $0.003 for annotating plus $0.001 for the summary: roughly $360 for 92,000 uploads.
+
+- The start time (`since`) is when the split strategies went live, and can't be in the future. Only uploads transcribed before it are backfilled, and annotations made after it are kept, so better `windows` results aren't replaced.
+- It replaces every annotation of an upload, its summary and its English translation. It never changes transcript paragraphs, speaker names (`speaker_attribution`) or speaker labels (`speaker_paragraph_label`). Transcribing an upload again can lose the names and labels people set, so don't do that just to get new annotations.
+- Each upload is marked (`upload_record.annotations_backfilled_at`) once every step is done. Starting again with the same start time resumes a stopped run and retries the uploads that failed. The page fills in the last run's.
+- It runs at the lowest priority, two batches at a time, 20 uploads at once in each. The page doesn't offer `shards`, `concurrency` and `maxDiskPercent`; to change them, start the workflow from Temporal with the ID `backfill-annotations`, so the page still follows it. Each shard holds one background activity slot.
+- Flex often turns calls away when it is busy. Each upload is retried for about an hour, then logged, counted and skipped. When every upload in a batch fails that way, the whole batch waits and tries again, for several hours.
+- It pauses while OpenSearch disk usage is at or above `maxDiskPercent` (default 80), for the reason given in `docs/scripture-references.md`.
+- Its calls are recorded in `llm_call` as `backfillAnnotations` and `backfillSummaries`, so its cost can be told apart and the admin lists of failed annotations and summaries don't show uploads it is working on.
+
+### The `single-call` prompt
+
+The model gets the whole transcript and returns it as markdown with section headings and inline scripture/keyword links. The `SYSTEM_PROMPT` constant in `annotate-transcript.ts` is the system prompt. It runs with `reasoning_effort: 'high'` (`ANNOTATE_REASONING_EFFORT` in `packages/temporal/src/util/llm.ts`) and otherwise default sampling parameters. On a 235-sermon sample of real uploads, high effort beat the default on headings in a blind comparison, found nearly twice as many Scripture allusions at the same precision, and was refused by the content filter no more often, for about 35% more annotate cost. The content-filter fallback does not receive the reasoning effort. The admin eval page and model-matrix CLI route through OpenRouter so arbitrary models can be compared, and they send no reasoning effort, so a luna eval there reflects the default effort rather than production. Neither path sends `temperature`, because supported overrides vary by model.
 
 This document is the reference for evaluating that prompt — verifying that changes don't regress, and qualifying new candidate models before swapping them into the activity. Scripture references are also found by deterministic layers merged with the prompt's links; see `docs/scripture-references.md` for those and their gold-set eval (`just eval-scripture-refs`).
 
@@ -16,7 +49,7 @@ There are four evaluation surfaces:
 
 3. **Direct OpenRouter testing** with a local prompt file. Bypasses the production code so the prompt itself can be iterated freely. Use when changing the prompt.
 
-4. **`llm_call` audit log**. Every production + eval call lands here with `model`, `activity`, `upload_record_id`, token counts, computed cost, provider cost, `outcome` (`success` / `guard_length_truncation` / `guard_content_filter` / `guard_silent_summarization`), `error_message`, and `duration_ms`. Filter by `outcome != 'success'` to find pay-but-reject calls; aggregate by `(model, day)` for cost trends. Indices on `(model, created_at)`, `(activity, created_at)`, `(upload_record_id)` make those queries cheap.
+4. **`llm_call` audit log**. Every production + eval call lands here with `model`, `activity`, `upload_record_id`, token counts, computed cost, provider cost, `outcome` (`success` / `guard_length_truncation` / `guard_content_filter` / `guard_silent_summarization` / `guard_invalid_response`), `error_message`, and `duration_ms`. Filter by `outcome != 'success'` to find pay-but-reject calls; aggregate by `(model, day)` for cost trends. Indices on `(model, created_at)`, `(activity, created_at)`, `(upload_record_id)` make those queries cheap.
 
 ## Acceptance criteria
 
@@ -458,8 +491,11 @@ The summarize activity uses a live OpenRouter fallback configured by `OPENROUTER
 
 ## Reference
 
-- Production prompt: `packages/temporal/src/activities/background/annotate-transcript.ts` (`SYSTEM_PROMPT`)
-- Production/default eval runner: `packages/temporal/src/activities/background/annotate-transcript.ts` (`runAnnotation`)
+- Annotate activity (loads, stores, picks the strategy): `packages/temporal/src/activities/background/annotate-upload.ts`
+- Split prompts and parsing (`windows`, `whole-sermon`): `packages/temporal/src/activities/background/annotate-transcript-split.ts`
+- `single-call` prompt: `packages/temporal/src/activities/background/annotate-transcript.ts` (`SYSTEM_PROMPT`)
+- Archive backfill: `backfill-annotations.ts` in both `activities/background/` and `workflows/background/`
+- `single-call` and default eval runner: `packages/temporal/src/activities/background/annotate-transcript.ts` (`runAnnotation`)
 - Experimental span-edit eval runner: `packages/temporal/src/activities/background/annotate-transcript-edits.ts` (`runAnnotationEdits`)
 - Span-edit behavior regressions: `packages/temporal/src/activities/background/annotate-transcript-edits.test.ts`
 - Silent-summarization guard knobs: `SILENT_SUMMARY_FLOOR`, `CHARS_PER_TOKEN` (named exports in the same file, top of `runAnnotation`)

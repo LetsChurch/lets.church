@@ -2,7 +2,11 @@ import { ApplicationFailure } from '@temporalio/activity';
 import { DrizzleQueryError } from 'drizzle-orm';
 import { describe, expect, it } from 'vitest';
 
-import { compactActivityError, compactActivityErrors } from './activity-error';
+import {
+  asError,
+  compactActivityError,
+  compactActivityErrors,
+} from './activity-error';
 
 function pgError(message: string, code: string) {
   return Object.assign(new Error(message), { code, severity: 'ERROR' });
@@ -93,5 +97,14 @@ describe('compactActivityErrors interceptor', () => {
       }),
     ).rejects.toBe(err);
     expect(err.message.length).toBeLessThan(1_000);
+  });
+});
+
+describe('asError', () => {
+  it('wraps other values and trims errors', () => {
+    expect(asError('boom').message).toBe('boom');
+    const error = new DrizzleQueryError('insert', ['x'.repeat(1_000_000)]);
+    expect(asError(error)).toBe(error);
+    expect(error.message.length).toBeLessThan(1_000);
   });
 });

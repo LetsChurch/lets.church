@@ -1,11 +1,12 @@
 import {
-  stripWordPunctuation,
+  keywordLabel,
   type TranscriptParagraph,
 } from '@/components/transcript-paragraphs';
 
 // One detected keyword/phrase surfaced by the index.
 export type KeywordIndexEntry = {
-  // Lowercased text, used both to dedupe and as a stable React key.
+  // Lowercased text with plurals reduced, used both to dedupe and as a
+  // stable React key.
   key: string;
   // Display + search text, in the casing of its first occurrence.
   text: string;
@@ -14,7 +15,8 @@ export type KeywordIndexEntry = {
 // Aggregate all KEYWORD annotations across the transcript into a deduped,
 // alphabetically-ordered list of phrases — mirrors the per-paragraph
 // KEYWORD pills in transcript-paragraphs.tsx (same punctuation stripping,
-// same lowercase dedup key) so the index and inline highlights agree.
+// case-insensitive) so the index and inline highlights agree. A keyword
+// highlights its singular and plural forms alike, so they share one entry.
 // Returns [] when there are no paragraphs or no keyword annotations.
 export function buildKeywordIndex(
   paragraphs: ReadonlyArray<TranscriptParagraph> | null | undefined,
@@ -40,14 +42,9 @@ export function buildKeywordIndex(
         lo,
         Math.min(annotation.endWord, paragraph.words.length),
       );
-      const text = paragraph.words
-        .slice(lo, hi)
-        .map((w) => stripWordPunctuation(w.word))
-        .filter((w) => w.length > 0)
-        .join(' ');
+      const { key, text } = keywordLabel(paragraph.words.slice(lo, hi));
       if (text.length === 0) continue;
 
-      const key = text.toLowerCase();
       if (!byKey.has(key)) byKey.set(key, { key, text });
     }
   }

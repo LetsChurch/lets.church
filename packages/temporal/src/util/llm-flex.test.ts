@@ -1,7 +1,7 @@
 import { Context } from '@temporalio/activity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createChatCompletionTracked } from './llm';
+import { createChatCompletionTracked, llmFailureOutcome } from './llm';
 import { DETERMINISTIC_LLM_FALLBACK_FAILURE } from './llm-completion-guards';
 import { computeCost } from './llm-pricing';
 
@@ -467,6 +467,221 @@ describe('createChatCompletionTracked Flex processing', () => {
     });
     expect(mocks.chatCreate).toHaveBeenCalledOnce();
   });
+
+  describe('prompts OpenAI refuses outright', () => {
+    const refusal = Object.assign(new Error('Invalid prompt: flagged'), {
+      status: 400,
+      code: 'invalid_prompt',
+    });
+    const request = {
+      model: 'openai/gpt-6-luna',
+      messages: [],
+      tracking: { activity: 'annotateTranscript', uploadRecordId: 'upload' },
+    };
+
+    it('go to the fallback model', async () => {
+      mocks.chatCreate.mockRejectedValueOnce(refusal).mockResolvedValueOnce({
+        choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+      });
+      await createChatCompletionTracked({
+        ...request,
+        fallbackModel: 'anthropic/test-fallback',
+      });
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(2);
+      expect(mocks.updateSet).toHaveBeenCalledWith(
+        expect.objectContaining({ outcome: 'guard_content_filter' }),
+      );
+    });
+
+    const viaFallback = async (status: number, metadata: object) => {
+      mocks.chatCreate.mockRejectedValueOnce(refusal).mockRejectedValueOnce(
+        Object.assign(new Error('Forbidden'), {
+          status,
+          error: { code: status, metadata },
+        }),
+      );
+      return llmFailureOutcome(
+        await createChatCompletionTracked({
+          ...request,
+          fallbackModel: 'anthropic/test-fallback',
+        }).catch((err: unknown) => err),
+      );
+    };
+
+    it('are refused for good when the fallback rejects them too', async () => {
+      expect(await viaFallback(403, { flagged_input: 'x' })).toBe(
+        'guard_content_filter',
+      );
+      expect(
+        await viaFallback(400, { error_type: 'context_length_exceeded' }),
+      ).toBe('guard_content_filter');
+    });
+
+    it('are not repeated once both models refused them', async () => {
+      mocks.chatCreate.mockRejectedValueOnce(refusal).mockRejectedValueOnce(
+        Object.assign(new Error('Forbidden'), {
+          status: 403,
+          error: { code: 403, metadata: { error_type: 'refusal' } },
+        }),
+      );
+      await expect(
+        createChatCompletionTracked({
+          ...request,
+          fallbackModel: 'anthropic/test-fallback',
+          guardAttempts: 3,
+        }),
+      ).rejects.toMatchObject({ nonRetryable: true });
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(2);
+    });
+
+    it('recognizes a refusal in a 200 response without choices', async () => {
+      mocks.chatCreate.mockRejectedValueOnce(refusal).mockResolvedValueOnce({
+        error: { code: 403, metadata: { error_type: 'refusal' } },
+      });
+      await expect(
+        createChatCompletionTracked({
+          ...request,
+          fallbackModel: 'anthropic/test-fallback',
+        }),
+      ).rejects.toMatchObject({ nonRetryable: true });
+    });
+
+    it('are not refused when the OpenRouter budget is spent', async () => {
+      expect(
+        await viaFallback(403, { limit_source: 'openrouter_key_limit' }),
+      ).toBe('create_failed');
+    });
+
+    it('may work later when the fallback is only busy', async () => {
+      const busy = Object.assign(new Error('Busy'), { status: 429 });
+      mocks.chatCreate
+        .mockRejectedValueOnce(refusal)
+        .mockRejectedValueOnce(busy);
+      await expect(
+        createChatCompletionTracked({
+          ...request,
+          fallbackModel: 'anthropic/test-fallback',
+        }),
+      ).rejects.toBe(busy);
+    });
+
+    it('fail without one', async () => {
+      mocks.chatCreate.mockRejectedValue(refusal);
+      await expect(createChatCompletionTracked(request)).rejects.toBe(refusal);
+      expect(llmFailureOutcome(refusal)).toBe('guard_content_filter');
+    });
+
+    it("don't include other bad requests", async () => {
+      const badRequest = Object.assign(new Error('Bad'), { status: 400 });
+      mocks.chatCreate.mockRejectedValue(badRequest);
+      await expect(
+        createChatCompletionTracked({
+          ...request,
+          fallbackModel: 'anthropic/test-fallback',
+        }),
+      ).rejects.toBe(badRequest);
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('guardAttempts', () => {
+    const completion = (content: string) => ({
+      choices: [{ finish_reason: 'stop', message: { content } }],
+    });
+    const request = {
+      model: 'openai/gpt-6-luna',
+      messages: [],
+      guardAttempts: 3,
+      guards: (c: {
+        choices: Array<{ message: { content: string | null } }>;
+      }) =>
+        c.choices[0]?.message.content === 'good'
+          ? { outcome: 'success', errorMessage: null }
+          : { outcome: 'guard_invalid_response', errorMessage: 'bad output' },
+    };
+
+    it('retries bad output in place', async () => {
+      mocks.chatCreate
+        .mockResolvedValueOnce(completion('bad'))
+        .mockResolvedValueOnce(completion('good'));
+      await createChatCompletionTracked(request);
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(2);
+      expect(mocks.chatCreate.mock.calls[0]?.[0]).not.toHaveProperty(
+        'guardAttempts',
+      );
+    });
+
+    it('then fails non-retryably with the outcome', async () => {
+      mocks.chatCreate.mockResolvedValue(completion('bad'));
+      const error = await createChatCompletionTracked(request).catch(
+        (err: unknown) => err,
+      );
+      expect(error).toMatchObject({
+        type: DETERMINISTIC_LLM_FALLBACK_FAILURE,
+        nonRetryable: true,
+      });
+      expect(llmFailureOutcome(error)).toBe('guard_invalid_response');
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(3);
+    });
+
+    it("stops early once the activity's calls have failed too often", async () => {
+      vi.spyOn(Context, 'current').mockReturnValue({
+        info: { scheduledTimestampMs: 0 },
+        cancellationSignal: new AbortController().signal,
+      } as never);
+      mocks.guardFailures.mockResolvedValue([{ n: 12 }]);
+      mocks.chatCreate.mockResolvedValue(completion('bad'));
+      await expect(
+        createChatCompletionTracked({
+          ...request,
+          tracking: { activity: 'annotateTranscript', uploadRecordId: 'u' },
+        }),
+      ).rejects.toThrow('bad output');
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(1);
+      mocks.guardFailures.mockResolvedValue([{ n: 0 }]);
+      vi.restoreAllMocks();
+    });
+
+    it('counts an empty response as bad output', async () => {
+      mocks.chatCreate.mockResolvedValue(completion(''));
+      await expect(createChatCompletionTracked(request)).rejects.toMatchObject({
+        type: DETERMINISTIC_LLM_FALLBACK_FAILURE,
+      });
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(3);
+    });
+
+    it('treats a response without choices as a provider error', async () => {
+      mocks.chatCreate.mockResolvedValue({ error: { message: 'oops' } });
+      const error = await createChatCompletionTracked(request).catch(
+        (err: unknown) => err,
+      );
+      expect(String(error)).toContain('oops');
+      expect(llmFailureOutcome(error)).toBe('create_failed');
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves provider errors to Temporal', async () => {
+      mocks.chatCreate.mockRejectedValue(new Error('429'));
+      await expect(createChatCompletionTracked(request)).rejects.toThrow('429');
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it.each(['annotateTranscript', 'backfillAnnotations', 'touchUpTranscript'])(
+    'lets %s use Flex',
+    async (activity) => {
+      mocks.chatCreate.mockResolvedValue({
+        choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+      });
+      await createChatCompletionTracked({
+        model: 'openai/gpt-6-luna',
+        messages: [{ role: 'user', content: 'work' }],
+        service_tier: 'flex',
+        tracking: { activity },
+      });
+      expect(mocks.chatCreate).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('rejects Flex on user-facing tracked activities', async () => {
     await expect(

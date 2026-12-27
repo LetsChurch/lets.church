@@ -1,4 +1,5 @@
 import { normalizeSingleChapterRef } from '@letschurch/temporal/util/scripture/books';
+import { keywordKey } from '@letschurch/util/singularize';
 import { useStore } from '@nanostores/react';
 import {
   IconBible,
@@ -44,6 +45,26 @@ import { scrollToCenterWithin } from '@/util/scroll-container';
 // preserve case so brand names / proper nouns match downstream.
 export function stripWordPunctuation(word: string): string {
   return word.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}']+$/gu, '');
+}
+
+/**
+ * A highlighted keyword's display text, and a key that its singular, plural
+ * and possessive forms share (see `keywordKey`).
+ */
+export function keywordLabel(words: ReadonlyArray<{ word: string }>): {
+  key: string;
+  text: string;
+} {
+  const text = words
+    .map((w) => stripWordPunctuation(w.word))
+    .filter((w) => w.length > 0)
+    .join(' ')
+    // "Holy Spirit's work" highlights the keyword "Holy Spirit".
+    .replace(/['’]s?$/, '');
+  return {
+    key: keywordKey(text.toLowerCase().split(' ')).join(' '),
+    text,
+  };
 }
 
 // faster-whisper sometimes splits a hyphenated word into two timed tokens
@@ -198,12 +219,8 @@ function indexParagraph(paragraph: TranscriptParagraph): {
   // two distinct keyword phrases get distinct pills + hover targets.
   const chunks: Array<WordChunk> = rawChunks.map((c) => {
     if (c.annotation?.kind !== 'KEYWORD') return c;
-    const spanText = paragraph.words
-      .slice(c.startIdx, c.endIdx)
-      .map((w) => stripWordPunctuation(w.word))
-      .filter((w) => w.length > 0)
-      .join(' ');
-    return { ...c, key: `KEYWORD:${spanText.toLowerCase()}` };
+    const { key } = keywordLabel(paragraph.words.slice(c.startIdx, c.endIdx));
+    return { ...c, key: `KEYWORD:${key}` };
   });
 
   // Deduplicate chunks into pills, preserving first-occurrence order.
@@ -218,13 +235,11 @@ function indexParagraph(paragraph: TranscriptParagraph): {
       pills.push({ kind: 'BIBLE', key: c.key, ref: formatBibleRef(meta), url });
       seen.add(c.key);
     } else if (c.annotation.kind === 'KEYWORD') {
-      const spanText = paragraph.words
-        .slice(c.startIdx, c.endIdx)
-        .map((w) => stripWordPunctuation(w.word))
-        .filter((w) => w.length > 0)
-        .join(' ');
-      if (spanText.length === 0) continue;
-      pills.push({ kind: 'KEYWORD', key: c.key, text: spanText });
+      const { text } = keywordLabel(
+        paragraph.words.slice(c.startIdx, c.endIdx),
+      );
+      if (text.length === 0) continue;
+      pills.push({ kind: 'KEYWORD', key: c.key, text });
       seen.add(c.key);
     }
   }

@@ -10,14 +10,15 @@ lets.bible's "sermons on this verse") come from layers merged in
 | Explicit | Spoken citations: "Romans 8:28", "Second Timothy 1 .5", "Jude, verse three", "2 Timothy 3, 14 through 17", "the book of Jude" | `explicit.ts` |
 | Implied | Book-implied mentions: "in verse 17", "verses 18 and 19", "chapter 4, verses 1 through 13", "10 .19", resolved against the passage just cited or the sermon's primary passage (from its title/description) | `implied.ts` |
 | Quote | Uncited quotations, matched against KJV/WEB/BSB verse text | `quotes.ts` |
-| LLM | The annotate prompt's `#bible` links — the only source of allusions | `annotate-transcript.ts` |
+| LLM | The annotate prompts' references — the only source of allusions | `annotate-transcript-split.ts`, `annotate-transcript.ts` |
 | Versification | Pins single-chapter books to chapter 1 (`{Jude, verse 3}` → Jude 1:3) and drops chapters/verses that don't exist | `versification.ts`, `books.ts` |
 
 `augmentBibleAnnotations` runs every layer and merges overlapping candidates:
 compatible references (same passage, or one inside the other) fold into the
 most specific one; conflicting ones go to the higher layer — explicit, then
-LLM, then implied, then quote. Both `runAnnotation` (production) and
-`runAnnotationEdits` (eval-only) apply it, so admin evals score the same merged
+LLM, then implied, then quote. `runSplitAnnotation` (production), `runAnnotation`
+(`ANNOTATE_STRATEGY=single-call`, and evals) and `runAnnotationEdits` (evals
+only) apply it, so admin evals score the same merged
 output production writes — except that the web bundle doesn't ship the verse
 text, so evals run there skip the quote layer (see below).
 

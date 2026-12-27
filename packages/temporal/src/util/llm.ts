@@ -10,6 +10,7 @@ import {
   getBuiltInCompletionGuard,
   type GuardOutcome,
   isDeterministicFallbackOutcome,
+  isDeterministicLlmFallbackFailure,
 } from './llm-completion-guards';
 import { computeCost } from './llm-pricing';
 import logger from './logger';
@@ -38,6 +39,13 @@ const env = z
     // stay at the provider default because supported overrides vary by model.
     OPENROUTER_ANNOTATE_MODEL:
       openaiProductionModel.default('openai/gpt-6-luna'),
+    // How annotation divides the work (see annotate-transcript-split.ts):
+    // `windows` finds verses eight paragraphs at a time, `whole-sermon` in
+    // one pass over the transcript, and both list chapters and keywords in a
+    // second, cheap call. `single-call` is the original one-call prompt.
+    ANNOTATE_STRATEGY: z
+      .enum(['windows', 'whole-sermon', 'single-call'])
+      .default('windows'),
     // Live OpenRouter fallback for annotations rejected by OpenAI's content
     // classifier. Empty disables the fallback.
     OPENROUTER_ANNOTATE_FALLBACK_MODEL: z
@@ -69,7 +77,10 @@ export const openaiClient = new OpenAI({
 });
 const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   annotateTranscript: true,
+  backfillAnnotations: true,
+  backfillSummaries: true,
   summarizeUpload: true,
+  touchUpTranscript: true,
   translateTranscript: true,
   translateUploadMetadata: true,
   judgeUploadModeration: true,
@@ -138,7 +149,10 @@ export function stripOpenaiPrefix(model: string): string {
 export const SUMMARY_MODEL = env.OPENROUTER_SUMMARY_MODEL;
 export const ANNOTATE_MODEL = env.OPENROUTER_ANNOTATE_MODEL;
 export const MODERATION_MODEL = env.OPENROUTER_MODERATION_MODEL;
-// Tuned for gpt-6-luna: on a 235-sermon sample, high effort improved headings
+export const ANNOTATE_STRATEGY = env.ANNOTATE_STRATEGY;
+export type AnnotateStrategy = typeof ANNOTATE_STRATEGY;
+// The `single-call` strategy's effort; the split strategies set their own per
+// call. Tuned for gpt-6-luna: on a 235-sermon sample, high effort improved headings
 // and nearly doubled Scripture-allusion recall at the same precision and
 // content-filter rate, for ~35% more annotate cost. Revisit when
 // ANNOTATE_MODEL changes; non-reasoning models reject the parameter.
@@ -370,6 +384,8 @@ async function settleStartedLlmCall(
  *   - `finish_reason === 'length'`            → `guard_length_truncation`
  *   - `finish_reason === 'content_filter'`    → `guard_content_filter`
  *   - empty `choices[0].message.content`      → `guard_empty_content`
+ *   - OpenAI refuses the prompt itself (400 `invalid_prompt`)
+ *                                             → `guard_content_filter`
  *   - `llm.chat.completions.create` throws    → `create_failed` (token
  *     counts are null because the SDK doesn't expose usage on a throw,
  *     but a row still lands so the failure shows up in audit
@@ -410,12 +426,27 @@ export type CreateTrackedChatCompletionArgs =
      * attempts lands. Set to null/undefined to disable fallback (the
      * wrapper throws `guard_content_filter` as before).
      *
-     * Only `content_filter` triggers the fallback — `length`,
+     * A prompt OpenAI refuses outright (HTTP 400 `invalid_prompt`) counts as
+     * filtered too. Nothing else triggers the fallback — `length`,
      * `empty_content`, and activity-specific guards are different
      * problems (prompt too big, broken response) and shouldn't silently
      * switch models.
      */
     fallbackModel?: string | null;
+    /**
+     * For an activity that makes several calls for one upload: retry this
+     * call here, up to this many attempts in total, when its output is
+     * truncated, incomplete, empty or malformed, then fail non-retryably. Without
+     * it, such failures are counted across all of the activity's calls (see
+     * `repeatedGuardFailures`), so one-off failures of different calls would
+     * add up to a permanent one.
+     */
+    guardAttempts?: number;
+    /**
+     * With `guardAttempts`: stop retrying in place once this many of the
+     * activity's calls failed that way, across its attempts. Default 12.
+     */
+    guardFailureBudget?: number;
     /**
      * Which provider to call. `'openai'` (default) hits OpenAI directly: the
      * `openai/` prefix is stripped from `model` and no OpenRouter body extras
@@ -434,9 +465,86 @@ export type CreateTrackedChatCompletionArgs =
   };
 
 export async function createChatCompletionTracked(
-  args: CreateTrackedChatCompletionArgs,
+  allArgs: CreateTrackedChatCompletionArgs,
 ): Promise<OpenAI.ChatCompletion> {
-  return createChatCompletionTrackedAttempt(args, false);
+  const { guardFailureBudget: budget = MAX_BILLED_GUARD_FAILURES, ...args } =
+    allArgs;
+  const attempts = args.guardAttempts ?? 1;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await createChatCompletionTrackedAttempt(args, false);
+    } catch (err) {
+      if (
+        attempt >= attempts ||
+        !isDeterministicLlmFallbackFailure(err) ||
+        llmFailureOutcome(err) === 'guard_content_filter' ||
+        (await repeatedGuardFailures(args.tracking)) >= budget
+      ) {
+        throw err;
+      }
+    }
+  }
+}
+
+/** A completion rejected by a guard; `outcome` is its `llm_call` outcome. */
+export class LlmGuardError extends Error {
+  override name = 'LlmGuardError';
+  constructor(
+    message: string,
+    readonly outcome: string,
+  ) {
+    super(message);
+  }
+}
+
+/** The `llm_call` outcome an error from a tracked call was recorded with. */
+export function llmFailureOutcome(err: unknown): string {
+  if (err instanceof LlmGuardError) return err.outcome;
+  if (err instanceof ApplicationFailure) {
+    const detail = err.details?.[0];
+    if (detail && typeof detail === 'object' && 'outcome' in detail) {
+      return String(detail.outcome);
+    }
+  }
+  return isPromptRefusal(err) ? 'guard_content_filter' : 'create_failed';
+}
+
+// OpenAI's input-side content filter rejects the request instead of returning
+// a completion with finish_reason=content_filter. Retrying the same prompt
+// mostly fails the same way.
+function isPromptRefusal(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    'status' in err &&
+    err.status === 400 &&
+    'code' in err &&
+    err.code === 'invalid_prompt'
+  );
+}
+
+// `guardAttempts` starts over with each activity attempt, so also stop retrying
+// once this many of the activity's calls were billed and thrown away: more
+// than one-off failures of different calls add up to.
+const MAX_BILLED_GUARD_FAILURES = 12;
+
+// Whether OpenRouter's error is about the prompt. The status can't tell: a 403
+// is also what a spent budget gets. See
+// https://openrouter.ai/docs/api_reference/errors-and-debugging.md
+const REJECTED_PROMPT_ERROR_TYPES: unknown[] = [
+  'content_policy_violation',
+  'refusal',
+  'context_length_exceeded',
+];
+
+function isRejectedPrompt(err: unknown): err is Error {
+  if (!(err instanceof Error && 'error' in err)) return false;
+  const { metadata } = (err.error ?? {}) as {
+    metadata?: { error_type?: unknown; flagged_input?: unknown };
+  };
+  return (
+    metadata?.flagged_input !== undefined ||
+    REJECTED_PROMPT_ERROR_TYPES.includes(metadata?.error_type)
+  );
 }
 
 // Output-cap/completeness failures of one activity (across its retries) before
@@ -517,6 +625,7 @@ async function createChatCompletionTrackedAttempt(
     tracking,
     guards,
     fallbackModel,
+    guardAttempts,
     via = 'openai',
     service_tier: serviceTier,
     signal: requestSignal,
@@ -569,6 +678,42 @@ async function createChatCompletionTrackedAttempt(
   // cancellation (e.g. the upload was deleted) aborts the request instead of
   // waiting up to an hour for it.
   const signal = requestSignal ?? activityCancellationSignal();
+  // A provider content-filter rejection gets one different-model fallback.
+  // The recursive call is marked so it disables SDK retries.
+  const runFallback = async (model: string) => {
+    // Reasoning effort is tuned for the primary model; the fallback keeps
+    // its provider default.
+    const { reasoning_effort: _primaryEffort, ...fallbackArgs } = createArgs;
+    const call = createChatCompletionTrackedAttempt(
+      {
+        ...fallbackArgs,
+        model,
+        via: 'openrouter',
+        tracking,
+        guards,
+        guardAttempts,
+        fallbackModel: null,
+        signal: requestSignal,
+      },
+      true,
+      t0,
+    );
+    return call.catch((err: unknown) => {
+      // Neither model takes this prompt, so don't let Temporal repeat both
+      // calls for days.
+      if (
+        isRejectedPrompt(err) ||
+        (err instanceof LlmGuardError && err.outcome === 'guard_content_filter')
+      ) {
+        throw ApplicationFailure.nonRetryable(
+          `Refused by both models: ${err.message}`,
+          DETERMINISTIC_LLM_FALLBACK_FAILURE,
+          { model, outcome: 'guard_content_filter' },
+        );
+      }
+      throw err;
+    });
+  };
   let completion: OpenAI.ChatCompletion;
   try {
     completion = await client.chat.completions.create(requestBody, {
@@ -602,6 +747,16 @@ async function createChatCompletionTrackedAttempt(
           : {}),
       ...(signal ? { signal } : {}),
     });
+    // OpenRouter can answer 200 with an error body and no `choices`.
+    if (!completion.choices) {
+      throw Object.assign(
+        new Error(
+          `Provider returned no choices: ${JSON.stringify(completion).slice(0, 500)}`,
+        ),
+        // Where the SDK puts an error body, for `isRejectedPrompt`.
+        { error: (completion as { error?: unknown }).error },
+      );
+    }
   } catch (err) {
     await settleStartedLlmCall(startedCall, {
       promptTokens: null,
@@ -610,12 +765,19 @@ async function createChatCompletionTrackedAttempt(
       durationMs: Date.now() - t0,
       finishReason: null,
       // A caller's or activity's cancellation isn't a provider failure.
-      outcome: signal?.aborted ? 'cancelled' : 'create_failed',
+      outcome: signal?.aborted
+        ? 'cancelled'
+        : isPromptRefusal(err)
+          ? 'guard_content_filter'
+          : 'create_failed',
       errorMessage: err instanceof Error ? err.message : String(err),
     });
     // The SDK reports an abort as a plain error; rethrow the activity's
     // cancellation so Temporal records the activity as cancelled, not failed.
     if (signal?.aborted) throw signal.reason ?? err;
+    if (fallbackModel && isPromptRefusal(err)) {
+      return runFallback(fallbackModel);
+    }
     throw err;
   }
 
@@ -658,35 +820,20 @@ async function createChatCompletionTrackedAttempt(
   });
 
   if (result.errorMessage) {
-    // A provider content-filter rejection gets one different-model fallback.
-    // The recursive call is marked so it disables SDK retries.
     if (result.outcome === 'guard_content_filter' && fallbackModel) {
-      // Reasoning effort is tuned for the primary model; the fallback keeps
-      // its provider default.
-      const { reasoning_effort: _primaryEffort, ...fallbackArgs } = createArgs;
-      return createChatCompletionTrackedAttempt(
-        {
-          ...fallbackArgs,
-          model: fallbackModel,
-          via: 'openrouter',
-          tracking,
-          guards,
-          fallbackModel: null,
-          signal: requestSignal,
-        },
-        true,
-        t0,
-      );
+      return runFallback(fallbackModel);
     }
     // Output-cap/completeness failures mostly repeat for the same prompt, but
     // can vary run to run, so allow a couple of retries before failing
     // non-retryably. Retrying them durably (Flex retries for 3 days)
     // otherwise just burns tokens, as one 5.7-hour sermon did 118 times.
     if (
-      isDeterministicFallbackOutcome(result.outcome) &&
-      (isFallbackAttempt ||
-        (await repeatedGuardFailures(tracking)) >=
-          DETERMINISTIC_GUARD_MAX_FAILURES)
+      guardAttempts !== undefined
+        ? result.outcome !== 'guard_content_filter'
+        : isDeterministicFallbackOutcome(result.outcome) &&
+          (isFallbackAttempt ||
+            (await repeatedGuardFailures(tracking)) >=
+              DETERMINISTIC_GUARD_MAX_FAILURES)
     ) {
       throw ApplicationFailure.nonRetryable(
         result.errorMessage,
@@ -694,7 +841,7 @@ async function createChatCompletionTrackedAttempt(
         { model: createArgs.model, outcome: result.outcome },
       );
     }
-    throw new Error(result.errorMessage);
+    throw new LlmGuardError(result.errorMessage, result.outcome);
   }
 
   return completion;
