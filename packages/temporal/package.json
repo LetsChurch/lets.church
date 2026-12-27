@@ -32,6 +32,7 @@
     "./util/llm-pricing": "./src/util/llm-pricing.ts",
     "./util/scripture": "./src/util/scripture/index.ts",
     "./util/scripture/books": "./src/util/scripture/books.ts",
+    "./util/retranscribe-selection": "./src/util/retranscribe-selection.ts",
     "./util/transcript-records": "./src/util/transcript-records.ts",
     "./util/transcript-engine": "./src/util/transcript-engine.ts",
     "./util/study-guide": "./src/util/study-guide.ts",

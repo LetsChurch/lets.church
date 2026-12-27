@@ -71,6 +71,19 @@ beforeEach(() => {
 });
 
 describe('cancelUploadProcessing', () => {
+  test('cancels whatever is replacing the transcript', async () => {
+    for (const name of [
+      'retranscribeUpload',
+      'annotateRetranscription',
+      'reprocessUpload',
+      'restoreTranscript',
+    ]) {
+      mocks.workflows.set(`${name}:upload-1`, ['CANCELED']);
+    }
+    await cancelUploadProcessing('upload-1');
+    expect(mocks.cancelled).toHaveLength(4);
+  });
+
   test('cancels processMedia and backup, waiting until they close', async () => {
     mocks.workflows.set('processMedia:upload-1/key', [
       'RUNNING',

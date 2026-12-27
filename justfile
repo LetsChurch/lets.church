@@ -350,6 +350,25 @@ backfill-scripture-refs:
 backfill-storyboards:
   just temporal workflow start --task-queue background --type backfillStoryboardsWorkflow --workflow-id backfill-storyboards --input '{}'
 
+# Replace existing transcripts with Transcribe 2's, or see what would happen.
+# The admin's Retranscribe page starts the same workflow and shows its results.
+# Modes: reconcile (keep the annotations), whole-sermon (keep the paragraphs,
+# annotate again), full (the whole pipeline), touch-up (keep Whisper's words, correct
+# them, annotate again). See docs/cohere-transcribe-2-migration.md.
+# full keeps the speakers of uploads where people named one. WARNING: with
+# "keepSpeakers":"none" it removes the names. The admin page lists whose, before
+# it starts; this command doesn't.
+#   just retranscribe '{"mode":"reconcile","scope":{"kind":"all"},"dryRun":true,"limit":50}'
+#   just retranscribe '{"mode":"full","scope":{"kind":"channel","channelId":"..."}}'
+# (These call the script themselves: `just temporal` would lose the quotes.)
+retranscribe input:
+  scripts/dev-env.sh temporal workflow start --task-queue background --type retranscribeWorkflow --workflow-id retranscribe --input {{quote(input)}}
+
+# Put back the Whisper transcript, annotations and summary an upload had before
+# it was retranscribed.
+restore-transcript upload_id:
+  scripts/dev-env.sh temporal workflow start --task-queue background --type restoreTranscriptWorkflow --workflow-id {{quote("restoreTranscript:" + upload_id)}} --input {{quote('"' + upload_id + '"')}}
+
 # Re-run the summarize activity against the LLM-seeded uploads using whatever
 # OUTLINE annotations are currently in the DB, then re-embed the resulting
 # summary + searchSummary. Use this when the summarize prompt changes (e.g.

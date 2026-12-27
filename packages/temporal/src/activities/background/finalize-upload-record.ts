@@ -1,6 +1,13 @@
 import { db, UploadRecord } from '@letschurch/db';
 import { eq, sql } from 'drizzle-orm';
 
+import { cancelWorkflow } from '../../util/workflow-running';
+import {
+  makeAnnotateRetranscriptionWorkflowId,
+  makeReprocessUploadWorkflowId,
+  makeRetranscribeUploadWorkflowId,
+} from '../../workflow-ids';
+
 export default async function finalizeUploadRecord(
   uploadRecordId: string,
   userId: string,
@@ -19,4 +26,13 @@ export default async function finalizeUploadRecord(
       updatedAt: new Date(),
     })
     .where(eq(UploadRecord.id, uploadRecordId));
+  // Anything redoing the upload's transcript is working on the file this one
+  // replaces, at a priority so low that it could finish after the new file.
+  for (const id of [
+    makeRetranscribeUploadWorkflowId(uploadRecordId),
+    makeAnnotateRetranscriptionWorkflowId(uploadRecordId),
+    makeReprocessUploadWorkflowId(uploadRecordId),
+  ]) {
+    await cancelWorkflow(id);
+  }
 }

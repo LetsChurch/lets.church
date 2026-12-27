@@ -23,6 +23,11 @@ import {
 
 import type { ReprocessScope } from '../../reprocess-scope';
 import logger from '../../util/logger';
+import { isWorkflowRunning } from '../../util/workflow-running';
+import {
+  makeRestoreTranscriptWorkflowId,
+  makeRetranscribeUploadWorkflowId,
+} from '../../workflow-ids';
 
 const moduleLogger = logger.child({
   module: 'activities/background/get-reprocess-batch',
@@ -199,7 +204,21 @@ export async function getReprocessBatch(
           id: lastRow.id,
         })
       : null;
-  const items = slicedRows.map(({ createdAt: _c, ...rest }) => rest);
+  // Transcribing one that's being retranscribed or restored would replace its transcript
+  // under the steps still working on it.
+  const busy =
+    filters?.processingScope === 'transcode'
+      ? []
+      : await Promise.all(
+          slicedRows.map(
+            async ({ id }) =>
+              (await isWorkflowRunning(makeRetranscribeUploadWorkflowId(id))) ||
+              (await isWorkflowRunning(makeRestoreTranscriptWorkflowId(id))),
+          ),
+        );
+  const items = slicedRows
+    .filter((_, i) => !busy[i])
+    .map(({ createdAt: _c, ...rest }) => rest);
 
   moduleLogger.info(
     `Reprocess batch fetched: found=${items.length} hasMore=${hasMore}`,

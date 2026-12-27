@@ -169,6 +169,22 @@ export function makeReprocessUploadWorkflowId(uploadRecordId: string) {
   return `reprocessUpload:${uploadRecordId}`;
 }
 
+// One retranscription at a time: two could pick the same upload.
+export const RETRANSCRIBE_WORKFLOW_ID = 'retranscribe';
+
+export function makeRetranscribeUploadWorkflowId(uploadRecordId: string) {
+  return `retranscribeUpload:${uploadRecordId}`;
+}
+
+/** The annotating child of a `whole-sermon` retranscription. */
+export function makeAnnotateRetranscriptionWorkflowId(uploadRecordId: string) {
+  return `annotateRetranscription:${uploadRecordId}`;
+}
+
+export function makeRestoreTranscriptWorkflowId(uploadRecordId: string) {
+  return `restoreTranscript:${uploadRecordId}`;
+}
+
 // Storage audit workflows
 // `INGEST:<location>` / `PUBLIC:<location>` per storage location, plus the
 // single backup bucket. Bare 'INGEST' / 'PUBLIC' only appear in audits started

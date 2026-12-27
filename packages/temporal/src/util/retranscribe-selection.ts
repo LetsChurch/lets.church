@@ -1,0 +1,232 @@
+import {
+  Channel,
+  db,
+  Retranscription,
+  TranscriptParagraph,
+  UploadRecord,
+} from '@letschurch/db';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  exists,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  notExists,
+  or,
+  sql,
+} from 'drizzle-orm';
+
+import {
+  type RetranscribeMode,
+  TOUCH_UP_LANGUAGES,
+  COHERE_TRANSCRIBE_2,
+  WHISPER,
+} from './transcript-engine';
+
+// Which uploads a retranscription run picks, and in what order. Apart from the
+// activities so the admin page can say what a run would touch before it starts.
+
+/** Why a run closed an upload it had picked and may never have started. */
+export const CANCELLED = 'cancelled';
+export const STOPPED = 'the run was stopped';
+
+export type RetranscribeScope =
+  | { kind: 'all' }
+  | { kind: 'channel'; channelId: string }
+  /** Named uploads, whatever their language and current engine. */
+  | { kind: 'uploads'; uploadRecordIds: string[] };
+
+export type RetranscribeSelection = {
+  runId: string;
+  mode: RetranscribeMode;
+  dryRun: boolean;
+  scope: RetranscribeScope;
+  /**
+   * ISO 639-1 codes to include, by the language on record. `touch-up` goes by
+   * its own list instead.
+   */
+  languages: string[];
+};
+
+const effectiveLanguage = sql<
+  string | null
+>`lower(coalesce(${UploadRecord.languageOverride}, ${UploadRecord.transcriptLanguage}))`;
+
+/**
+ * Whether the transcript and the HLS audio are of the upload's current file.
+ * They stay the old file's while a replacement is processed, and if that fails.
+ * A failed reprocess of the same file clears the transcribing times, but the
+ * summary still says when there was a transcript.
+ */
+export const isOfCurrentFile = sql<boolean>`(${UploadRecord.uploadFinalizedAt} is null or (
+  ${UploadRecord.transcodingFinishedAt} >= ${UploadRecord.uploadFinalizedAt}
+  and greatest(${UploadRecord.transcribingFinishedAt}, ${UploadRecord.summarizedAt}) >= ${UploadRecord.uploadFinalizedAt}
+)) is true`;
+
+/**
+ * Whether a `reconcile` or `whole-sermon` run has put new words in the upload's
+ * paragraphs since they were made. True while the rest of that run is still to
+ * come, or if it failed: the stats are stored with the words.
+ */
+export async function hasReplacedWords(
+  uploadRecordId: string,
+): Promise<boolean> {
+  const runs = await db
+    .select({ id: Retranscription.id })
+    .from(Retranscription)
+    .innerJoin(
+      UploadRecord,
+      eq(UploadRecord.id, Retranscription.uploadRecordId),
+    )
+    .where(
+      and(
+        eq(UploadRecord.id, uploadRecordId),
+        eq(UploadRecord.transcriptEngine, COHERE_TRANSCRIBE_2),
+        eq(Retranscription.dryRun, false),
+        inArray(Retranscription.mode, ['reconcile', 'whole-sermon']),
+        inArray(Retranscription.status, ['running', 'done', 'failed']),
+        isNotNull(Retranscription.stats),
+        or(
+          isNull(UploadRecord.transcribingFinishedAt),
+          gte(Retranscription.startedAt, UploadRecord.transcribingFinishedAt),
+        ),
+      ),
+    )
+    .limit(1);
+  return runs.length > 0;
+}
+
+/** Whisper transcripts that get touched up and haven't been by an earlier run. */
+const needsTouchUp = () =>
+  and(
+    inArray(
+      sql`lower(${UploadRecord.transcriptLanguage})`,
+      TOUCH_UP_LANGUAGES[WHISPER],
+    ),
+    // One transcribed again since was touched up then, unless that failed.
+    notExists(
+      db
+        .select({ one: sql`1` })
+        .from(Retranscription)
+        .where(
+          and(
+            eq(Retranscription.uploadRecordId, UploadRecord.id),
+            eq(Retranscription.mode, 'touch-up'),
+            eq(Retranscription.status, 'done'),
+            or(
+              isNull(UploadRecord.transcribingFinishedAt),
+              gte(
+                Retranscription.startedAt,
+                UploadRecord.transcribingFinishedAt,
+              ),
+            ),
+          ),
+        ),
+    ),
+  );
+
+/** Uploads the run can still pick: transcribed, and not on Transcribe 2. */
+export function eligible({
+  runId,
+  mode,
+  scope,
+  languages,
+}: Pick<RetranscribeSelection, 'mode' | 'scope' | 'languages'> & {
+  /** Leave out what this run has already picked. */
+  runId?: string;
+}) {
+  return and(
+    isNull(UploadRecord.deletedAt),
+    isNull(UploadRecord.storageMoveId),
+    isNotNull(UploadRecord.finalizedUploadKey),
+    // Touching up leaves the words to Whisper.
+    mode === 'touch-up' ? undefined : eq(Channel.alwaysWhisper, false),
+    isNull(Channel.deletedAt),
+    scope.kind === 'uploads'
+      ? inArray(UploadRecord.id, scope.uploadRecordIds)
+      : and(
+          scope.kind === 'channel'
+            ? eq(UploadRecord.channelId, scope.channelId)
+            : undefined,
+          isOfCurrentFile,
+          sql`${UploadRecord.transcriptEngine} is distinct from ${COHERE_TRANSCRIBE_2}`,
+          mode === 'touch-up'
+            ? needsTouchUp()
+            : or(
+                inArray(effectiveLanguage, languages),
+                and(
+                  isNull(UploadRecord.languageOverride),
+                  isNull(UploadRecord.transcriptLanguage),
+                ),
+              ),
+          // Someone preferred Whisper's for this file.
+          notExists(
+            db
+              .select({ one: sql`1` })
+              .from(Retranscription)
+              .where(
+                and(
+                  eq(Retranscription.uploadRecordId, UploadRecord.id),
+                  eq(Retranscription.status, 'restored'),
+                  or(
+                    isNull(UploadRecord.uploadFinalizedAt),
+                    gte(
+                      Retranscription.startedAt,
+                      UploadRecord.uploadFinalizedAt,
+                    ),
+                  ),
+                ),
+              ),
+          ),
+        ),
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(TranscriptParagraph)
+        .where(eq(TranscriptParagraph.uploadRecordId, UploadRecord.id)),
+    ),
+    runId === undefined
+      ? undefined
+      : notExists(
+          db
+            .select({ one: sql`1` })
+            .from(Retranscription)
+            .where(
+              and(
+                eq(Retranscription.runId, runId),
+                eq(Retranscription.uploadRecordId, UploadRecord.id),
+              ),
+            ),
+        ),
+  );
+}
+
+/**
+ * The most popular first, but after all others the ones an earlier run already
+ * tried and couldn't do. Runs with a limit would otherwise pick those same ones
+ * forever.
+ */
+export const pickOrder = () => [
+  asc(
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(Retranscription)
+        .where(
+          and(
+            eq(Retranscription.uploadRecordId, UploadRecord.id),
+            eq(Retranscription.dryRun, false),
+            inArray(Retranscription.status, ['held_back', 'failed']),
+            // Claimed, and perhaps never started.
+            sql`coalesce(${Retranscription.reason}, '') not in (${CANCELLED}, ${STOPPED})`,
+          ),
+        ),
+    ),
+  ),
+  desc(UploadRecord.score),
+  asc(UploadRecord.id),
+];

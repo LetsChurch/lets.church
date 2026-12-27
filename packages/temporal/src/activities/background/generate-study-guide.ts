@@ -447,7 +447,8 @@ type Database = Pick<typeof db, 'select'>;
 
 /**
  * What the guide was built from: the summary's timestamp (reset when the
- * transcript is replaced) and the annotations' count and newest write (a
+ * transcript is replaced), the transcript's text (retranscribing can change it
+ * and keep the rest), and the annotations' count and newest write (a
  * rewrite inserts fresh rows; a backfill may only delete some). A change while the LLM call runs means the guide
  * describes data that's gone.
  */
@@ -458,6 +459,11 @@ async function sourceStamp(
   const [row] = await conn
     .select({
       summarizedAt: UploadRecord.summarizedAt,
+      text: sql<string | null>`(
+        select md5(string_agg(p.text, ' ' order by p."order"))
+        from transcript_paragraph p
+        where p.upload_record_id = ${uploadRecordId}
+      )`,
       // Raw names: inside a subquery Drizzle renders columns unqualified,
       // which is ambiguous across the joined tables.
       annotatedAt: sql<string | null>`(
@@ -472,6 +478,7 @@ async function sourceStamp(
   return JSON.stringify([
     row?.summarizedAt?.toISOString() ?? null,
     row?.annotatedAt ?? null,
+    row?.text ?? null,
   ]);
 }
 

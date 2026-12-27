@@ -27,7 +27,7 @@ import {
   type TranslationParagraph,
 } from '../../util/translate-transcript';
 import { TRANSLATION_LANGUAGE } from '../../util/upload-metadata-hash';
-import { lockUploadAnnotations } from './annotation-lock';
+import { assertSameWords, lockUploadAnnotations } from './annotation-lock';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/translate-transcript',
@@ -267,6 +267,7 @@ async function translateTranscriptActivity(
     // Same lock as annotation writers, so a concurrent annotation rewrite
     // and this insert serialize.
     await lockUploadAnnotations(tx, uploadRecordId);
+    await assertSameWords(tx, paragraphs);
     await tx
       .delete(TranscriptParagraphTranslation)
       .where(

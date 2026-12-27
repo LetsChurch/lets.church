@@ -239,3 +239,18 @@ export const rebalanceResumeSignal = signal<[], 'rebalanceResume'>(
 export const rebalanceCancelSignal = signal<[], 'rebalanceCancel'>(
   'rebalanceCancel',
 );
+
+export type RetranscribeProgress = {
+  runId: string;
+  /** Uploads the run set out to do. */
+  total: number | null;
+  /** Waiting for room on the search cluster's disk. */
+  paused: boolean;
+  diskPercent: number | null;
+};
+
+export const getRetranscribeProgressQuery = query<
+  RetranscribeProgress,
+  [],
+  'getRetranscribeProgress'
+>('getRetranscribeProgress');

@@ -6,7 +6,7 @@ import {
   UploadRecord,
 } from '@letschurch/db';
 import { Context } from '@temporalio/activity';
-import { and, asc, count, eq, gte, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, gte, inArray, ne } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
 import { asError } from '../../util/activity-error';
@@ -27,7 +27,11 @@ import {
   runSplitAnnotation,
   writeCompletedCalls,
 } from './annotate-transcript-split';
-import { invalidateStudyGuide, lockUploadAnnotations } from './annotation-lock';
+import {
+  assertSameWords,
+  invalidateStudyGuide,
+  lockUploadAnnotations,
+} from './annotation-lock';
 
 const moduleLogger = logger.child({
   module: 'temporal/activities/background/annotate-upload',
@@ -155,7 +159,7 @@ export async function annotateUpload(
     const [{ existing } = { existing: 0 }] = await db
       .select({ existing: count() })
       .from(Annotation)
-      .where(inArray(Annotation.paragraphId, paragraphIds));
+      .where(isAnnotated(paragraphIds));
     if (existing > 0) {
       activityLogger.info(
         `Skipping annotate — ${existing} annotation row(s) already present (force=false)`,
@@ -198,10 +202,9 @@ export async function annotateUpload(
     if (keepSince && (await isAnnotatedSince(tx, paragraphIds, keepSince))) {
       return false;
     }
+    await assertSameWords(tx, paragraphs);
     await invalidateStudyGuide(tx, uploadRecordId);
-    await tx
-      .delete(Annotation)
-      .where(inArray(Annotation.paragraphId, paragraphIds));
+    await tx.delete(Annotation).where(isAnnotated(paragraphIds));
     if (annotations.length > 0) {
       await tx
         .insert(Annotation)
@@ -236,6 +239,13 @@ export async function annotateUpload(
     skipped: stats.skipped,
   };
 }
+
+/** The rows annotating makes: ORIGINAL ones come with the transcript. */
+const isAnnotated = (paragraphIds: string[]) =>
+  and(
+    inArray(Annotation.paragraphId, paragraphIds),
+    ne(Annotation.kind, 'ORIGINAL'),
+  );
 
 // Annotating replaces every row, so one new row means they all are. BIBLE rows
 // don't count: backfillScriptureRefsWorkflow rewrites those on its own.

@@ -95,6 +95,13 @@ export { postUserRegistrationWorkflow } from './post-user-registration';
 export { processImageWorkflow } from './process-image';
 export { processMediaWorkflow } from './process-media';
 export { rebuildTranscriptParagraphsWorkflow } from './rebuild-transcript-paragraphs';
+export { type RetranscribeParams, retranscribeWorkflow } from './retranscribe';
+export {
+  restoreTranscriptWorkflow,
+  annotateRetranscriptionWorkflow,
+  retranscribeUploadWorkflow,
+  touchUpUploadWorkflow,
+} from './retranscribe-upload';
 export {
   getReindexProgressQuery,
   type ReindexWorkflowParams,

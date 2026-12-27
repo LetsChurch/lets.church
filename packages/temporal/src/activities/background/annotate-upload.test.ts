@@ -2,6 +2,7 @@ import { Context } from '@temporalio/activity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  assertSameWords: vi.fn(async (..._: unknown[]) => undefined),
   runAnnotation: vi.fn(),
   runSplitAnnotation: vi.fn(),
   recordLlmCall: vi.fn(),
@@ -43,8 +44,10 @@ vi.mock('drizzle-orm', async (original) => ({
   count: vi.fn(),
   eq: vi.fn(),
   inArray: vi.fn(),
+  ne: vi.fn(),
 }));
 vi.mock('./annotation-lock', () => ({
+  assertSameWords: mocks.assertSameWords,
   invalidateStudyGuide: vi.fn(),
   lockUploadAnnotations: vi.fn(),
 }));
@@ -102,6 +105,15 @@ describe('annotateTranscript', () => {
     });
     expect(mocks.runAnnotation).toHaveBeenCalledOnce();
     expect(mocks.runSplitAnnotation).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing when the words changed during the calls', async () => {
+    mocks.assertSameWords.mockRejectedValueOnce(new Error('changed'));
+    await expect(annotateTranscript('upload', { force: true })).rejects.toThrow(
+      'changed',
+    );
+    expect(mocks.assertSameWords.mock.calls[0]?.[1]).toEqual([paragraph]);
+    expect(mocks.inserted).not.toHaveBeenCalled();
   });
 
   it('ends a failed run with a failed llm_call and writes nothing', async () => {

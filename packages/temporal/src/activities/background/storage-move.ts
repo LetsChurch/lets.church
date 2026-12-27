@@ -3,6 +3,7 @@ import {
   Channel,
   db,
   Organization,
+  Retranscription,
   StorageMove,
   UploadRecord,
   UploadState,
@@ -16,6 +17,8 @@ import pMap from 'p-map';
 import { chooseLocation, fitsCaps } from '../../storage/placement';
 import { getLocationCandidates, measurePrefixBytes } from '../../storage/usage';
 import logger from '../../util/logger';
+import { isWorkflowRunning } from '../../util/workflow-running';
+import { makeRestoreTranscriptWorkflowId } from '../../workflow-ids';
 
 const moduleLogger = logger.child({
   module: 'activities/background/storage-move',
@@ -161,6 +164,21 @@ export async function beginRecordMove(
       running(record.transcribingStartedAt, record.transcribingFinishedAt)
     ) {
       return { ok: false, reason: 'Upload is still processing' };
+    }
+    const retranscribing = await db.$count(
+      Retranscription,
+      and(
+        eq(Retranscription.uploadRecordId, uploadRecordId),
+        eq(Retranscription.status, 'running'),
+      ),
+    );
+    if (retranscribing > 0) {
+      return { ok: false, reason: 'Upload is being retranscribed' };
+    }
+    if (
+      await isWorkflowRunning(makeRestoreTranscriptWorkflowId(uploadRecordId))
+    ) {
+      return { ok: false, reason: 'Its transcript is being restored' };
     }
   }
 

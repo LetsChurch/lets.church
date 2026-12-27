@@ -196,6 +196,20 @@ export {
   buildModerationAlertEmail,
 } from './moderation-alert';
 export { suggestUploadSeries } from './suggest-upload-series';
+export {
+  backUpTranscript,
+  cancelUnfinishedRetranscriptions,
+  claimRetranscribeBatch,
+  closeAbandonedRetranscriptions,
+  compareTranscripts,
+  countRetranscribeUploads,
+  publishStoredTranscript,
+  finishRetranscription,
+  prepareRetranscription,
+  restoreTranscript,
+  rewordTranscript,
+  writeTranscriptFiles,
+} from './retranscribe-upload';
 export { recordTranscriptionRun } from './transcription-run';
 export { keepSpeakers } from './keep-speakers';
 export { default as touchUpTranscript } from './touch-up-transcript';

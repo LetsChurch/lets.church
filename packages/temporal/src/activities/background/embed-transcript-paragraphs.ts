@@ -102,7 +102,13 @@ async function embedTranscriptParagraphs(
           tx
             .update(TranscriptParagraph)
             .set({ embedding: res.data[i]?.embedding })
-            .where(eq(TranscriptParagraph.id, r.id)),
+            // A paragraph keeps its id when its text is replaced meanwhile.
+            .where(
+              and(
+                eq(TranscriptParagraph.id, r.id),
+                eq(TranscriptParagraph.text, r.text),
+              ),
+            ),
         ),
       );
     });

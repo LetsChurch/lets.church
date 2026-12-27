@@ -5,9 +5,13 @@ import { eq } from 'drizzle-orm';
 import { client } from '../../client';
 import logger from '../../util/logger';
 import {
+  makeAnnotateRetranscriptionWorkflowId,
   makeBackupToGlacierWorkflowId,
   makeGenerateStoryboardWorkflowId,
   makeProcessMediaWorkflowId,
+  makeReprocessUploadWorkflowId,
+  makeRestoreTranscriptWorkflowId,
+  makeRetranscribeUploadWorkflowId,
 } from '../../workflow-ids';
 import { findUploadRecord } from './get-finalized-upload-key';
 
@@ -23,8 +27,9 @@ const WAIT_FOR_CLOSE_MS = 5 * 60_000;
 /**
  * Workflow IDs that may be processing or backing up this upload: processMedia
  * and backupToGlacier as started on upload/import (keyed by the finalized
- * upload key), bulk-backup runs (keyed by each UploadState id), and its
- * storyboard (started detached by processMedia, or by the backfill).
+ * upload key), bulk-backup runs (keyed by each UploadState id), its
+ * storyboard (started detached by processMedia, or by the backfill), and
+ * whatever is replacing its transcript.
  */
 async function processingWorkflowIds(uploadRecordId: string) {
   const record = await findUploadRecord(uploadRecordId);
@@ -40,6 +45,11 @@ async function processingWorkflowIds(uploadRecordId: string) {
       : []),
     ...states.map((s) => makeBackupToGlacierWorkflowId(s.id)),
     makeGenerateStoryboardWorkflowId(uploadRecordId),
+    // Its children are shielded from its cancellation, so they're named too.
+    makeRetranscribeUploadWorkflowId(uploadRecordId),
+    makeAnnotateRetranscriptionWorkflowId(uploadRecordId),
+    makeReprocessUploadWorkflowId(uploadRecordId),
+    makeRestoreTranscriptWorkflowId(uploadRecordId),
   ];
 }
 
