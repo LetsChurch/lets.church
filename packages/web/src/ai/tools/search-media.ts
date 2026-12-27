@@ -1,4 +1,5 @@
 import {
+  Annotation,
   db,
   Speaker,
   SpeakerAttribution,
@@ -6,13 +7,17 @@ import {
   TranscriptParagraph,
 } from '@letschurch/db';
 import {
+  hasOriginalMatch,
+  joinOriginals,
   type MediaSegment,
   mergeParagraphSnippets,
   runMediaHybridSearch,
+  splitOriginals,
   topMatchStartSeconds,
 } from '@letschurch/opensearch';
 import { tool } from 'ai';
-import { and, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, eq, gte, isNull, lte, or, sql } from 'drizzle-orm';
+import { groupBy } from 'es-toolkit';
 import { z } from 'zod';
 
 import { OutgoingIdSchema } from '@/schemas/common';
@@ -32,6 +37,7 @@ const moduleLogger = logger.child({ module: 'ai/tools/search-media' });
 const CONTEXT_WINDOW = 1;
 
 type Row = {
+  id: string;
   uploadRecordId: string;
   order: number;
   start: number;
@@ -179,6 +185,12 @@ export async function runAgentMediaSearch({
   results: AgentMediaSearchResult[];
   total: number;
   queryVector: number[] | null;
+  /**
+   * Whether anything in the scope says a word of the query in Greek, Hebrew or
+   * Aramaic. Such a word by itself isn't close in meaning to anything, so a low
+   * cosine says nothing.
+   */
+  hasOriginalMatch: () => Promise<boolean>;
 }> {
   // Was a channel scope asked for at all? (Pre-resolved ids count even when the
   // array is empty — that's an explicit "no matching channel", not "no scope".)
@@ -200,7 +212,12 @@ export async function runAgentMediaSearch({
   // A scope was requested but resolved to no channel (e.g. a slug filter that
   // matched nothing public) → return no results, NOT the whole library.
   if (channelScopeRequested && channelIds != null && channelIds.length === 0) {
-    return { results: [], total: 0, queryVector: null };
+    return {
+      results: [],
+      total: 0,
+      queryVector: null,
+      hasOriginalMatch: async () => false,
+    };
   }
 
   const publishedAt =
@@ -218,12 +235,16 @@ export async function runAgentMediaSearch({
     queryVector = await getQueryEmbeddingCached(query, 'agentSearchEmbedQuery');
   } catch {
     moduleLogger.warn('Failed to embed agent search query');
-    return { results: [], total: 0, queryVector: null };
+    return {
+      results: [],
+      total: 0,
+      queryVector: null,
+      hasOriginalMatch: async () => false,
+    };
   }
 
-  const hybrid = await runMediaHybridSearch({
+  const scope = {
     lexicalText: query,
-    quotes: quotes ?? [],
     channelIds,
     publishedAt,
     bibleRefs: bibleRefs && bibleRefs.length > 0 ? bibleRefs : null,
@@ -232,6 +253,10 @@ export async function runAgentMediaSearch({
     uploadIds: uploadIds && uploadIds.length > 0 ? uploadIds : null,
     paragraphSpeakers:
       speakerNames && speakerNames.length > 0 ? speakerNames : null,
+  };
+  const hybrid = await runMediaHybridSearch({
+    ...scope,
+    quotes: quotes ?? [],
     queryVector,
     size: limit,
     // The agent's context text comes from the DB, not these snippets, so skip
@@ -245,7 +270,7 @@ export async function runAgentMediaSearch({
   const matchedByInternal = new Map<string, MediaSegment[]>();
   const windowConditions = [];
   for (const hit of hybrid.hits) {
-    const segs = mergeParagraphSnippets(hit, 4);
+    const segs = mergeParagraphSnippets(hit, null, 4, query);
     matchedByInternal.set(hit._id, segs);
     for (const s of segs) {
       if (s.order == null) continue;
@@ -259,7 +284,7 @@ export async function runAgentMediaSearch({
     }
   }
 
-  const [uploads, surroundingRows] = await Promise.all([
+  const [uploads, surroundingRows, originals] = await Promise.all([
     ids.length > 0
       ? db.query.UploadRecord.findMany({
           where: (t, { inArray, and: andOp, isNotNull }) =>
@@ -275,6 +300,7 @@ export async function runAgentMediaSearch({
     windowConditions.length > 0
       ? db
           .select({
+            id: TranscriptParagraph.id,
             uploadRecordId: TranscriptParagraph.uploadRecordId,
             order: TranscriptParagraph.order,
             start: TranscriptParagraph.start,
@@ -315,6 +341,25 @@ export async function runAgentMediaSearch({
             TranscriptParagraph.order,
           )
       : Promise.resolve([] as Row[]),
+    // What was said in Greek, Hebrew or Aramaic: the text only has it as it was
+    // heard, which the model can't read.
+    windowConditions.length > 0
+      ? db
+          .select({
+            paragraphId: Annotation.paragraphId,
+            startWord: Annotation.startWord,
+            endWord: Annotation.endWord,
+            metadata: Annotation.metadata,
+            words: TranscriptParagraph.words,
+          })
+          .from(Annotation)
+          .innerJoin(
+            TranscriptParagraph,
+            eq(Annotation.paragraphId, TranscriptParagraph.id),
+          )
+          .where(and(eq(Annotation.kind, 'ORIGINAL'), or(...windowConditions)))
+          .orderBy(asc(Annotation.startWord))
+      : [],
   ]);
 
   const byId = new Map(
@@ -327,7 +372,10 @@ export async function runAgentMediaSearch({
   );
 
   const rowsByUpload = new Map<string, Row[]>();
-  for (const r of surroundingRows) {
+  const originalsByParagraph = groupBy(originals, (o) => o.paragraphId);
+  for (const row of surroundingRows) {
+    const parts = splitOriginals(row.text, originalsByParagraph[row.id] ?? []);
+    const r = { ...row, text: joinOriginals(parts) ?? row.text };
     const list = rowsByUpload.get(r.uploadRecordId);
     if (list) list.push(r);
     else rowsByUpload.set(r.uploadRecordId, [r]);
@@ -371,7 +419,7 @@ export async function runAgentMediaSearch({
       // Anchor citations to the strongest matched paragraph (not the earliest
       // context block, which the ±1 window can push before the match → ~0s).
       const matchStartSeconds =
-        topMatchStartSeconds(hit) ?? context[0]?.startSeconds ?? 0;
+        topMatchStartSeconds(hit, query) ?? context[0]?.startSeconds ?? 0;
 
       return {
         uploadId,
@@ -384,7 +432,27 @@ export async function runAgentMediaSearch({
     })
     .filter((r): r is NonNullable<typeof r> => r !== null);
 
-  return { results, total: hybrid.total, queryVector };
+  return {
+    results,
+    total: hybrid.total,
+    queryVector,
+    hasOriginalMatch: async () => {
+      try {
+        return await hasOriginalMatch(scope);
+      } catch (error) {
+        // The next check, on the passages themselves, can still decline.
+        moduleLogger.warn(
+          {
+            context: {
+              error: error instanceof Error ? error.message : String(error),
+            },
+          },
+          'Original-word probe failed',
+        );
+        return true;
+      }
+    },
+  };
 }
 
 export const searchMediaTool = tool({

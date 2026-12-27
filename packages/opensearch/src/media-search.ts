@@ -7,6 +7,14 @@ import {
   osSearch,
 } from './client';
 import { MEDIA_INDEX, RRF_PIPELINE, SPEAKER_VECTOR_INDEX } from './indices';
+import {
+  isAboutOriginal,
+  isCertainlyOriginal,
+  joinOriginals,
+  originalParagraphQuery,
+  originalSnippet,
+  showOriginals,
+} from './original-words';
 
 export { MEDIA_INDEX, RRF_PIPELINE, SPEAKER_VECTOR_INDEX };
 
@@ -59,6 +67,7 @@ const TITLE_FIELDS = ['title', 'titleEn'];
 // inner_hits names must be unique across all hybrid sub-queries in one request.
 const PARA_BM25 = 'para_bm25';
 const PARA_KNN = 'para_knn';
+const PARA_ORIGINAL = 'para_original';
 // inner_hits name for the window kNN recall (runWindowKnnRecall) — carries the
 // winning window's inline `paras`. (Windows are a RANKING signal + the agent's
 // recall target; they are no longer rendered as a contiguous-span snippet.)
@@ -282,12 +291,21 @@ export type GrepMatch = {
   channelName: string | null;
 };
 
+const OriginalPartsSchema = z.array(
+  z.object({
+    text: z.string(),
+    heard: z.string().optional(),
+    keys: z.array(z.array(z.string())).optional(),
+  }),
+);
+
 const GrepParaInnerSchema = z.object({
   _source: z
     .object({
       order: z.number().nullable().optional(),
       start: z.number(),
       text: z.string(),
+      originalParts: OriginalPartsSchema.optional(),
     })
     .nullable()
     .optional(),
@@ -381,6 +399,7 @@ export async function grepParagraphs(args: {
                     'paragraphs.order',
                     'paragraphs.start',
                     'paragraphs.text',
+                    'paragraphs.originalParts',
                   ],
                 },
               },
@@ -403,7 +422,7 @@ export async function grepParagraphs(args: {
         uploadId: hit._id,
         order: s.order ?? null,
         start: s.start,
-        text: s.text,
+        text: joinOriginals(s.originalParts) ?? s.text,
         title: hit._source?.title ?? null,
         channelName: hit._source?.channelName ?? null,
       });
@@ -721,6 +740,18 @@ export function buildMediaHybridBody({
     },
   ];
 
+  // The same words said in Greek, Hebrew or Aramaic.
+  const originalQuery = originalParagraphQuery(trimmed);
+  if (originalQuery) {
+    lexicalShould.push({
+      nested: {
+        path: 'paragraphs',
+        query: scopeToSpeaker(originalQuery),
+        score_mode: 'max',
+      },
+    });
+  }
+
   // Phrase-proximity boost: reward a CONSECUTIVE (or near-consecutive) match of
   // the phrase in the title or a paragraph, so an exact phrase outscores docs
   // that merely scatter the same words. This is only a BM25 boost — RRF then
@@ -867,6 +898,19 @@ export function buildMediaSnippetBody(
     },
   ];
 
+  // The same words said in Greek, Hebrew or Aramaic.
+  const originalQuery = originalParagraphQuery(trimmed);
+  if (originalQuery) {
+    should.push({
+      nested: {
+        path: 'paragraphs',
+        query: scopeToSpeaker(originalQuery),
+        score_mode: 'max',
+        inner_hits: paragraphInnerHits(PARA_ORIGINAL, innerHitsSize, false),
+      },
+    });
+  }
+
   // Semantic snippet: the best paragraph by exact cosine (script_score, never
   // loads the HNSW graph — see PARAGRAPH_COSINE_SCRIPT). Surfaces the relevant
   // moment for docs the reranker pulled in on meaning with no keyword overlap.
@@ -989,10 +1033,15 @@ export function buildWindowCosineBody(
  * is `RERANK_W_STAGE1/(K+stage1Rank) + Σ weight_i/(K+rank_i)`. Returns the
  * candidates reordered. Generalizes the former paragraph-only rerank so the
  * window signal fuses alongside it without a second pass.
+ *
+ * `originalIds` say a word of the search in Greek, Hebrew or Aramaic. It's
+ * embedded as it was heard ("halagos"), so a low cosine says nothing: they rank
+ * by it no lower than in stage 1.
  */
 function rerankByCosineSignals(
   candidates: MediaHit[],
   signals: Array<{ cosineById: Map<string, number>; weight: number }>,
+  originalIds: Set<string>,
 ): MediaHit[] {
   const rankMaps = signals.map(({ cosineById }) => {
     const byCosine = [...candidates].sort(
@@ -1004,7 +1053,10 @@ function rerankByCosineSignals(
     .map((hit, stage1Rank) => {
       let score = RERANK_W_STAGE1 / (RERANK_RRF_K + stage1Rank);
       for (const [i, { weight }] of signals.entries()) {
-        const rank = rankMaps[i]?.get(hit._id) ?? candidates.length;
+        const byCosine = rankMaps[i]?.get(hit._id) ?? candidates.length;
+        const rank = originalIds.has(hit._id)
+          ? Math.min(byCosine, stage1Rank)
+          : byCosine;
         score += weight / (RERANK_RRF_K + rank);
       }
       return { hit, score };
@@ -1100,11 +1152,18 @@ export async function runMediaHybridSearch(
   let pageHits: MediaHit[];
   if (rerankable && qv && candidates.length > 0) {
     const ids = candidates.map((h) => h._id);
+    const original = buildOriginalMatchRequest({ ...args, uploadIds: ids });
     const msRaw = await dependencies.msearch([
       { index: MEDIA_INDEX },
       buildParagraphCosineBody(qv, ids),
       { index: MEDIA_INDEX },
       buildWindowCosineBody(qv, ids),
+      ...(original
+        ? [
+            { index: MEDIA_INDEX },
+            { size: ids.length, _source: false, query: original.query },
+          ]
+        : []),
     ]);
     const responses = (msRaw as { responses?: unknown[] }).responses ?? [];
     const cosineByIdFrom = (resp: unknown) =>
@@ -1116,10 +1175,17 @@ export async function runMediaHybridSearch(
       );
     const paragraphCosineById = cosineByIdFrom(responses[0]);
     const windowCosineById = cosineByIdFrom(responses[1]);
-    pageHits = rerankByCosineSignals(candidates, [
-      { cosineById: paragraphCosineById, weight: RERANK_W_PARAGRAPH },
-      { cosineById: windowCosineById, weight: RERANK_W_WINDOW },
-    ]).slice(from, from + size);
+    const originalIds = new Set(
+      original ? cosineByIdFrom(responses[2]).keys() : [],
+    );
+    pageHits = rerankByCosineSignals(
+      candidates,
+      [
+        { cosineById: paragraphCosineById, weight: RERANK_W_PARAGRAPH },
+        { cosineById: windowCosineById, weight: RERANK_W_WINDOW },
+      ],
+      originalIds,
+    ).slice(from, from + size);
   } else {
     pageHits = candidates.slice(from, from + size);
   }
@@ -1362,6 +1428,24 @@ export function buildMediaFacetBody(
       },
     },
   ];
+  // The same words said in Greek, Hebrew or Aramaic.
+  const originalQuery = originalParagraphQuery(trimmed);
+  if (originalQuery) {
+    const nested = {
+      nested: {
+        path: 'paragraphs',
+        query: scopeToSpeaker(originalQuery),
+        score_mode: 'max',
+      },
+    };
+    should.push(
+      // They score low to come last in the results, but they are results, so
+      // the floor below mustn't drop them.
+      minScore != null
+        ? { constant_score: { filter: nested, boost: minScore * 1.01 } }
+        : nested,
+    );
+  }
   return {
     size: 1,
     _source: false,
@@ -1616,6 +1700,7 @@ export async function hasStrongLexicalMatch({
 }): Promise<boolean> {
   const q = lexicalText.trim();
   if (!q) return false;
+  const originalQuery = originalParagraphQuery(q);
   const filter = buildFilter({
     channelIds,
     publishedAt,
@@ -1655,12 +1740,62 @@ export async function hasStrongLexicalMatch({
               },
             },
           },
+          // It's said in Greek, Hebrew or Aramaic.
+          ...(originalQuery
+            ? [{ nested: { path: 'paragraphs', query: originalQuery } }]
+            : []),
         ],
         minimum_should_match: 1,
       },
     },
   });
   return MediaSearchResponseSchema.parse(raw).hits.total.value > 0;
+}
+
+type OriginalMatchArgs = Parameters<typeof resolveFilter>[0] & {
+  lexicalText: string;
+};
+
+/** For `hasOriginalMatch`; null when no word could be an original one. */
+export function buildOriginalMatchRequest({
+  lexicalText,
+  ...filters
+}: OriginalMatchArgs) {
+  const originalQuery = originalParagraphQuery(lexicalText);
+  const { filter, scopeToSpeaker } = resolveFilter(filters);
+  return originalQuery
+    ? {
+        index: MEDIA_INDEX,
+        size: 0,
+        track_total_hits: 1,
+        _source: false as const,
+        query: {
+          bool: {
+            filter: [
+              ...filter,
+              {
+                nested: {
+                  path: 'paragraphs',
+                  query: scopeToSpeaker(originalQuery),
+                },
+              },
+            ],
+          },
+        },
+      }
+    : null;
+}
+
+/** Whether any upload says a word of the search in Greek, Hebrew or Aramaic. */
+export async function hasOriginalMatch(
+  args: OriginalMatchArgs,
+): Promise<boolean> {
+  const request = buildOriginalMatchRequest(args);
+  return (
+    request !== null &&
+    MediaSearchResponseSchema.parse(await osSearch(request)).hits.total.value >
+      0
+  );
 }
 
 // Collapsed hit shape for the speaker-suggestion kNN over `lc_speaker_vectors`.
@@ -1989,6 +2124,12 @@ export function buildMediaLexicalRequest({
       },
     },
   ];
+  const originalQuery = originalParagraphQuery(trimmed);
+  if (originalQuery) {
+    should.push({
+      nested: { path: 'paragraphs', query: originalQuery, score_mode: 'max' },
+    });
+  }
   for (const quote of quotes) {
     const q = quote.trim();
     if (!q) continue;
@@ -2032,6 +2173,7 @@ const ParagraphInnerHitSchema = z.object({
       end: z.number(),
       text: z.string(),
       speaker: z.string().nullable().optional(),
+      originalParts: OriginalPartsSchema.optional(),
     })
     .nullable(),
   highlight: z
@@ -2090,6 +2232,7 @@ export const MediaHitSchema = z.object({
     .object({
       [PARA_BM25]: InnerHitsGroupSchema,
       [PARA_KNN]: InnerHitsGroupSchema,
+      [PARA_ORIGINAL]: InnerHitsGroupSchema,
       [WINDOW_KNN]: WindowInnerHitsGroupSchema,
     })
     .partial()
@@ -2217,13 +2360,31 @@ export type MediaSegment = {
    * match the existing search UI, which divides by 1000 everywhere). */
   start: number;
   end: number;
-  /** Highlighted (with <mark>) when the match came from BM25; raw otherwise. */
+  /**
+   * HTML for the search UI: escaped, with <mark> around BM25 matches. Plain text
+   * when `mergeParagraphSnippets` was given no `escape`.
+   */
   text: string;
   speaker?: string | null;
   /** Paragraph index within the upload — lets callers fetch neighbors for
    * surrounding context. Null on legacy docs without paragraph ordering. */
   order?: number | null;
 };
+
+/**
+ * The strongest match: words, then the original language, then meaning. A search
+ * by Strong's number has the original first: "H2617" finds any lone "H" in text.
+ */
+function topParagraph(hit: MediaHit, query: string) {
+  const names = isCertainlyOriginal(query)
+    ? ([PARA_ORIGINAL, PARA_BM25, PARA_KNN] as const)
+    : ([PARA_BM25, PARA_ORIGINAL, PARA_KNN] as const);
+  for (const name of names) {
+    const top = hit.inner_hits?.[name]?.hits.hits[0]?._source;
+    if (top) return top;
+  }
+  return null;
+}
 
 /**
  * Merge the BM25 and kNN paragraph inner_hits for one media hit into a single
@@ -2235,11 +2396,24 @@ export type MediaSegment = {
  * top kNN — OpenSearch returns inner hits in score order, so `hits[0]` is best),
  * then the remaining matched paragraphs in chronological order so they read like
  * a timeline. The UI shows the lead and tucks the rest behind "show more".
+ *
+ * OpenSearch escapes only the text it highlights. `escape` escapes the rest, so
+ * every snippet is HTML; pass null for plain text, with highlighting off.
+ *
+ * What was said in Greek, Hebrew or Aramaic is in its own letters, as in the
+ * transcript, and marked where it's what `query` looks for.
  */
 export function mergeParagraphSnippets(
   hit: MediaHit,
+  escape: ((text: string) => string) | null,
   limit = 25,
+  query = '',
 ): MediaSegment[] {
+  // The index has "<" as "&lt;" already (`escapeDocument`): escape it once.
+  const toHtml =
+    escape &&
+    ((text: string) =>
+      escape(text.replaceAll('&lt;', '<').replaceAll('&gt;', '>')));
   const byKey = new Map<string, MediaSegment>();
 
   const ingest = (
@@ -2252,16 +2426,28 @@ export function mergeParagraphSnippets(
       const key = `${src.start}:${src.end}`;
       const existing = byKey.get(key);
       // A match on the English translation shows the highlighted English.
+      const spoken = inner.highlight?.['paragraphs.text']?.[0];
       const highlightedText =
-        inner.highlight?.['paragraphs.text']?.[0] ??
-        inner.highlight?.['paragraphs.textEn']?.[0];
-      const text = highlighted && highlightedText ? highlightedText : src.text;
+        spoken ?? inner.highlight?.['paragraphs.textEn']?.[0];
+      const text =
+        highlighted && highlightedText
+          ? highlightedText.replace(/&amp;(?=[lg]t;)/g, '&')
+          : (toHtml?.(src.text) ?? src.text);
+      const parts = src.originalParts;
       // Keep a highlighted variant over a non-highlighted duplicate.
       if (existing && !(highlighted && highlightedText)) continue;
+      // `parts` is what was said, not its translation.
+      const isTranslation = highlighted && !spoken && highlightedText;
+      const original =
+        parts && !isTranslation && isAboutOriginal(parts, query)
+          ? originalSnippet(parts, query, toHtml)
+          : null;
       byKey.set(key, {
         start: Math.round(src.start * 1000),
         end: Math.round(src.end * 1000),
-        text,
+        text:
+          original ??
+          (parts && !isTranslation ? showOriginals(text, parts, toHtml) : text),
         speaker: src.speaker ?? null,
         order: src.order ?? null,
       });
@@ -2270,21 +2456,32 @@ export function mergeParagraphSnippets(
 
   // BM25 first so its highlighted text wins ties.
   ingest(hit.inner_hits?.[PARA_BM25], true);
+  ingest(hit.inner_hits?.[PARA_ORIGINAL], false);
   ingest(hit.inner_hits?.[PARA_KNN], false);
 
   // The strongest match leads; the rest follow in chronological order. The key
   // is `${start}:${end}` in raw index seconds (see `ingest`), matching the
   // top inner hit's source times.
-  const topMatch =
-    hit.inner_hits?.[PARA_BM25]?.hits.hits[0]?._source ??
-    hit.inner_hits?.[PARA_KNN]?.hits.hits[0]?._source;
+  const topMatch = topParagraph(hit, query);
   const lead = topMatch ? byKey.get(`${topMatch.start}:${topMatch.end}`) : null;
 
-  const rest = Array.from(byKey.values())
+  // With too many, the best of each kind stay: words, originals and meaning.
+  const groups = ([PARA_BM25, PARA_ORIGINAL, PARA_KNN] as const).map((name) =>
+    (hit.inner_hits?.[name]?.hits.hits ?? []).flatMap(({ _source: s }) => {
+      const segment = s && byKey.get(`${s.start}:${s.end}`);
+      return segment ? [segment] : [];
+    }),
+  );
+  const longest = Math.max(...groups.map((group) => group.length));
+  const best = Array.from({ length: longest }, (_, rank) =>
+    groups.flatMap((group) => group.slice(rank, rank + 1)),
+  ).flat();
+  const kept = [...new Set(lead ? [lead, ...best] : best)].slice(0, limit);
+  const rest = kept
     .filter((seg) => seg !== lead)
     .sort((a, b) => a.start - b.start);
 
-  return (lead ? [lead, ...rest] : rest).slice(0, limit);
+  return lead && limit > 0 ? [lead, ...rest] : rest;
 }
 
 /**
@@ -2295,9 +2492,10 @@ export function mergeParagraphSnippets(
  * than to the start of the surrounding context window (which can precede the
  * match). Null when the hit carries no paragraph inner hits (legacy docs).
  */
-export function topMatchStartSeconds(hit: MediaHit): number | null {
-  const top =
-    hit.inner_hits?.[PARA_BM25]?.hits.hits[0]?._source ??
-    hit.inner_hits?.[PARA_KNN]?.hits.hits[0]?._source;
+export function topMatchStartSeconds(
+  hit: MediaHit,
+  query: string,
+): number | null {
+  const top = topParagraph(hit, query);
   return top ? Math.round(top.start) : null;
 }

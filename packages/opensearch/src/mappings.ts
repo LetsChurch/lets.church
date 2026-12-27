@@ -195,6 +195,12 @@ const targetMappings: Record<
           // English machine translation of a non-English paragraph (see
           // transcript_paragraph_translation); absent for English sermons.
           textEn: { type: 'text' },
+          // The ways to type each Greek, Hebrew or Aramaic word said in it, and
+          // the paragraph with those words in their own letters, for snippets
+          // (see original-words.ts). Absent when it has none. Additive;
+          // populated via re-index.
+          originals: { type: 'text', analyzer: 'whitespace', norms: false },
+          originalParts: { type: 'object', enabled: false },
           embedding: {
             type: 'knn_vector',
             dimension: 1536,

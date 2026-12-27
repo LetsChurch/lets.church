@@ -11,9 +11,45 @@ import {
   buildMediaHybridBody,
   buildMediaLexicalRequest,
   MEDIA_INDEX,
+  mergeParagraphSnippets,
   type MediaFacetKey,
   runMediaFacets,
 } from './media-search';
+
+describe('mergeParagraphSnippets', () => {
+  const inner = (start: number, text: string, highlight?: string) => ({
+    _source: { start, end: start + 1, text },
+    ...(highlight ? { highlight: { 'paragraphs.text': [highlight] } } : {}),
+  });
+  const hit = {
+    _id: 'upload',
+    inner_hits: {
+      para_bm25: {
+        hits: {
+          hits: [
+            inner(1, 'a & b', '<mark>a</mark> &amp; b'),
+            inner(2, '<img src=x>'),
+          ],
+        },
+      },
+      para_knn: { hits: { hits: [inner(1, 'a & b'), inner(3, '<b>')] } },
+    },
+  } as unknown as Parameters<typeof mergeParagraphSnippets>[0];
+  const texts = (toHtml: ((text: string) => string) | null) =>
+    mergeParagraphSnippets(hit, toHtml).map((s) => s.text);
+
+  it('escapes what OpenSearch did not highlight, and only that', () => {
+    expect(texts((text) => text.replaceAll('<', '&lt;'))).toEqual([
+      '<mark>a</mark> &amp; b',
+      '&lt;img src=x>',
+      '&lt;b>',
+    ]);
+  });
+
+  it('leaves the text plain without an encoder', () => {
+    expect(texts(null).slice(1)).toEqual(['<img src=x>', '<b>']);
+  });
+});
 
 const baseArgs: BuildMediaSearchArgs = { lexicalText: '' };
 

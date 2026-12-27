@@ -101,7 +101,8 @@ describe('OpenSearch pagination boundary', () => {
       .mockResolvedValueOnce(response(candidates))
       .mockResolvedValueOnce(response(expectedPage));
     const msearch = vi.fn(async () => ({
-      responses: [response(candidates), response(candidates)],
+      // By paragraph, by window, and those with a word in Greek or Hebrew.
+      responses: [response(candidates), response(candidates), response([])],
     }));
 
     const result = await runMediaHybridSearch(

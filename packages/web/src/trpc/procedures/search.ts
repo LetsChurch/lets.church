@@ -23,6 +23,7 @@ import type { Context } from '@/trpc/context';
 import { appAvatarSm2x, appAvatarXs2x } from '@/util/avatar-sizes';
 import { bibleBookName, formatVerseRef } from '@/util/bible-url';
 import { facetMatchScore } from '@/util/facet-score';
+import { escapeHtml } from '@/util/html-escape';
 import logger from '@/util/logger';
 import { isChannelRoutable } from '@/util/media-visibility';
 import { getQueryEmbeddingCached, shouldWarmEmbed } from '@/util/query-embed';
@@ -768,7 +769,10 @@ export const searchProcedures = {
 
       const segmentsByUploadId = new Map<string, MediaSegment[]>();
       for (const hit of hybrid.hits) {
-        segmentsByUploadId.set(hit._id, mergeParagraphSnippets(hit));
+        segmentsByUploadId.set(
+          hit._id,
+          mergeParagraphSnippets(hit, escapeHtml, undefined, q),
+        );
       }
 
       const facetBuckets = channelFacetBuckets;

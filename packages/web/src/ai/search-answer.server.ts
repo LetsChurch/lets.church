@@ -510,7 +510,9 @@ export async function runSearchAnswer(
   // v2 entries (answer-only, non-dig) must not be replayed as dig answers.
   // Bumped v3 -> v4 when the assistant identity became Wendell so cached
   // generic model identities are not replayed after the prompt change.
-  const answerCacheKey = `search-answer:v4:${SEARCH_AGENT_MODEL}:${new Date()
+  // Bumped v4 -> v5 when passages got their Greek and Hebrew in its own letters,
+  // so that "couldn't find anything" isn't replayed for "kyrios".
+  const answerCacheKey = `search-answer:v5:${SEARCH_AGENT_MODEL}:${new Date()
     .toISOString()
     .slice(0, 10)}:${filterSig}:${parsed.query.trim()}`;
   const cacheAnswer = (
@@ -564,6 +566,7 @@ export async function runSearchAnswer(
     let queryVector: number[] | null = null;
     // Distinguishes "retrieval failed" from "retrieval found nothing" below.
     let retrievalFailed = false;
+    let hasOriginalMatch = async () => false;
 
     try {
       // Pre-retrieve grounded passages and inject them into the prompt:
@@ -590,6 +593,7 @@ export async function runSearchAnswer(
         limit: 8,
       });
       queryVector = retrieved.queryVector;
+      hasOriginalMatch = retrieved.hasOriginalMatch;
 
       // Enrich the retrieved uploads with channel avatars for the chips.
       const internalIds = retrieved.results
@@ -1104,8 +1108,13 @@ Cite every claim with the tool-provided [upload:...] tokens. If the library genu
     } else {
       // 1. Absolute kNN cosine floor (reuse the probe above): if nothing
       //    in the library is even semantically close, decline outright —
-      //    there's nothing worth overviewing.
-      if (topCosine != null && topCosine < RELEVANCE_COSINE_FLOOR) {
+      //    there's nothing worth overviewing. Not for a Greek or Hebrew word
+      //    that someone says: it isn't close to anything by itself.
+      if (
+        topCosine != null &&
+        topCosine < RELEVANCE_COSINE_FLOOR &&
+        !(await hasOriginalMatch())
+      ) {
         mode = 'decline';
       }
 

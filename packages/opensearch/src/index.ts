@@ -15,6 +15,13 @@ export {
   waitForOpenSearch,
 } from './client';
 export * from './media-search';
+export {
+  joinOriginals,
+  type OriginalAnnotation,
+  type OriginalPart,
+  originalsField,
+  splitOriginals,
+} from './original-words';
 export { CHANNEL_INDEX, INDEX_PREFIX, ORGANIZATION_INDEX } from './indices';
 
 import type { OsMsearchItem } from './client';

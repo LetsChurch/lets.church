@@ -88,6 +88,13 @@ rare words, and deliberately off-topic queries — not just one happy path.
   summary kNN matches English queries too. Result cards still show the
   original title.
 
+## Greek, Hebrew and Aramaic
+
+A word said in one of these is found by its letters, transliteration, dictionary
+form or Strong's number, and its snippet shows it in its own letters. It must not
+change what an English search returns first. See
+[the site search](./cohere-transcribe-2-migration.md#searching-the-site).
+
 ## Constraints
 
 - **Stay on free / non-enterprise tiers.** Relevance features must work without a

@@ -18,13 +18,16 @@ import {
   CHANNEL_INDEX,
   client,
   escapeDocument,
+  joinOriginals,
   MEDIA_INDEX,
   ORGANIZATION_INDEX,
+  originalsField,
+  splitOriginals,
   SPEAKER_VECTOR_INDEX,
 } from '@letschurch/opensearch';
 import { encodeKnnFloatVector } from '@letschurch/util/server/knn-vector';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
-import { invariant } from 'es-toolkit';
+import { groupBy, invariant } from 'es-toolkit';
 
 import {
   bibleBookFromMetadata,
@@ -312,6 +315,32 @@ async function getDocument(
             ).map((t) => [t.paragraphId, t.text]),
       );
 
+      // What was said in Greek, Hebrew or Aramaic, searched by how people type
+      // it: the text has it as it was heard.
+      const originalsByParagraph = groupBy(
+        await db
+          .select({
+            paragraphId: Annotation.paragraphId,
+            startWord: Annotation.startWord,
+            endWord: Annotation.endWord,
+            metadata: Annotation.metadata,
+            words: TranscriptParagraph.words,
+          })
+          .from(Annotation)
+          .innerJoin(
+            TranscriptParagraph,
+            eq(Annotation.paragraphId, TranscriptParagraph.id),
+          )
+          .where(
+            and(
+              eq(TranscriptParagraph.uploadRecordId, documentId),
+              eq(Annotation.kind, 'ORIGINAL'),
+            ),
+          )
+          .orderBy(asc(Annotation.startWord)),
+        (a) => a.paragraphId,
+      );
+
       // Per-paragraph effective-label overrides (a user moved a paragraph to a
       // different/new label before attributing). Effective label for a
       // paragraph is this override if present, else its diarization speaker.
@@ -475,6 +504,13 @@ async function getDocument(
         );
       }
 
+      const partsByOrder = new Map(
+        paragraphs.map((p) => [
+          p.order,
+          splitOriginals(p.text, originalsByParagraph[p.id] ?? []),
+        ]),
+      );
+
       return {
         index: MEDIA_INDEX,
         id: documentId,
@@ -518,6 +554,7 @@ async function getDocument(
           ...summaryFields,
           paragraphs: paragraphs.map((p) => {
             const resolved = speakerByLabel.get(effectiveLabel(p) ?? '');
+            const parts = partsByOrder.get(p.order);
             return {
               order: p.order,
               start: p.start,
@@ -530,6 +567,9 @@ async function getDocument(
               // per paragraph would be pure bloat.
               text: p.text,
               textEn: englishByParagraph.get(p.id) ?? null,
+              ...(parts
+                ? { originals: originalsField(parts), originalParts: parts }
+                : {}),
               embedding: p.embedding
                 ? encodeKnnFloatVector(p.embedding, EMBED_DIMS)
                 : null,
@@ -550,7 +590,8 @@ async function getDocument(
               order: p.order,
               start: p.start,
               end: p.end,
-              text: p.text,
+              // As the transcript shows it. The embedding is of the heard words.
+              text: joinOriginals(partsByOrder.get(p.order)) ?? p.text,
             })),
           })),
         }),
