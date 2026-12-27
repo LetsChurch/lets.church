@@ -6,6 +6,7 @@ Stdlib-only, so it can be tested without the ML stack.
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from collections.abc import Iterable
@@ -30,6 +31,18 @@ WINDOW_SECONDS = 180
 MODEL = json.loads(
     (Path(__file__).parent.parent / "cohere_transcribe_2" / "model.json").read_text()
 )
+
+
+def model_revision(name: str | None) -> str:
+    """`COHERE_TRANSCRIBE_2_MODEL`, which the image sets to the one it has:
+    `full`, or `nano` for dev. A typo stops the worker."""
+    models = MODEL["models"]
+    if (name or "full") not in models:
+        raise ValueError(f"COHERE_TRANSCRIBE_2_MODEL must be one of: {', '.join(models)}")
+    return models[name or "full"]["revision"]
+
+
+REVISION = model_revision(os.getenv("COHERE_TRANSCRIBE_2_MODEL"))
 
 
 def parse_languages(value: str | None) -> frozenset[str]:
@@ -179,7 +192,7 @@ def build_words_record(
 ) -> dict[str, Any]:
     return {
         "engine": COHERE_TRANSCRIBE_2,
-        "revision": MODEL["revision"],
+        "revision": REVISION,
         "punctuationRevision": MODEL["punctuation"]["revision"],
         "windowSeconds": WINDOW_SECONDS,
         "language": language,
@@ -207,7 +220,7 @@ def reusable_words(record: Any, language: str | None) -> bool:
     return (
         isinstance(record, dict)
         and record.get("engine") == COHERE_TRANSCRIBE_2
-        and record.get("revision") == MODEL["revision"]
+        and record.get("revision") == REVISION
         and record.get("punctuationRevision") == MODEL["punctuation"]["revision"]
         and record.get("windowSeconds") == WINDOW_SECONDS
         and record.get("holesFilled") is True

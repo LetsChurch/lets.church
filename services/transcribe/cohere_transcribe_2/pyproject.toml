@@ -11,7 +11,9 @@ dependencies = [
     "torch==2.15.0",
     # The processor aligns word timings with torchaudio.functional.forced_align,
     # on the CPU, so PyPI's build does. Versioned apart from torch.
-    "torchaudio==2.11.1",
+    "torchaudio==2.11.1; sys_platform != 'linux' or platform_machine != 'aarch64'",
+    # The newest CPU build for Linux on ARM; PyPI's there needs CUDA to load.
+    "torchaudio==2.11.0; sys_platform == 'linux' and platform_machine == 'aarch64'",
     "transformers==5.27.1",
     "librosa>=0.10.0",
     "soundfile>=0.12.0",
@@ -25,10 +27,20 @@ name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
+# PyPI's build for Linux on ARM (Docker on a Mac) brings 4 GB of CUDA.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
 [tool.uv]
 package = false
 
 [tool.uv.sources]
 torch = [
     { index = "pytorch-cu132", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
+]
+torchaudio = [
+    { index = "pytorch-cpu", marker = "sys_platform == 'linux' and platform_machine == 'aarch64'" },
 ]

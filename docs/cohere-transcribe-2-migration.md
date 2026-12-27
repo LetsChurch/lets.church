@@ -1,6 +1,6 @@
 # Moving transcription to Cohere Transcribe 2
 
-Status: built, off by default (2026-12-23). Nothing uses Transcribe 2 until
+Status: built, off by default in production (2026-12-23). Nothing there uses Transcribe 2 until
 `COHERE_TRANSCRIBE_2_LANGUAGES` is set on the transcribe worker or someone starts a
 retranscription. The bake-off that led here is [at the end](#bake-off); its
 scripts are in `services/transcribe/scripts/bakeoff/`.
@@ -279,7 +279,29 @@ pinned in `pyproject.toml`. Its torch is built for CUDA 13.2, which needs
 595.112.07 on 2026-12-10).
 
 The image includes it only when built with `COHERE_TRANSCRIBE_2=1`, which
-`docker-bake.hcl` sets. It adds about 10 GB. Dev builds leave it out.
+`docker-bake.hcl` sets. It adds about 10 GB. On ARM (Docker on a
+Mac) it installs CPU-only torch and adds about 5 GB.
+
+### Development
+
+Dev transcribes English with Transcribe 2 too, so it runs the same steps as
+production, but with the 450M `nano` model. `COHERE_TRANSCRIBE_2_MODEL` picks the
+model when the image is built; the default outside `docker-compose.yml` is `full`.
+Other languages go to `tiny.en`, as before. To use Whisper alone, set both
+`COHERE_TRANSCRIBE_2` and `COHERE_TRANSCRIBE_2_LANGUAGES` to nothing in
+`.envrc.local`.
+
+Measured on 2026-12-26 on 9 minutes of English from three recordings, on the CPU of an
+M4 Pro in Docker:
+
+|                                   | `tiny.en`                      | `nano`                       |
+| --------------------------------- | ------------------------------ | ---------------------------- |
+| Time                              | 41 s (27 s of it word timings) | 40 s (6 s of it punctuation) |
+| Words that differ from `full`     | 3.6%                           | 1.2%                         |
+| Median word start, next to `full` | 61 ms                          | under 10 ms                  |
+
+`nano` also takes about 4 seconds an upload to detect the language. It makes `full`'s
+mistakes at pauses ("never want to just. Freely give"), which `tiny.en` doesn't.
 
 ### GPU memory
 
@@ -627,8 +649,6 @@ Only one of the two losses was real:
 
 ### Not yet measured
 
-- Nano (450M). It is the same API with the model id swapped, and
-  `run_cohere_transcribe_2.py --model CohereLabs/cohere-transcribe-2.0-nano` runs it.
 - Throughput on our own CUDA GPUs, with vLLM, for the migration schedule.
 - Human verification of the disagreement stretches in `review.html`, beyond
   the spot checks above.

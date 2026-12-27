@@ -371,8 +371,10 @@ services:
       target: transcribe-worker
       args:
         WHISPER_MODEL: ${WHISPER_MODEL:-tiny.en}
-        # 1 adds Transcribe 2 (about 10 GB); COHERE_TRANSCRIBE_2_LANGUAGES turns it on.
-        COHERE_TRANSCRIBE_2: ${COHERE_TRANSCRIBE_2:-}
+        # Transcribe 2, which does English here. To leave it out, set this and
+        # COHERE_TRANSCRIBE_2_LANGUAGES to nothing.
+        COHERE_TRANSCRIBE_2: ${COHERE_TRANSCRIBE_2-1}
+        COHERE_TRANSCRIBE_2_MODEL: ${COHERE_TRANSCRIBE_2_MODEL:-nano}
     restart: unless-stopped
     # Several GB of models; worktrees leave it off by default (COMPOSE_PROFILES).
     profiles: [transcribe]
@@ -386,7 +388,7 @@ services:
       TEMPORAL_SHUTDOWN_GRACE_TIME: 1h
       TITANET_MODEL: ${TITANET_MODEL:-nvidia/speakerverification_en_titanet_large}
       TRANSCRIBE_TASK_QUEUE: ${TRANSCRIBE_TASK_QUEUE:-transcribe}
-      COHERE_TRANSCRIBE_2_LANGUAGES: ${COHERE_TRANSCRIBE_2_LANGUAGES:-}
+      COHERE_TRANSCRIBE_2_LANGUAGES: ${COHERE_TRANSCRIBE_2_LANGUAGES-en}
       WHISPER_MODEL: ${WHISPER_MODEL:-tiny.en}
       WTPSPLIT_MODEL: ${WTPSPLIT_MODEL:-sat-12l-sm}
       WTPSPLIT_PARAGRAPH_THRESHOLD: ${WTPSPLIT_PARAGRAPH_THRESHOLD:-0.5}

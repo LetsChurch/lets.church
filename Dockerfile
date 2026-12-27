@@ -331,8 +331,11 @@ ENV HF_HOME=/models/huggingface \
     TORCH_HOME=/models/torch \
     NEMO_CACHE_DIR=/models/nemo
 # Transcribe 2 runs in an environment of its own (services/transcribe/cohere_transcribe_2).
-# It adds about 10 GB, so dev builds leave it out unless asked: COHERE_TRANSCRIBE_2=1.
+# COHERE_TRANSCRIBE_2=1 includes it, with the `full` model or `nano`, which dev uses.
 ARG COHERE_TRANSCRIBE_2=
+ARG COHERE_TRANSCRIBE_2_MODEL=full
+# Kept for the worker, so it always looks for the model that's here.
+ENV COHERE_TRANSCRIBE_2_MODEL=${COHERE_TRANSCRIBE_2_MODEL}
 COPY --chown=worker:worker services/transcribe/cohere_transcribe_2/pyproject.toml services/transcribe/cohere_transcribe_2/uv.lock services/transcribe/cohere_transcribe_2/model.json ./cohere_transcribe_2/
 RUN if [ -n "${COHERE_TRANSCRIBE_2}" ]; then \
         uv sync --project cohere_transcribe_2 --frozen --no-dev && \

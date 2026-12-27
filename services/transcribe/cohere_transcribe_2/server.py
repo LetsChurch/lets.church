@@ -35,7 +35,9 @@ from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor
 from words import place_unaligned
 
 SAMPLE_RATE = 16_000
-MODEL = json.loads((Path(__file__).parent / "model.json").read_text())
+MODEL = json.loads((Path(__file__).parent / "model.json").read_text())["models"][
+    os.getenv("COHERE_TRANSCRIBE_2_MODEL") or "full"
+]
 
 
 def pick_device() -> str:
@@ -88,11 +90,11 @@ class Transcriber:
     def __init__(self) -> None:
         self.device = pick_device()
         self.ready = False
-        # The CPU has no fast bf16 path on every machine, but the weights are
-        # bf16 and dev only transcribes short clips there.
+        # The weights are bf16, but on a CPU (dev) float32 is a third faster.
+        dtype = torch.float32 if self.device == "cpu" else torch.bfloat16
         folder = model_folder()
         self.processor = AutoProcessor.from_pretrained(folder)
-        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(folder, dtype=torch.bfloat16)
+        self.model = AutoModelForSpeechSeq2Seq.from_pretrained(folder, dtype=dtype)
         self.model.eval()
 
     def unpark(self) -> None:

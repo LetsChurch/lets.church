@@ -2,8 +2,10 @@ import pytest
 
 from src.engines import (
     MAX_SEGMENT_SECONDS,
+    MODEL,
     build_words_record,
     looped_share,
+    model_revision,
     parse_languages,
     reusable_words,
     transcript_problem,
@@ -92,3 +94,11 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
     chosen = {**record, "languageDetected": False}
     assert reusable_words(chosen, "en")
     assert not reusable_words(chosen, None)
+
+
+def test_the_model_is_full_unless_dev_asks_for_nano():
+    models = MODEL["models"]
+    assert model_revision(None) == model_revision("") == models["full"]["revision"]
+    assert model_revision("nano") == models["nano"]["revision"]
+    with pytest.raises(ValueError, match="full, nano"):
+        model_revision("Nano")

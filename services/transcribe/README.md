@@ -128,6 +128,7 @@ location every pre-existing upload was backfilled to.
 | `MAX_CONCURRENT_ACTIVITY_TASK_EXECUTIONS` |       No | `1`                                           | Maximum concurrent activities                                  |
 | `WHISPER_MODEL`                           |       No | `base`                                        | faster-whisper model                                           |
 | `COHERE_TRANSCRIBE_2_LANGUAGES`           |       No | none                                          | Languages Transcribe 2 does, such as `en,es`; Whisper the rest |
+| `COHERE_TRANSCRIBE_2_MODEL`               |       No | `full`                                        | `full` or `nano`; the image sets the one it was built with     |
 | `MODEL_RESIDENCY`                         |       No | `auto`                                        | `both` or `swap` the models on the GPU; `auto` goes by memory  |
 | `COHERE_TRANSCRIBE_2_PYTHON`              |       No | `cohere_transcribe_2/.venv/bin/python`        | Interpreter with Transcribe 2's packages                       |
 | `WTPSPLIT_MODEL`                          |       No | `sat-12l-sm`                                  | wtpsplit SaT model                                             |
