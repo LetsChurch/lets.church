@@ -9,6 +9,7 @@ import {
 } from '@tabler/icons-react';
 import { useMemo } from 'react';
 
+import { OriginalSearchHint } from '@/components/original-search-hint';
 import {
   type PlaylistPage,
   PlaylistSidebar,
@@ -80,8 +81,7 @@ export function MediaSidebarTabs({
     resetSearch();
   };
 
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const query = e.target.value;
+  const handleSearch = (query: string) => {
     $searchQuery.set(query);
     void performSearch(query, paragraphs);
   };
@@ -152,17 +152,19 @@ export function MediaSidebarTabs({
                     <input
                       type="text"
                       value={searchQuery}
-                      onChange={handleSearchChange}
+                      onChange={(e) => handleSearch(e.target.value)}
                       placeholder="Search transcript..."
-                      className="text-primary w-full rounded-md border border-zinc-200 bg-transparent px-3 py-1.5 pr-8 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none dark:border-zinc-800"
+                      className="text-primary w-full rounded-md border border-zinc-200 bg-transparent px-3 py-1.5 pr-16 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500 focus:outline-none dark:border-zinc-800"
                       // oxlint-disable-next-line jsx-a11y/no-autofocus -- this is rendered by user interaction
                       autoFocus
                     />
-                    {hasQuery ? (
-                      <div className="absolute top-1/2 right-2 -translate-y-1/2 text-xs text-gray-400">
-                        {searchResults.length}
-                      </div>
-                    ) : null}
+                    <div className="absolute top-1/2 right-2 flex -translate-y-1/2 items-center gap-1 text-xs text-gray-400">
+                      {hasQuery ? <span>{searchResults.length}</span> : null}
+                      <OriginalSearchHint
+                        paragraphs={paragraphs}
+                        onSearch={handleSearch}
+                      />
+                    </div>
                   </div>
                   <button
                     type="button"
