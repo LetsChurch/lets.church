@@ -29,7 +29,10 @@ const moduleLogger = logger.child({
 export default async function clearTranscriptParagraphs(
   uploadRecordId: string,
 ) {
-  const changed = await replaceTranscriptParagraphs(uploadRecordId, [], null);
+  const changed = await replaceTranscriptParagraphs(uploadRecordId, [], {
+    language: null,
+    engine: null,
+  });
   if (!changed) {
     // No paragraphs to drop, so the replace above reset nothing. An upload
     // can still hold a summary without paragraphs (from before paragraphs

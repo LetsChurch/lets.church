@@ -21,6 +21,7 @@ vi.mock('@temporalio/workflow', () => {
     }
   }
   return {
+    ActivityCancellationType: {},
     ApplicationFailure,
     CancelledFailure,
     ContinueAsNew,

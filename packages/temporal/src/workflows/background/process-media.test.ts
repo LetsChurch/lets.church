@@ -17,8 +17,25 @@ const mocks = vi.hoisted(() => ({
     action: 'proceed',
     storageLocation: 'idrive',
   })),
-  transcribe: vi.fn(async () => ({ transcriptJsonKey: 'k/transcript.json' })),
+  transcribe: vi.fn(async (): Promise<Record<string, unknown>> => ({
+    transcriptJsonKey: 'k/transcript.json',
+  })),
   getUploadLanguageOverride: vi.fn(async (): Promise<string | null> => null),
+  getTranscribeOptions: vi.fn(
+    async (): Promise<{ language: string | null; engine: string | null }> => ({
+      language: null,
+      engine: null,
+    }),
+  ),
+  recordTranscriptionRun: vi.fn(async () => undefined),
+  keepSpeakers: vi.fn(),
+  touchUpTranscript: vi.fn(
+    async (
+      ..._: unknown[]
+    ): Promise<{ touchedUp: boolean; problem?: string; gone?: boolean }> => ({
+      touchedUp: true,
+    }),
+  ),
   transcode: vi.fn(async () => undefined),
   createThumbnails: vi.fn(
     async (): Promise<{ storyboard: { status: string } | null } | undefined> =>
@@ -28,7 +45,7 @@ const mocks = vi.hoisted(() => ({
   startChild: vi.fn(async () => undefined),
   cancelExternal: vi.fn(async (_id: string) => undefined),
   measurePublicUsage: vi.fn(async () => undefined),
-  storeTranscriptParagraphs: vi.fn(async () => undefined),
+  storeTranscriptParagraphs: vi.fn(async (..._: unknown[]) => undefined),
   updateUploadRecord: vi.fn(async () => undefined),
   clearTranscriptParagraphs: vi.fn(async () => ({ changed: false })),
 }));
@@ -72,6 +89,7 @@ vi.mock('@temporalio/workflow', () => {
     WorkflowIdReusePolicy: { ALLOW_DUPLICATE: 1 },
     workflowInfo: () => ({
       attempt: mocks.attempt,
+      runId: 'run-1',
       retryPolicy: { maximumAttempts: 5 },
     }),
   };
@@ -164,6 +182,25 @@ describe('processMediaWorkflow when the upload is deleted', () => {
 
     expect(mocks.sendUploadErrorNotification).toHaveBeenCalledOnce();
     expect(mocks.triggerPagerDutyAlert).toHaveBeenCalledOnce();
+  });
+
+  test('a retranscription reports its own failure', async () => {
+    mocks.attempt = 5;
+    mocks.isUploadDeleted.mockResolvedValue(false);
+    mocks.getFinalizedUploadKey.mockRejectedValue(new Error('no GPU'));
+
+    await expect(
+      processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        true,
+        [],
+        'cohere-transcribe-2.0',
+      ),
+    ).rejects.toThrow('no GPU');
+
+    expect(mocks.sendUploadErrorNotification).not.toHaveBeenCalled();
+    expect(mocks.triggerPagerDutyAlert).not.toHaveBeenCalled();
   });
 
   test('runs started before the patch keep the old behavior', async () => {
@@ -316,6 +353,27 @@ describe('processMediaWorkflow when annotation fails', () => {
         component: 'annotate-transcript',
       }),
     );
+    expect(mocks.sendUploadErrorNotification).not.toHaveBeenCalled();
+  });
+
+  test('finishes a retranscription, then reports it as failed, without paging', async () => {
+    mocks.isUploadDeleted.mockResolvedValue(false);
+
+    await expect(
+      processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        false,
+        [],
+        'cohere-transcribe-2.0',
+      ),
+    ).rejects.toThrow('The transcript was replaced, but annotating it failed');
+
+    expect(mocks.executeChild).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ workflowId: 'media:upload-1/key' }),
+    );
+    expect(mocks.triggerPagerDutyAlert).not.toHaveBeenCalled();
     expect(mocks.sendUploadErrorNotification).not.toHaveBeenCalled();
   });
 
@@ -556,52 +614,272 @@ describe('processMediaWorkflow for a silent replacement whose transcode fails', 
   });
 });
 
-describe('processMediaWorkflow with a language override', () => {
+describe('processMediaWorkflow with a chosen language or engine', () => {
   const withAudio = probeOf('60', [
     { codec_type: 'video' },
     { codec_type: 'audio' },
   ]);
+  const base = ['upload-1', 'upload-1/key', 'idrive'];
 
   beforeEach(() => {
     mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
     mocks.probe.mockReset().mockResolvedValue(withAudio);
     mocks.transcribe.mockClear();
+    mocks.recordTranscriptionRun.mockClear();
     mocks.getUploadLanguageOverride.mockReset().mockResolvedValue(null);
+    mocks.getTranscribeOptions
+      .mockReset()
+      .mockResolvedValue({ language: null, engine: null });
   });
 
-  test('forces transcription to the override', async () => {
-    mocks.getUploadLanguageOverride.mockResolvedValue('sv');
+  // A worker from before an argument existed still serves uploads without it.
+  test.each([
+    [{ language: null, engine: null }, []],
+    [{ language: 'sv', engine: null }, ['sv']],
+    [{ language: null, engine: 'whisper' }, [null, 'whisper']],
+    [{ language: 'en', engine: 'whisper' }, ['en', 'whisper']],
+  ])('passes %j as %j', async (options, args) => {
+    mocks.getTranscribeOptions.mockResolvedValue(options);
 
     await processMediaWorkflow('upload-1', 'transcribe');
 
-    expect(mocks.transcribe).toHaveBeenCalledWith(
+    expect(mocks.transcribe.mock.calls.at(-1)).toEqual([...base, ...args]);
+  });
+
+  test('an engine the caller asks for wins', async () => {
+    mocks.getTranscribeOptions.mockResolvedValue({
+      language: null,
+      engine: 'whisper',
+    });
+
+    await processMediaWorkflow(
       'upload-1',
-      'upload-1/key',
-      'idrive',
-      'sv',
+      'transcribe',
+      false,
+      [],
+      'cohere-transcribe-2.0',
+    );
+
+    expect(mocks.transcribe.mock.calls.at(-1)).toEqual([
+      ...base,
+      null,
+      'cohere-transcribe-2.0',
+    ]);
+    // Its speakers aren't the ones people named.
+    expect(mocks.storeTranscriptParagraphs.mock.calls.at(-1)?.[2]).toEqual({
+      forgetSpeakerNames: true,
+    });
+  });
+
+  test('records how long the engine took', async () => {
+    const timings = { audioSeconds: 60, recognizeSeconds: 2 };
+    mocks.transcribe.mockResolvedValueOnce({
+      transcriptJsonKey: 'k/transcript.json',
+      engine: 'whisper',
+      language: 'en',
+      timings,
+    });
+
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.recordTranscriptionRun).toHaveBeenCalledWith(
+      'upload-1',
+      'run-1',
+      { kind: 'pipeline', engine: 'whisper', language: 'en', timings },
     );
   });
 
-  test('leaves the language argument out when there is none', async () => {
-    await processMediaWorkflow('upload-1', 'transcribe');
+  describe('punctuation', () => {
+    const transcribed = (engine: string, language = 'en') =>
+      mocks.transcribe.mockResolvedValueOnce({
+        transcriptJsonKey: 'k/transcript.json',
+        engine,
+        language,
+      });
+    beforeEach(() => {
+      mocks.touchUpTranscript.mockReset().mockResolvedValue({
+        touchedUp: true,
+      });
+      mocks.storeTranscriptParagraphs.mockClear();
+    });
 
-    expect(mocks.transcribe.mock.calls.at(-1)).toEqual([
-      'upload-1',
-      'upload-1/key',
-      'idrive',
-    ]);
+    test("is corrected in Transcribe 2's transcript, shown uncorrected until then", async () => {
+      transcribed('cohere-transcribe-2.0');
+      await processMediaWorkflow('upload-1', 'transcribe');
+      expect(mocks.touchUpTranscript).toHaveBeenCalledWith(
+        'upload-1',
+        'k/transcript.json',
+        expect.any(String),
+      );
+      const [corrected = 0] = mocks.touchUpTranscript.mock.invocationCallOrder;
+      const stored = mocks.storeTranscriptParagraphs.mock.invocationCallOrder;
+      expect(stored.map((at) => at > corrected)).toEqual([false, true]);
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenNthCalledWith(
+        1,
+        'upload-1',
+        'k/transcript.json',
+        { provisional: true },
+      );
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenLastCalledWith(
+        'upload-1',
+        'k/transcript.json',
+        { keepParagraphLabels: true },
+      );
+    });
+
+    test("stops when the upload's file was replaced meanwhile", async () => {
+      transcribed('cohere-transcribe-2.0');
+      mocks.touchUpTranscript.mockResolvedValue({
+        touchedUp: false,
+        gone: true,
+      });
+      await processMediaWorkflow('upload-1', 'transcribe');
+      // Only the one shown while it waited.
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledWith(
+        'upload-1',
+        'k/transcript.json',
+        { provisional: true },
+      );
+    });
+
+    test('is corrected before a retranscription replaces the old one', async () => {
+      transcribed('cohere-transcribe-2.0');
+      await processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        false,
+        [],
+        'cohere-transcribe-2.0',
+      );
+      expect(mocks.touchUpTranscript).toHaveBeenCalledOnce();
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledExactlyOnceWith(
+        'upload-1',
+        'k/transcript.json',
+        { forgetSpeakerNames: true },
+      );
+    });
+
+    test.each([
+      [true, { keepSpeakers: true }],
+      [false, { forgetSpeakerNames: true }],
+    ])('comes after keeping speakers (%s)', async (kept, options) => {
+      transcribed('cohere-transcribe-2.0');
+      mocks.keepSpeakers.mockReset().mockResolvedValue(kept);
+      await processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        false,
+        [],
+        'cohere-transcribe-2.0',
+        'named',
+      );
+      expect(mocks.keepSpeakers).toHaveBeenCalledExactlyOnceWith(
+        'upload-1',
+        'k/transcript.json',
+        expect.any(String),
+        'named',
+      );
+      expect(mocks.keepSpeakers.mock.invocationCallOrder[0]).toBeLessThan(
+        mocks.touchUpTranscript.mock.invocationCallOrder[0] ?? 0,
+      );
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledExactlyOnceWith(
+        'upload-1',
+        'k/transcript.json',
+        options,
+      );
+    });
+
+    test.each([
+      ['whisper', 'en', false],
+      ['whisper', 'sv', true],
+      ['cohere-transcribe-2.0', 'es', false],
+    ])("in %s's transcripts of %s: %s", async (engine, language, touched) => {
+      transcribed(engine, language);
+      await processMediaWorkflow('upload-1', 'transcribe');
+      expect(mocks.touchUpTranscript).toHaveBeenCalledTimes(touched ? 1 : 0);
+    });
+
+    test('can fail without failing the upload', async () => {
+      transcribed('cohere-transcribe-2.0');
+      mocks.touchUpTranscript.mockRejectedValue(new Error('no capacity'));
+      await processMediaWorkflow('upload-1', 'transcribe');
+      // The second finds the same transcript, and changes nothing.
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledTimes(2);
+    });
+
+    test.each([
+      [
+        "couldn't correct",
+        () =>
+          mocks.touchUpTranscript.mockRejectedValue(new Error('no capacity')),
+        /correcting its punctuation failed: no capacity/,
+      ],
+      [
+        'mostly left uncorrected',
+        () =>
+          mocks.touchUpTranscript.mockResolvedValue({
+            touchedUp: true,
+            problem: 'the model refused',
+          }),
+        /mostly uncorrected: the model refused/,
+      ],
+    ])('that a retranscription %s is reported', async (_, touchUp, problem) => {
+      transcribed('cohere-transcribe-2.0');
+      mocks.isUploadDeleted.mockResolvedValue(false);
+      touchUp();
+      await expect(
+        processMediaWorkflow(
+          'upload-1',
+          'transcribe',
+          false,
+          [],
+          'cohere-transcribe-2.0',
+        ),
+      ).rejects.toThrow(problem);
+    });
+
+    test('stops when the upload is cancelled', async () => {
+      transcribed('cohere-transcribe-2.0');
+      mocks.isUploadDeleted.mockResolvedValue(false);
+      mocks.touchUpTranscript.mockRejectedValue(new CancelledFailure('x'));
+      await expect(
+        processMediaWorkflow('upload-1', 'transcribe'),
+      ).rejects.toThrow();
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+    });
   });
 
-  test('a run from before the change neither reads nor passes it', async () => {
+  test('a worker from before the timings records nothing', async () => {
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.recordTranscriptionRun).not.toHaveBeenCalled();
+  });
+
+  test('a run from before the engines reads only the language', async () => {
     mocks.getUploadLanguageOverride.mockResolvedValue('sv');
     mocks.patched.mockImplementation(
-      (id: string) => id !== 'transcribe-language-override-v1',
+      (id: string) => id !== 'transcribe-engines-v1',
+    );
+
+    await processMediaWorkflow('upload-1', 'transcribe');
+
+    expect(mocks.getTranscribeOptions).not.toHaveBeenCalled();
+    expect(mocks.transcribe.mock.calls.at(-1)).toEqual([...base, 'sv']);
+  });
+
+  test('a run from before the language override reads neither', async () => {
+    mocks.getUploadLanguageOverride.mockResolvedValue('sv');
+    mocks.patched.mockImplementation(
+      (id: string) =>
+        id !== 'transcribe-language-override-v1' &&
+        id !== 'transcribe-engines-v1',
     );
 
     await processMediaWorkflow('upload-1', 'transcribe');
 
     expect(mocks.getUploadLanguageOverride).not.toHaveBeenCalled();
-    expect(mocks.transcribe.mock.calls.at(-1)).toHaveLength(3);
+    expect(mocks.transcribe.mock.calls.at(-1)).toEqual(base);
   });
 });
 

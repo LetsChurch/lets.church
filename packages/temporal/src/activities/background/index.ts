@@ -117,6 +117,7 @@ export {
   type ReprocessBatch,
 } from './get-reprocess-batch';
 export { getStoredProbe } from './get-stored-probe';
+export { default as getTranscribeOptions } from './get-transcribe-options';
 export { default as getUploadLanguageOverride } from './get-upload-language-override';
 export { default as indexDocument } from './index-document';
 export { default as isUploadFinalized } from './is-upload-finalized';
@@ -195,6 +196,9 @@ export {
   buildModerationAlertEmail,
 } from './moderation-alert';
 export { suggestUploadSeries } from './suggest-upload-series';
+export { recordTranscriptionRun } from './transcription-run';
+export { keepSpeakers } from './keep-speakers';
+export { default as touchUpTranscript } from './touch-up-transcript';
 export { default as storeTranscriptParagraphs } from './store-transcript-paragraphs';
 export { default as clearTranscriptParagraphs } from './clear-transcript-paragraphs';
 export { default as subscribeNewsletter } from './subscribe-newsletter';

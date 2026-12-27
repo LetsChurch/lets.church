@@ -4,6 +4,7 @@ import {
   CancellationScope,
   executeChild,
   getExternalWorkflowHandle,
+  isCancellation,
   log,
   ParentClosePolicy,
   patched,
@@ -17,6 +18,7 @@ import {
 import { invariant } from 'es-toolkit';
 
 import type * as backgroundActivities from '../../activities/background';
+import type { TranscriptionTimings } from '../../activities/background/transcription-run';
 import type * as probeActivities from '../../activities/probe';
 import type * as transcodeActivities from '../../activities/transcode';
 import {
@@ -34,6 +36,11 @@ import {
   isDeterministicLlmFallbackFailure,
 } from '../../util/llm-completion-guards';
 import {
+  getsTouchUp,
+  type KeepSpeakers,
+  type TranscriptEngine,
+} from '../../util/transcript-engine';
+import {
   type Probe,
   probeHasAudio,
   probeIs4k,
@@ -44,6 +51,7 @@ import { inheritPriority } from '../priority';
 import { annotateTranscriptWorkflow } from './annotate-transcript';
 import { generateStoryboardWorkflow } from './generate-storyboard';
 import { indexDocumentWorkflow } from './index-document';
+import { touchUpRetranscriptionFlex, touchUpTranscriptFlex } from './llm-flex';
 import { moderateUploadWorkflow } from './moderate-upload';
 import { moveUploadRecordWorkflow } from './storage-move';
 import { suggestUploadSeriesWorkflow } from './suggest-upload-series';
@@ -121,17 +129,25 @@ function transcodeActivitiesFor(probeRes: Probe) {
 
 // Served by the Python worker (services/transcribe), so there's no TS module to
 // derive the type from; this mirrors its `transcribe` activity signature.
+// Pass `language` and `engine` only when set, so a worker from before they
+// existed still serves uploads without them.
 type TranscribeActivities = {
   transcribe(
     uploadRecordId: string,
     s3UploadKey: string,
     storageLocation?: string,
-    // ISO 639-1 code to force Whisper to; detected when left out.
-    language?: string,
+    // ISO 639-1 code to force; detected when left out.
+    language?: string | null,
+    // The worker chooses by language when left out.
+    engine?: TranscriptEngine,
   ): Promise<{
     transcriptKey: string;
     transcriptJsonKey: string;
     additionalKeys: string[];
+    // Absent from a worker that predates them.
+    engine?: string;
+    language?: string;
+    timings?: TranscriptionTimings;
   }>;
 };
 
@@ -148,7 +164,10 @@ function transcribeFor(probeRes: Probe) {
 const {
   getFinalizedUploadKey,
   getStoredProbe,
+  getTranscribeOptions,
   getUploadLanguageOverride,
+  keepSpeakers,
+  recordTranscriptionRun,
   storeTranscriptParagraphs,
   clearTranscriptParagraphs,
   updateUploadRecord,
@@ -259,18 +278,26 @@ export async function processMediaWorkflow(
   // channel, or WEB_URL unset). Built outside the workflow sandbox — never
   // call `uploadDashboardLinks`/`absoluteWebUrl` here (they read process.env).
   links: Array<LcLink> = [],
+  // Force a speech model (retranscribing). Left out, the channel's setting
+  // and then the worker decide.
+  forcedEngine?: TranscriptEngine,
+  // Retranscribing only: give the new transcript the old one's speakers.
+  keep?: KeepSpeakers,
 ) {
   const inheritChildPriority = patched(
     'inherit-process-media-child-priority-v1',
   );
   const storageLocationsV1 = patched('storage-locations-v1');
   const stopQuietlyWhenDeleted = patched('process-media-stop-when-deleted-v1');
+  let retranscribeProblem: string | null = null;
   const annotateFailureNonFatal = patched('process-media-annotate-nonfatal-v1');
   const storyboardInThumbnails = patched('storyboard-in-thumbnails-v1');
   const skipTranscribeWithoutAudio = patched(
     'skip-transcribe-without-audio-v1',
   );
   const transcribeLanguageOverride = patched('transcribe-language-override-v1');
+  // The channel's choice of speech model, and a record of each run's timing.
+  const transcribeEngines = patched('transcribe-engines-v1');
   // An audio recording with metadata `data` streams is audio, not video: no
   // thumbnails or storyboard, which have no picture to take.
   const ignoreDataStreams = patched('audio-file-ignores-data-streams-v1');
@@ -278,6 +305,8 @@ export async function processMediaWorkflow(
   const moderateAfterTranscribe = patched(
     'moderate-upload-after-transcribe-v1',
   );
+  // Correct the punctuation of Transcribe 2's transcripts before using them.
+  const touchUp = patched('touch-up-transcript-v1');
   // Suggest a series for each newly annotated upload.
   const suggestSeriesAfterAnnotate = patched(
     'suggest-series-after-annotate-v1',
@@ -342,24 +371,28 @@ export async function processMediaWorkflow(
     // A video with no audio track has nothing to transcribe: the transcribe
     // worker's audio extraction fails on every attempt.
     const hasNoAudio = skipTranscribeWithoutAudio && !probeHasAudio(probeRes);
-    // An editor's language override forces Whisper to it. Passed only when
-    // set, so a transcribe worker from before the argument still serves
-    // uploads without one.
-    const language =
-      wantsTranscript && !hasNoAudio && transcribeLanguageOverride
-        ? await getUploadLanguageOverride(targetId)
-        : null;
-    const transcribePromise =
-      wantsTranscript && !hasNoAudio
-        ? language
-          ? transcribeFor(probeRes)(
-              targetId,
-              s3UploadKey,
-              storageLocation,
-              language,
-            )
-          : transcribeFor(probeRes)(targetId, s3UploadKey, storageLocation)
-        : null;
+    const willTranscribe = wantsTranscript && !hasNoAudio;
+    let language: string | null = null;
+    let engine = forcedEngine ?? null;
+    if (willTranscribe && transcribeEngines) {
+      const chosen = await getTranscribeOptions(targetId);
+      language = chosen.language;
+      engine ??= chosen.engine;
+    } else if (willTranscribe && transcribeLanguageOverride) {
+      language = await getUploadLanguageOverride(targetId);
+    }
+    const transcribePromise = willTranscribe
+      ? transcribeFor(probeRes)(
+          targetId,
+          s3UploadKey,
+          storageLocation,
+          ...(engine
+            ? ([language, engine] as const)
+            : language
+              ? ([language] as const)
+              : []),
+        )
+      : null;
 
     const transcodePromise =
       scope === 'everything' || scope === 'transcode'
@@ -545,7 +578,78 @@ export async function processMediaWorkflow(
     if (transcribePromise) {
       const res = await transcribePromise;
 
-      await storeTranscriptParagraphs(targetId, res.transcriptJsonKey);
+      // Before the touch-up, which cuts paragraphs where the speaker changes.
+      const kept =
+        forcedEngine && keep
+          ? await keepSpeakers(
+              targetId,
+              res.transcriptJsonKey,
+              s3UploadKey,
+              keep,
+            )
+          : false;
+
+      const correct = touchUp && getsTouchUp(res.engine, res.language);
+      if (correct) {
+        // The worker has already marked the upload as transcribed, and this
+        // can wait hours for capacity: meanwhile, show the transcript as it
+        // is. Not over a finished one of the same file, whose annotations
+        // would go with it; retranscribing, there always is one.
+        if (!forcedEngine) {
+          await storeTranscriptParagraphs(targetId, res.transcriptJsonKey, {
+            provisional: true,
+          });
+        }
+        setCurrentDetails('Correcting punctuation');
+        let isGone = false;
+        try {
+          const { problem, gone = false } = await (
+            forcedEngine ? touchUpRetranscriptionFlex : touchUpTranscriptFlex
+          )(targetId, res.transcriptJsonKey, s3UploadKey);
+          isGone = gone;
+          if (problem && forcedEngine) {
+            retranscribeProblem = `The transcript was replaced, but its punctuation is mostly uncorrected: ${problem}`;
+          }
+        } catch (err) {
+          if (isCancellation(err)) throw err;
+          const error = err instanceof Error ? err.message : String(err);
+          log.warn('Correcting punctuation failed; going on without it', {
+            targetId,
+            error,
+          });
+          if (forcedEngine) {
+            retranscribeProblem = `The transcript was replaced, but correcting its punctuation failed: ${error}`;
+          }
+        }
+        if (isGone) {
+          // Deleted, or its file replaced, which has a run of its own: the
+          // transcript is that one's by now.
+          setCurrentDetails('Upload deleted or replaced — stopped');
+          if (!forcedEngine) return;
+          throw ApplicationFailure.nonRetryable(
+            'The upload was deleted or its file replaced',
+          );
+        }
+      }
+
+      await storeTranscriptParagraphs(
+        targetId,
+        res.transcriptJsonKey,
+        ...(forcedEngine
+          ? [kept ? { keepSpeakers: true } : { forgetSpeakerNames: true }]
+          : correct
+            ? // Someone may have labelled paragraphs of the uncorrected one.
+              [{ keepParagraphLabels: true }]
+            : []),
+      );
+      if (transcribeEngines && res.engine) {
+        await recordTranscriptionRun(targetId, workflowInfo().runId, {
+          kind: 'pipeline',
+          engine: res.engine,
+          language: res.language,
+          timings: res.timings ?? {},
+        });
+      }
 
       // LLM post-processing. Summary and annotation pipelines run as
       // independent child workflows so admins can regenerate either one
@@ -560,6 +664,8 @@ export async function processMediaWorkflow(
       // These always run on the transcribe path (no skip option). A changed
       // transcript atomically replaces paragraphs, cascade-deletes annotations,
       // and invalidates summary state; an identical activity retry is a no-op.
+      // (Retrying this whole workflow isn't, for a touched-up transcript: the
+      // model may punctuate it differently the second time.)
       // The Batch submission checks below then skip any work that is already
       // present, preserving retry idempotency without retaining stale output.
       //
@@ -663,13 +769,18 @@ export async function processMediaWorkflow(
           ) {
             return;
           }
-          await triggerPagerDutyAlert({
-            dedupKey: `annotate-transcript:${targetId}`,
-            summary: `Annotating transcript failed for upload ${targetId}: ${message}`,
-            component: 'annotate-transcript',
-            uploadId: targetId,
-            customDetails: { uploadRecordId: targetId, error: message },
-          });
+          if (forcedEngine) {
+            // Reported by the retranscription, once the rest is done.
+            retranscribeProblem = `The transcript was replaced, but annotating it failed: ${message}`;
+          } else {
+            await triggerPagerDutyAlert({
+              dedupKey: `annotate-transcript:${targetId}`,
+              summary: `Annotating transcript failed for upload ${targetId}: ${message}`,
+              component: 'annotate-transcript',
+              uploadId: targetId,
+              customDetails: { uploadRecordId: targetId, error: message },
+            });
+          }
         } catch {
           // swallow — alerting is best-effort
         }
@@ -707,6 +818,9 @@ export async function processMediaWorkflow(
       ...staticMeta({ summary: 'Index media', links }),
       retry: { maximumAttempts: 2 },
     });
+    if (retranscribeProblem) {
+      throw ApplicationFailure.nonRetryable(retranscribeProblem);
+    }
   } catch (err) {
     // This workflow was cancelled (e.g. the upload is being deleted): not a
     // failure, so no error email or page. Cancellation isn't retried, so just
@@ -729,9 +843,11 @@ export async function processMediaWorkflow(
     const maxAttempts = retryPolicy?.maximumAttempts ?? 1;
     const terminal =
       isDeterministicLlmFallbackFailure(err) || attempt >= maxAttempts;
-    if (terminal) {
+    if (terminal) setCurrentDetails('Failed');
+    // Only a retranscription forces an engine. It reports the failure itself,
+    // and nobody uploaded anything.
+    if (terminal && !forcedEngine) {
       const message = err instanceof Error ? err.message : String(err);
-      setCurrentDetails('Failed');
       await sendUploadErrorNotification(targetId, message);
       // Best-effort ops alert on final failure; never mask the original
       // error if PagerDuty itself is unavailable.

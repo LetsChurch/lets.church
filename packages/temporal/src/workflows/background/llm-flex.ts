@@ -1,4 +1,7 @@
-import { proxyActivities } from '@temporalio/workflow';
+import {
+  ActivityCancellationType,
+  proxyActivities,
+} from '@temporalio/workflow';
 
 import type * as backgroundActivities from '../../activities/background';
 import { BACKGROUND_QUEUE } from '../../queues';
@@ -49,6 +52,25 @@ export const { translateTranscript: translateTranscriptFlex } = proxyActivities<
   scheduleToCloseTimeout: '6 hours',
   heartbeatTimeout: '5 minutes',
 });
+
+const TOUCH_UP_OPTIONS = {
+  ...FLEX_ACTIVITY_OPTIONS,
+  // Several rounds of calls, as when annotating.
+  startToCloseTimeout: '4 hours',
+  // It writes files: see TRANSCODE_ACTIVITY_OPTIONS in process-media.ts.
+  cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+  heartbeatTimeout: '5 minutes',
+} as const;
+
+// A new upload's annotations and summary wait for this, and it's fine without.
+export const { touchUpTranscript: touchUpTranscriptFlex } = proxyActivities<
+  typeof backgroundActivities
+>({ ...TOUCH_UP_OPTIONS, scheduleToCloseTimeout: '3 hours' });
+
+// Retranscribing, the old transcript is up meanwhile, and no later run would
+// correct one that was stored without this. So it gets the usual three days.
+export const { touchUpTranscript: touchUpRetranscriptionFlex } =
+  proxyActivities<typeof backgroundActivities>(TOUCH_UP_OPTIONS);
 
 // Embeddings share the retry policy during the direct-API cutover, but remain
 // on the standard tier because OpenAI Flex only supports Responses and Chat

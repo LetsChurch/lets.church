@@ -10,7 +10,8 @@ const mocks = vi.hoisted(() => {
   const chain = () => {
     const c = {
       from: () => c,
-      where: () => c,
+      // Awaited as is for the upload, or ordered for its paragraphs.
+      where: () => Object.assign(Promise.resolve([]), c),
       orderBy: async () => existing,
     };
     return c;
@@ -109,7 +110,10 @@ describe('clearTranscriptParagraphs', () => {
         summaryEmbedding: null,
       }),
     );
-    expect(mocks.calls.updates).toContainEqual({ transcriptLanguage: null });
+    expect(mocks.calls.updates).toContainEqual({
+      transcriptLanguage: null,
+      transcriptEngine: null,
+    });
     // Pending tag requests for the old labels can't be approved any more.
     expect(mocks.calls.updates).toContainEqual({
       status: 'CANCELLED',
