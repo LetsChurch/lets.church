@@ -17,6 +17,8 @@ import logging
 import re
 from typing import Any
 
+from .punctuation import ends_nothing
+
 logger = logging.getLogger(__name__)
 
 
@@ -25,6 +27,19 @@ _PUNCT_RE = re.compile(r"[^\w\s]")
 
 def _normalize(word: str) -> str:
     return _PUNCT_RE.sub("", word).lower().strip()
+
+
+# What a sentence can't end with, though the splitter sometimes ends one there.
+_DANGLING_RE = re.compile(r"[,:\-–—]+$")
+_ENDED_RE = re.compile(r"[.!?;…][\"'”’)\]]*$")
+
+
+def end_sentence(text: str) -> str:
+    """The sentence with a final period, unless it has an ending of its own.
+    Never "writes,." or '."."'."""
+    if _ENDED_RE.search(text):
+        return text
+    return (_DANGLING_RE.sub("", text).rstrip() or text) + "."
 
 
 def group_consecutive_by_speaker(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -69,8 +84,7 @@ def sentences_to_segments(
             text = sentence.strip()
             if not text:
                 continue
-            if not text.endswith((".", "!", "?", ";")):
-                text += "."
+            text = end_sentence(text)
             sentences.append(
                 {
                     "text": text,
@@ -88,18 +102,30 @@ def sentences_to_segments(
 
     for sent in sentences:
         sent_words: list[dict[str, Any]] = []
+        opening: list[str] = []
         for tok in sent["text"].split():
             tok_norm = _normalize(tok)
             if not tok_norm:
+                # A mark set off by spaces ("Q & A", French "?") has no time of
+                # its own. It's still a word: annotations are placed by counting
+                # the words between spaces in the text.
+                if sent_words:
+                    last = sent_words[-1]
+                    sent_words.append({**last, "word": tok, "start": last["end"]})
+                else:
+                    opening.append(tok)
                 continue
 
             matched = False
             search_end = min(word_pos + 10, len(words))
             for i in range(word_pos, search_end):
                 orig_norm = _normalize(words[i]["word"])
-                if orig_norm == tok_norm or tok_norm.startswith(orig_norm):
+                if orig_norm and tok_norm.startswith(orig_norm):
                     updated = dict(words[i])
                     updated["word"] = tok
+                    start = updated["start"]
+                    sent_words += [{**updated, "word": m, "end": start} for m in opening]
+                    opening = []
                     sent_words.append(updated)
                     word_pos = i + 1
                     matched = True
@@ -199,6 +225,47 @@ def merge_paragraphs_by_chars(
             # paragraph is reconstructed downstream — keeps the
             # accumulator honest about rendered length.
             current_chars += text_len + 1
+
+
+_SENTENCE_END_RE = re.compile(r"[.?!…][\"'”’)\]]*$")
+
+
+def split_punctuated_segments(
+    segments: list[dict[str, Any]], language: str, paragraph_target_chars: int = 0
+) -> list[dict[str, Any]]:
+    """Sentences and paragraphs from the transcript's own punctuation, for words
+    whose breaks punctuation.py has checked. The words stay as they are.
+
+    packages/temporal/src/util/touch-up.ts makes paragraphs the same way.
+    """
+    processed: list[dict[str, Any]] = []
+    for group in group_consecutive_by_speaker(segments):
+        words = [w for seg in group["segments"] for w in seg.get("words", [])]
+        if not words:
+            processed.extend(group["segments"])
+            continue
+        sentences: list[list[dict[str, Any]]] = [[]]
+        for i, word in enumerate(words):
+            sentences[-1].append(dict(word))
+            text = word["word"]
+            ends = _SENTENCE_END_RE.search(text) and not ends_nothing(text, language)
+            if ends and i < len(words) - 1:
+                sentences.append([])
+        produced = [
+            {
+                "start": sentence[0]["start"],
+                "end": sentence[-1]["end"],
+                "text": " ".join(w["word"] for w in sentence),
+                "speaker": group["speaker"],
+                "words": sentence,
+                "paragraph_idx": i,
+                "is_paragraph_start": True,
+            }
+            for i, sentence in enumerate(sentences)
+        ]
+        merge_paragraphs_by_chars(produced, paragraph_target_chars)
+        processed.extend(produced)
+    return processed
 
 
 def process_speaker_segments(

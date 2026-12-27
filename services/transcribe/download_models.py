@@ -10,17 +10,25 @@ into the HF cache; at runtime, the worker libraries pick them up from there.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import time
 import traceback
+from pathlib import Path
 
 # Belt-and-braces: hide CUDA from any transitive import that decides to probe.
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "")
 os.environ.setdefault("NEMO_DISABLE_TELEMETRY", "1")
 
 
-def _snapshot(repo_id: str, *, attempts: int = 3) -> None:
+def _snapshot(
+    repo_id: str,
+    *,
+    revision: str | None = None,
+    ignore: list[str] | None = None,
+    attempts: int = 3,
+) -> None:
     from huggingface_hub import snapshot_download
 
     token = os.getenv("HUGGINGFACE_TOKEN") or None
@@ -38,7 +46,13 @@ def _snapshot(repo_id: str, *, attempts: int = 3) -> None:
     delay = 5.0
     for attempt in range(1, attempts + 1):
         try:
-            snapshot_download(repo_id=repo_id, token=token, etag_timeout=30)
+            snapshot_download(
+                repo_id=repo_id,
+                revision=revision,
+                token=token,
+                etag_timeout=30,
+                ignore_patterns=ignore,
+            )
             print(f"OK {repo_id}")
             return
         except Exception as exc:
@@ -69,6 +83,22 @@ def _wtpsplit_repo(model_name: str) -> str:
 
 
 def main() -> None:
+    if "--cohere-transcribe-2" in sys.argv[1:]:
+        # The revisions the worker and cohere_transcribe_2/server.py load, so they find
+        # them in the cache.
+        model = json.loads(
+            (Path(__file__).parent / "cohere_transcribe_2" / "model.json").read_text()
+        )
+        for wanted in (model, model["languageDetector"]):
+            _snapshot(wanted["repo"], revision=wanted["revision"])
+        # Its repo has the same weights in three more formats, 6 GB in all.
+        _snapshot(
+            model["punctuation"]["repo"],
+            revision=model["punctuation"]["revision"],
+            ignore=["onnx/*", "*.h5", "*.bin"],
+        )
+        return
+
     whisper_model = os.getenv("WHISPER_MODEL", "base")
     wtpsplit_model = os.getenv("WTPSPLIT_MODEL", "sat-12l-sm")
     titanet_model = os.getenv("TITANET_MODEL", "nvidia/speakerverification_en_titanet_large")

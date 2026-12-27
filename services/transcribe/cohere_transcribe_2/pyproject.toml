@@ -1,0 +1,34 @@
+[project]
+name = "cohere-transcribe-2"
+version = "0.1.0"
+description = "Cohere Transcribe 2 inference, in its own environment beside the transcribe worker"
+requires-python = ">=3.11,<3.12"
+# Kept apart from ../pyproject.toml because this model needs transformers 5,
+# and the worker's NeMo release needs transformers 4. Everything that touches
+# the model is pinned exactly: transcripts and word timings come from it.
+dependencies = [
+    # Not the worker's 2.7.1, which crashed in this model on Apple GPUs.
+    "torch==2.15.0",
+    # The processor aligns word timings with torchaudio.functional.forced_align,
+    # on the CPU, so PyPI's build does. Versioned apart from torch.
+    "torchaudio==2.11.1",
+    "transformers==5.27.1",
+    "librosa>=0.10.0",
+    "soundfile>=0.12.0",
+    "sentencepiece>=0.2.0",
+    "numpy>=1.24.0,<3",
+]
+
+# CUDA 13.2 needs NVIDIA driver 595 or newer on the GPU nodes.
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cu132", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
+]

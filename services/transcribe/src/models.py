@@ -1,18 +1,26 @@
 """Holds the long-lived model handles for the worker process.
 
-All models are loaded once at startup so they stay resident in GPU memory
-across activity invocations.
+Models are loaded once at startup and stay in GPU memory across activity
+invocations. Transcribe 2, its language detector and its punctuation model load on first use, and
+Transcribe 2 shares a small GPU with Whisper by swapping (see residency.py).
 """
 
 from __future__ import annotations
 
 import logging
+import os
+from functools import cached_property
 
+import torch
 from faster_whisper import WhisperModel
 from wtpsplit import SaT
 
 from .alignment import AlignModel, load_align_model
+from .cohere_transcribe_2 import CohereTranscribe2
 from .diarization import TitanetDiarizer
+from .engines import MODEL
+from .punctuation import PunctuationModel
+from .residency import EngineResidency, keep_both_loaded
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +42,14 @@ class ModelManager:
         self.whisper = WhisperModel(whisper_model, device=device, compute_type=compute_type)
         self.whisper_model = whisper_model
         logger.info("faster-whisper model loaded")
+
+        # Transcribe 2 runs in a child process that starts on first use, so a
+        # worker with it switched off pays nothing for it.
+        self.cohere_transcribe_2 = CohereTranscribe2()
+        total = torch.cuda.get_device_properties(0).total_memory if device == "cuda" else None
+        keep_both = keep_both_loaded(total, os.getenv("MODEL_RESIDENCY"))
+        self.engines = EngineResidency(self.whisper.model, self.cohere_transcribe_2, keep_both)
+        logger.info(f"Whisper and Transcribe 2: {'both loaded' if keep_both else 'swapped'}")
 
         # CTC forced alignment refines whisper's word timestamps to true frame
         # ranges, which matters for word-level highlighting on the media page.
@@ -72,6 +88,27 @@ class ModelManager:
             sat.half().to(device)
         self.sat = sat
         logger.info("wtpsplit model loaded")
+
+    @cached_property
+    def language_detector(self) -> WhisperModel:
+        """A small Whisper that tells Transcribe 2 the language. It stays on the
+        GPU, so the large one loads only to transcribe. Like Transcribe 2, it
+        loads on first use."""
+        model = MODEL["languageDetector"]
+        logger.info(f"Loading language detector: {model['repo']}")
+        return WhisperModel(
+            model["repo"],
+            device=self.device,
+            compute_type=self.compute_type,
+            revision=model["revision"],
+        )
+
+    @cached_property
+    def punctuation(self) -> PunctuationModel:
+        """Checks Transcribe 2's sentence breaks. Loads on first use, like it."""
+        model = MODEL["punctuation"]
+        logger.info(f"Loading punctuation model: {model['repo']}")
+        return PunctuationModel(model["repo"], model["revision"], self.device)
 
 
 _manager: ModelManager | None = None

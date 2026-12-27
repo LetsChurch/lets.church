@@ -27,4 +27,11 @@ allowed-unresolved-imports = [
     "sklearn.**",
     "huggingface_hub",
     "huggingface_hub.**",
+    # Installed only in cohere_transcribe_2/'s own environment.
+    "librosa",
+    "transformers",
 ]
+
+[src]
+# One-off evaluation scripts, run by hand against their own environment.
+exclude = ["scripts/bakeoff"]

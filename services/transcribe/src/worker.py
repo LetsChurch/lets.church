@@ -54,7 +54,8 @@ async def main() -> None:
     )
     logger.info(
         f"models: whisper={whisper_model} wtpsplit={wtpsplit_model} "
-        f"titanet={titanet_model} align={align_enabled}"
+        f"titanet={titanet_model} align={align_enabled} "
+        f"cohere_transcribe_2={','.join(sorted(activities.COHERE_TRANSCRIBE_2_LANGUAGES)) or 'off'}"
     )
 
     initialize_models(
@@ -85,7 +86,11 @@ async def main() -> None:
     worker = Worker(
         client,
         task_queue=task_queue,
-        activities=[activities.transcribe],
+        activities=[
+            activities.transcribe,
+            activities.retranscribe_words,
+            activities.retranscribe_clips,
+        ],
         max_concurrent_activities=max_concurrent,
         graceful_shutdown_timeout=shutdown_grace,
     )

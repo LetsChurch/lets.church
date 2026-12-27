@@ -1,0 +1,12 @@
+{
+  "repo": "CohereLabs/cohere-transcribe-2.0",
+  "revision": "e7a14c47621a0b2f905fe22e42f601ac0e218201",
+  "languageDetector": {
+    "repo": "Systran/faster-whisper-small",
+    "revision": "536b0662742c02347bc0e980a01041f333bce120"
+  },
+  "punctuation": {
+    "repo": "oliverguhr/fullstop-punctuation-multilang-large",
+    "revision": "345e80adc07e761d3a35feafd20f2f44a151f453"
+  }
+}

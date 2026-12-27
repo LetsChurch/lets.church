@@ -13,10 +13,12 @@ import pytest
 from src.segmentation import (
     _normalize,
     capitalize_segment_starts,
+    end_sentence,
     group_consecutive_by_speaker,
     merge_paragraphs_by_chars,
     process_speaker_segments,
     sentences_to_segments,
+    split_punctuated_segments,
 )
 
 
@@ -261,3 +263,81 @@ def test_merge_high_target_collapses_to_one_paragraph():
     merge_paragraphs_by_chars(segs, 1000)
     assert [s["is_paragraph_start"] for s in segs] == [True, False, False]
     assert [s["paragraph_idx"] for s in segs] == [0, 0, 0]
+
+
+def test_sentences_to_segments_has_a_word_for_each_one_in_the_text():
+    # Whisper keeps a mark in the word before it, Transcribe 2 on its own.
+    for texts in (
+        ["« Dieu", "vous", "aime ?", "Q &", "A"],
+        ["«", "Dieu", "vous", "aime", "?", "Q", "&", "A"],
+    ):
+        words = [{"word": w, "start": i, "end": i + 1} for i, w in enumerate(texts)]
+        out = sentences_to_segments([["« Dieu vous aime ?", "Q & A"]], words, "A")
+        assert [[w["word"] for w in s["words"]] for s in out] == [
+            ["«", "Dieu", "vous", "aime", "?"],
+            ["Q", "&", "A."],
+        ]
+        assert [s["text"].split() for s in out] == [[w["word"] for w in s["words"]] for s in out]
+        times = [t for s in out for w in s["words"] for t in (w["start"], w["end"])]
+        assert times == sorted(times)
+
+
+# --- end_sentence -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("he writes,", "he writes."),
+        ("he said:", "he said."),
+        ('"Follow me."', '"Follow me."'),
+        ("Amen", "Amen."),
+        ("Is it?", "Is it?"),
+        ("first;", "first;"),
+        ("-", "-."),
+    ],
+)
+def test_end_sentence(raw, expected):
+    assert end_sentence(raw) == expected
+
+
+# --- split_punctuated_segments ------------------------------------------------
+
+
+def _timed(text: str, at: float = 0) -> list[dict]:
+    return [_word(w, at + i, at + i + 1) for i, w in enumerate(text.split())]
+
+
+def test_split_punctuated_uses_the_transcripts_own_breaks():
+    a = _seg("A", _timed("Dr. Sproul wrote. That he"))
+    b = _seg("A", _timed("came, and saw. Amen", 5))
+    c = _seg("B", _timed("yes", 9))
+    out = split_punctuated_segments([a, b, c], "en", 20)
+    assert [(s["speaker"], s["text"], s["is_paragraph_start"]) for s in out] == [
+        ("A", "Dr. Sproul wrote.", True),
+        ("A", "That he came, and saw.", False),
+        ("A", "Amen", True),
+        ("B", "yes", True),
+    ]
+    assert [(s["start"], s["end"]) for s in out] == [(0, 3), (3, 8), (8, 9), (9, 10)]
+
+
+@pytest.mark.parametrize(
+    ("language", "text", "sentences"),
+    [
+        ("en", "At 9 a.m. on Sunday. Amen.", ["At 9 a.m. on Sunday.", "Amen."]),
+        ("en", "R.C. Sproul Jr. spoke. Amen.", ["R.C. Sproul Jr. spoke.", "Amen."]),
+        ("en", "So am I. Turn to Romans.", ["So am I.", "Turn to Romans."]),
+        ("en", "Read verse 5. Now go.", ["Read verse 5.", "Now go."]),
+        ("de", "Am 5. Mai kam er. Amen.", ["Am 5. Mai kam er.", "Amen."]),
+    ],
+)
+def test_split_punctuated_reads_past_periods_that_end_nothing(language, text, sentences):
+    out = split_punctuated_segments([_seg("A", _timed(text))], language)
+    assert [s["text"] for s in out] == sentences
+
+
+def test_split_punctuated_keeps_every_word():
+    segments = [_seg("A", _timed("One. Two... three? (Four.) five")), _seg("B", [])]
+    out = split_punctuated_segments(segments, "en", 200)
+    assert [w for s in out for w in s["words"]] == segments[0]["words"]

@@ -10,10 +10,12 @@ it as available and otherwise runs on CPU.
    Temporal attempt's working directory.
 2. **Convert** the source to 16 kHz mono WAV with ffmpeg, then remove the
    downloaded copy.
-3. **Transcribe** with
+3. **Transcribe** with Transcribe 2 when it's on for the language, which a small
+   Whisper detects unless an editor set it
+   ([below](#transcribe-2)), and otherwise with
    [faster-whisper](https://github.com/SYSTRAN/faster-whisper), VAD filtering,
    and word timestamps enabled.
-4. **Align** each Whisper segment with the bundled English wav2vec2 CTC model
+4. **Align** (Whisper only) each segment with the bundled English wav2vec2 CTC model
    when alignment is enabled. Segments that cannot be aligned keep their
    Whisper timings, including segments with no words, unsupported text, too
    little audio, or an alignment error.
@@ -26,6 +28,9 @@ it as available and otherwise runs on CPU.
    sentence punctuation and capitalization, sets paragraph boundaries, and
    preserves word timings. A speaker turn keeps its original segments if it has
    no usable words or the sentence model cannot produce a usable result.
+   Transcribe 2's de, en, fr and it are cut at their own punctuation instead,
+   which `src/punctuation.py` has checked
+   (see [the migration doc](../../docs/cohere-transcribe-2-migration.md#punctuation)).
 7. **Serialize** the final segments as WebVTT, camel-case JSON, and plain text.
    WebVTT cues follow sentence boundaries and split long sentences at word
    boundaries. Plain text separates paragraphs with blank lines.
@@ -37,11 +42,22 @@ it as available and otherwise runs on CPU.
    return the VTT key as `transcriptKey`, the JSON key as
    `transcriptJsonKey`, and the text key in `additionalKeys`.
 
-The ingest bucket is read-only for this activity. The original source object
-remains there, while transcript artifacts are written to the public bucket.
+The original source object stays in the ingest bucket, with each model's raw
+output saved beside it; transcripts go to the public bucket.
 Progress, start, and completion updates use signal-with-start on
 `updateUploadRecordWorkflow` in the `background` Temporal queue. The Python
 worker does not write to the database directly.
+
+## Transcribe 2
+
+[`docs/cohere-transcribe-2-migration.md`](../../docs/cohere-transcribe-2-migration.md) explains
+when each model is used. Transcribe 2 runs in a child process with an environment
+of its own (`cohere_transcribe_2/`), which images built with `COHERE_TRANSCRIBE_2=1` include. To
+run it outside Docker: `uv sync --project cohere_transcribe_2`.
+
+Two more activities replace existing transcripts. `retranscribe_words` gets
+Transcribe 2's words for an upload, from its HLS audio when it has some, and
+`retranscribe_clips` listens again to short passages of it.
 
 ## Activity lifecycle
 
@@ -111,6 +127,9 @@ location every pre-existing upload was backfilled to.
 | `IDENTITY`                                |       No | `transcribe`                                  | Worker identity in Temporal                                    |
 | `MAX_CONCURRENT_ACTIVITY_TASK_EXECUTIONS` |       No | `1`                                           | Maximum concurrent activities                                  |
 | `WHISPER_MODEL`                           |       No | `base`                                        | faster-whisper model                                           |
+| `COHERE_TRANSCRIBE_2_LANGUAGES`           |       No | none                                          | Languages Transcribe 2 does, such as `en,es`; Whisper the rest |
+| `MODEL_RESIDENCY`                         |       No | `auto`                                        | `both` or `swap` the models on the GPU; `auto` goes by memory  |
+| `COHERE_TRANSCRIBE_2_PYTHON`              |       No | `cohere_transcribe_2/.venv/bin/python`        | Interpreter with Transcribe 2's packages                       |
 | `WTPSPLIT_MODEL`                          |       No | `sat-12l-sm`                                  | wtpsplit SaT model                                             |
 | `TITANET_MODEL`                           |       No | `nvidia/speakerverification_en_titanet_large` | NeMo speaker encoder                                           |
 | `ALIGN_ENABLED`                           |       No | `true`                                        | Enable CTC forced alignment; `0`, `false`, or `no` disables it |

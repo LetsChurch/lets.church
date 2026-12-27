@@ -330,7 +330,17 @@ RUN WHISPER_MODEL=${WHISPER_MODEL} \
 ENV HF_HOME=/models/huggingface \
     TORCH_HOME=/models/torch \
     NEMO_CACHE_DIR=/models/nemo
+# Transcribe 2 runs in an environment of its own (services/transcribe/cohere_transcribe_2).
+# It adds about 10 GB, so dev builds leave it out unless asked: COHERE_TRANSCRIBE_2=1.
+ARG COHERE_TRANSCRIBE_2=
+COPY --chown=worker:worker services/transcribe/cohere_transcribe_2/pyproject.toml services/transcribe/cohere_transcribe_2/uv.lock services/transcribe/cohere_transcribe_2/model.json ./cohere_transcribe_2/
+RUN if [ -n "${COHERE_TRANSCRIBE_2}" ]; then \
+        uv sync --project cohere_transcribe_2 --frozen --no-dev && \
+        uv run --no-sync python download_models.py --cohere-transcribe-2 && \
+        rm -rf /home/worker/.cache/uv; \
+    fi
 # Source last so code changes don't invalidate the model-cache layer.
+COPY --chown=worker:worker services/transcribe/cohere_transcribe_2/server.py services/transcribe/cohere_transcribe_2/words.py ./cohere_transcribe_2/
 COPY --chown=worker:worker services/transcribe/src/ ./src/
 # Tooling for dev — used by `just regenerate-seed-transcript`.
 COPY --chown=worker:worker services/transcribe/scripts/ ./scripts/

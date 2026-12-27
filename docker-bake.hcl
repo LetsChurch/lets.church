@@ -132,6 +132,7 @@ target "transcribe-worker" {
   project-id = "letschurch-transcribe-worker"
   args = {
     WHISPER_MODEL = "large-v2"
+    COHERE_TRANSCRIBE_2 = "1"
   }
 }
 

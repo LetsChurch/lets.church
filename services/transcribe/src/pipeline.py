@@ -82,13 +82,14 @@ def build_transcript_json(
     language: str,
     duration: float | None,
     plain_text: str,
+    engine: str | None = None,
 ) -> dict[str, Any]:
     """Serialize internal (snake_case) segment dicts to the camelCase JSON.
 
     This is the JS-consumed contract — keys are camelCase, dummies dropped,
     `originalStart`/`originalEnd` propagated from CTC alignment when present.
     Mirrored by the zod schema at
-    `packages/temporal/src/util/whisper.ts::transcriptJsonSchema`.
+    `packages/temporal/src/util/transcript-json.ts::transcriptJsonSchema`.
     """
     json_segments: list[dict[str, Any]] = []
     for seg in segments:
@@ -128,6 +129,8 @@ def build_transcript_json(
 
     return {
         "language": language or "en",
+        # Which model wrote the words; engines.py names them.
+        "engine": engine,
         "duration": duration,
         "text": plain_text,
         "speakerEmbeddings": speaker_vectors,

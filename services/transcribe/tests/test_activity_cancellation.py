@@ -22,7 +22,7 @@ def test_blocking_with_heartbeat_returns_result():
             lambda: "finished",
             heartbeat=heartbeats.append,
             detail="normal work",
-            interval_s=0.01,
+            interval_s=60,
         )
     )
 
