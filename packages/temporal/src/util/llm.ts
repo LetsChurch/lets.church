@@ -1,9 +1,10 @@
 import { db, LlmCall } from '@letschurch/db';
 import { ApplicationFailure, Context } from '@temporalio/activity';
-import { and, count, eq, gte, inArray } from 'drizzle-orm';
+import { and, count, eq, gte, ilike, inArray, min } from 'drizzle-orm';
 import OpenAI from 'openai';
 import { z } from 'zod';
 
+import { PRIORITY_REPROCESS } from '../queues';
 import {
   DETERMINISTIC_FALLBACK_OUTCOME_LIST,
   DETERMINISTIC_LLM_FALLBACK_FAILURE,
@@ -25,7 +26,8 @@ const openaiProductionModel = z
 
 const env = z
   .object({
-    // Primary production chat completions use OpenAI Flex. OpenRouter is used
+    // Primary production chat completions use OpenAI Flex, and the standard
+    // tier once Flex has kept a new upload waiting. OpenRouter is used
     // by the admin LLM-eval page and the live content-filter fallbacks.
     OPENAI_API_KEY: z.string().min(1),
     OPENROUTER_API_KEY: z.string().min(1),
@@ -86,6 +88,21 @@ const FLEX_BACKGROUND_ACTIVITIES: Record<string, true> = {
   judgeUploadModeration: true,
   judgeCommentModeration: true,
 };
+// Of those, the steps a new upload waits for. When Flex keeps turning one away,
+// it moves to the standard tier (see `hasWaitedForFlex`).
+const FLEX_LIMITED_WAIT_ACTIVITIES: Record<string, true> = {
+  annotateTranscript: true,
+  summarizeUpload: true,
+  touchUpTranscript: true,
+  translateTranscript: true,
+  translateUploadMetadata: true,
+};
+// Flex refuses about one new sermon in ten at first and mostly takes it within
+// minutes, but a busy spell can last hours. The standard tier costs twice as
+// much: about 3 cents rather than 1.6 for a 54-minute sermon.
+const FLEX_MAX_WAIT_MS = 30 * 60 * 1000;
+// A refusal from longer ago belongs to an earlier run.
+const FLEX_REFUSAL_WINDOW_MS = 6 * 60 * 60 * 1000;
 // Activities whose calls send a whole transcript and can take more than the
 // 5 minutes Node's fetch allows (see llm-fetch): the Flex activities, the
 // study guide, and the admin eval runs of annotation and summary.
@@ -522,6 +539,57 @@ function isPromptRefusal(err: unknown): boolean {
   );
 }
 
+// "429 Flex does not have sufficient resources available to fulfill your
+// request", which isn't billed. Other 429s are our own rate limits, which the
+// standard tier shares.
+function isFlexRefusal(err: unknown): boolean {
+  return (
+    err instanceof Error &&
+    'status' in err &&
+    err.status === 429 &&
+    /\bflex\b/i.test(err.message)
+  );
+}
+
+/**
+ * Whether Flex first refused this upload long enough ago to stop waiting for
+ * it. Counted across the upload's activities, so each doesn't wait anew. False
+ * for bulk work over the archive, where the price matters and the time
+ * doesn't; and outside an activity, or if the lookup fails: keep waiting.
+ */
+async function hasWaitedForFlex(tracking?: {
+  activity: string;
+  uploadRecordId?: string | null;
+}): Promise<boolean> {
+  if (
+    !tracking?.uploadRecordId ||
+    !FLEX_LIMITED_WAIT_ACTIVITIES[tracking.activity]
+  ) {
+    return false;
+  }
+  try {
+    const { priority } = Context.current().info;
+    if (priority?.priorityKey === PRIORITY_REPROCESS) return false;
+    const [row] = await db
+      .select({ first: min(LlmCall.createdAt) })
+      .from(LlmCall)
+      .where(
+        and(
+          eq(LlmCall.uploadRecordId, tracking.uploadRecordId),
+          inArray(LlmCall.activity, Object.keys(FLEX_LIMITED_WAIT_ACTIVITIES)),
+          eq(LlmCall.outcome, 'create_failed'),
+          ilike(LlmCall.errorMessage, '429 Flex %'),
+          gte(LlmCall.createdAt, new Date(Date.now() - FLEX_REFUSAL_WINDOW_MS)),
+        ),
+      );
+    return (
+      row?.first != null && Date.now() - row.first.getTime() >= FLEX_MAX_WAIT_MS
+    );
+  } catch {
+    return false;
+  }
+}
+
 // `guardAttempts` starts over with each activity attempt, so also stop retrying
 // once this many of the activity's calls were billed and thrown away: more
 // than one-off failures of different calls add up to.
@@ -777,6 +845,20 @@ async function createChatCompletionTrackedAttempt(
     if (signal?.aborted) throw signal.reason ?? err;
     if (fallbackModel && isPromptRefusal(err)) {
       return runFallback(fallbackModel);
+    }
+    if (
+      serviceTier === 'flex' &&
+      isFlexRefusal(err) &&
+      (await hasWaitedForFlex(tracking))
+    ) {
+      moduleLogger.info('Flex keeps refusing; using the standard tier', {
+        uploadRecordId: tracking?.uploadRecordId,
+        activity: tracking?.activity,
+      });
+      return createChatCompletionTrackedAttempt(
+        { ...args, service_tier: 'default' },
+        false,
+      );
     }
     throw err;
   }

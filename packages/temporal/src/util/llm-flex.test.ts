@@ -1,6 +1,7 @@
 import { Context } from '@temporalio/activity';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { type Priority, PRIORITY_REPROCESS, PRIORITY_USER } from '../queues';
 import { createChatCompletionTracked, llmFailureOutcome } from './llm';
 import { DETERMINISTIC_LLM_FALLBACK_FAILURE } from './llm-completion-guards';
 import { computeCost } from './llm-pricing';
@@ -20,8 +21,13 @@ const mocks = vi.hoisted(() => {
     })),
     updateSet: vi.fn((_values: unknown) => ({ where: updateWhere })),
     updateWhere,
-    // Prior output-cap/completeness failures counted from llm_call.
-    guardFailures: vi.fn(async () => [{ n: 0 }]),
+    // Prior output-cap/completeness failures counted from llm_call, or when
+    // Flex first refused the upload.
+    guardFailures: vi.fn(
+      async (): Promise<Array<{ n?: number; first?: Date | null }>> => [
+        { n: 0 },
+      ],
+    ),
   };
 });
 
@@ -39,7 +45,9 @@ vi.mock('drizzle-orm', () => ({
   count: vi.fn(),
   eq: vi.fn(() => 'llm_call.id = call-id'),
   gte: vi.fn(),
+  ilike: vi.fn(),
   inArray: vi.fn(),
+  min: vi.fn(),
 }));
 
 vi.mock('openai', () => ({
@@ -446,6 +454,120 @@ describe('createChatCompletionTracked Flex processing', () => {
 
       const err = await call().catch((e: unknown) => e);
       expect(err).not.toMatchObject({ nonRetryable: true });
+    });
+  });
+
+  describe('when Flex refuses a call', () => {
+    const refusal = Object.assign(
+      new Error(
+        '429 Flex does not have sufficient resources available to fulfill your request.',
+      ),
+      { status: 429 },
+    );
+    const minutesAgo = (n: number) => new Date(Date.now() - n * 60_000);
+    const call = (activity = 'annotateTranscript') =>
+      createChatCompletionTracked({
+        model: 'openai/gpt-6-luna',
+        messages: [{ role: 'user', content: 'work' }],
+        service_tier: 'flex',
+        tracking: { activity, uploadRecordId: 'up-1' },
+      });
+    const tiers = () =>
+      mocks.chatCreate.mock.calls.map(
+        ([body]) => (body as { service_tier?: string }).service_tier,
+      );
+    const inActivity = (priority?: Priority) =>
+      current.mockReturnValue({
+        info: {
+          attempt: 6,
+          scheduledTimestampMs: 0,
+          priority,
+        },
+      } as never);
+    let current: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      current = vi.spyOn(Context, 'current');
+      inActivity({ priorityKey: PRIORITY_USER });
+      mocks.guardFailures.mockResolvedValue([{ first: minutesAgo(31) }]);
+      mocks.chatCreate.mockRejectedValueOnce(refusal).mockResolvedValueOnce({
+        choices: [{ finish_reason: 'stop', message: { content: 'done' } }],
+        service_tier: 'default',
+        usage: { prompt_tokens: 1_000_000, completion_tokens: 1_000_000 },
+      });
+    });
+
+    afterEach(() => {
+      current.mockRestore();
+      mocks.guardFailures.mockReset().mockResolvedValue([{ n: 0 }]);
+    });
+
+    it('uses the standard tier after half an hour, at its price', async () => {
+      await expect(call()).resolves.toMatchObject({ service_tier: 'default' });
+
+      expect(tiers()).toEqual(['flex', 'default']);
+      // The SDK's own timeout and retries, not Flex's hour and none.
+      expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({});
+      // Both calls are recorded.
+      expect(mocks.updateSet.mock.calls.map(([row]) => row)).toEqual([
+        expect.objectContaining({ outcome: 'create_failed' }),
+        expect.objectContaining({
+          outcome: 'success',
+          computedCostUsd: String(
+            computeCost('openai/gpt-6-luna', 1_000_000, 1_000_000),
+          ),
+        }),
+      ]);
+    });
+
+    it.each([
+      ['has not refused for long', () => [{ first: minutesAgo(29) }]],
+      ['has no refusal on record', () => [{ first: null }]],
+    ])('keeps waiting while it %s', async (_, rows) => {
+      mocks.guardFailures.mockResolvedValue(rows());
+
+      await expect(call()).rejects.toBe(refusal);
+      expect(tiers()).toEqual(['flex']);
+    });
+
+    it('keeps waiting in bulk work over the archive', async () => {
+      inActivity({ priorityKey: PRIORITY_REPROCESS });
+      await expect(call()).rejects.toBe(refusal);
+
+      inActivity();
+      mocks.chatCreate.mockReset().mockRejectedValue(refusal);
+      await expect(call('backfillAnnotations')).rejects.toBe(refusal);
+      expect(tiers()).toEqual(['flex']);
+    });
+
+    it('does not take our own rate limit, or a timeout, for a refusal', async () => {
+      for (const err of [
+        Object.assign(new Error('429 Rate limit reached for gpt-6-luna'), {
+          status: 429,
+        }),
+        new Error('Request timed out.'),
+      ]) {
+        mocks.chatCreate.mockReset().mockRejectedValue(err);
+        await expect(call()).rejects.toBe(err);
+        expect(tiers()).toEqual(['flex']);
+      }
+    });
+
+    it('keeps waiting if the refusals cannot be read', async () => {
+      mocks.guardFailures.mockRejectedValue(new Error('db down'));
+
+      await expect(call()).rejects.toBe(refusal);
+    });
+
+    it('reports the standard tier failing, without a third call', async () => {
+      const down = new Error('Connection error.');
+      mocks.chatCreate
+        .mockReset()
+        .mockRejectedValueOnce(refusal)
+        .mockRejectedValueOnce(down);
+
+      await expect(call()).rejects.toBe(down);
+      expect(tiers()).toEqual(['flex', 'default']);
     });
   });
 

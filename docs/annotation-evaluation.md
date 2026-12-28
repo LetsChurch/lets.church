@@ -33,6 +33,10 @@ It runs `backfillAnnotationsWorkflow` with `whole-sermon`, or with `windows` if 
 - It pauses while OpenSearch disk usage is at or above `maxDiskPercent` (default 80), for the reason given in `docs/scripture-references.md`.
 - Its calls are recorded in `llm_call` as `backfillAnnotations` and `backfillSummaries`, so its cost can be told apart and the admin lists of failed annotations and summaries don't show uploads it is working on.
 
+### New uploads when Flex is busy
+
+A new upload's touch-up, annotation, translation and summary run on Flex too. Refused calls are retried after 1, 2, 4, 8 and 16 minutes, then every 30. Once Flex has been refusing the upload for 30 minutes, a refused call goes to OpenAI's standard tier instead, at twice the price (`hasWaitedForFlex` in `packages/temporal/src/util/llm.ts`). In the 60 days to 2026-12-28, 1 in 10 uploads was refused at least once, half of those were annotated within 4 minutes, and 14 waited over an hour. The backfill above, reprocessing and retranscribing (priority `PRIORITY_REPROCESS`) never leave Flex.
+
 ### The `single-call` prompt
 
 The model gets the whole transcript and returns it as markdown with section headings and inline scripture/keyword links. The `SYSTEM_PROMPT` constant in `annotate-transcript.ts` is the system prompt. It runs with `reasoning_effort: 'high'` (`ANNOTATE_REASONING_EFFORT` in `packages/temporal/src/util/llm.ts`) and otherwise default sampling parameters. On a 235-sermon sample of real uploads, high effort beat the default on headings in a blind comparison, found nearly twice as many Scripture allusions at the same precision, and was refused by the content filter no more often, for about 35% more annotate cost. The content-filter fallback does not receive the reasoning effort. The admin eval page and model-matrix CLI route through OpenRouter so arbitrary models can be compared, and they send no reasoning effort, so a luna eval there reflects the default effort rather than production. Neither path sends `temperature`, because supported overrides vary by model.

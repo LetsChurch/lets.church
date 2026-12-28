@@ -9,7 +9,10 @@ import { BACKGROUND_QUEUE } from '../../queues';
 // Flex may return 429 Resource Unavailable without charging. A 75-minute
 // activity ceiling accommodates the one-hour HTTP timeout plus prompt/DB work;
 // Temporal then retries durably for three days. The capped interval avoids
-// multi-hour gaps while still backing off to modest API load.
+// multi-hour gaps while still backing off to modest API load. Except in bulk
+// work over the archive, an upload's calls move to the standard tier once Flex
+// has refused it for half an hour (`hasWaitedForFlex` in util/llm.ts), which
+// with these intervals is the sixth attempt.
 export const FLEX_ACTIVITY_OPTIONS = {
   startToCloseTimeout: '75 minutes',
   scheduleToCloseTimeout: '3 days',
