@@ -127,10 +127,8 @@ test('publishes the corrected transcript, each speaker with their own words', as
 });
 
 test.each([
-  ['English from Whisper', { engine: 'whisper' }],
   ['an unknown engine', { engine: 'other' }],
-  ['a transcript from before there was a choice', { engine: undefined }],
-  ['another language', { language: 'de' }],
+  ['a language without spaces', { language: 'zh' }],
   ['one done already', { touchedUp: true }],
 ])('leaves %s alone', async (_, extra) => {
   mocks.body = transcript(extra);
@@ -198,6 +196,23 @@ test('marks what was said in Greek and keeps the words as heard', async () => {
       used: true,
     },
   ]);
+});
+
+test("English from Whisper is checked as Transcribe 2's is", async () => {
+  mocks.upload = { ...mocks.upload, title: 'Jim Renihan' };
+  mocks.body = transcript({
+    engine: 'whisper',
+    segments: [segment('A', 'Jim Renahan was not ignorant', 0)],
+  });
+  mocks.runCall.mockResolvedValue({
+    text: 'Jim Renahan was not ignorant.\nMISHEARD:\nJim Renahan -> Jim Renihan\nignorant -> arrogant',
+    costUsd: 0,
+  });
+  await touchUpTranscript('u', 'u/transcript.json', 'k');
+  expect(JSON.parse(written()['u/transcript.json'])).toMatchObject({
+    engine: 'whisper',
+    text: 'Jim Renihan was not ignorant.',
+  });
 });
 
 test("Swedish from Whisper stays Whisper's, and isn't checked", async () => {

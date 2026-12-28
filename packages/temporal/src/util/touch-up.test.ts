@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest';
+import { describe, expect, test } from 'vitest';
 
 import { applyTouchUp, cutParagraphs } from './touch-up';
 
@@ -98,4 +98,29 @@ test('cuts paragraphs at sentence ends once they are long enough', () => {
   ]);
   const pronoun = `${'word '.repeat(45)}so am I.`;
   expect(cutParagraphs(timed(`${pronoun} Next`))).toHaveLength(2);
+});
+
+describe('other languages', () => {
+  test('joins a French word Whisper cut at its apostrophe', () => {
+    const { text, words, matched } = apply(
+      "en mesure d 'apprendre une langue",
+      "En mesure d'apprendre une langue.",
+    );
+    expect(text).toBe("En mesure d'apprendre une langue.");
+    expect(words[2]).toEqual({ word: "d'apprendre", start: 2, end: 4 });
+    expect(matched).toBe(1);
+  });
+
+  test.each([
+    ['Hindi', 'वह आया फिर गया', 'वह आया। फिर गया।'],
+    ['Arabic', 'ما هذا هذا ماء', 'ما هذا؟ هذا ماء.'],
+    ['Amharic', 'ሰላም ነው እሺ', 'ሰላም ነው። እሺ።'],
+  ])('uses the marks of %s', (_, before, after) => {
+    expect(apply(before, after).text).toBe(after);
+  });
+
+  test('ends a paragraph at a danda', () => {
+    const long = timed(`${'शब्द '.repeat(50)}अंत। नया`);
+    expect(cutParagraphs(long).map((p) => p.length)).toEqual([51, 1]);
+  });
 });

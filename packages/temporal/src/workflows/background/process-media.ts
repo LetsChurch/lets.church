@@ -36,7 +36,9 @@ import {
   isDeterministicLlmFallbackFailure,
 } from '../../util/llm-completion-guards';
 import {
+  COHERE_TRANSCRIBE_2,
   getsTouchUp,
+  WHISPER,
   type KeepSpeakers,
   type TranscriptEngine,
 } from '../../util/transcript-engine';
@@ -526,7 +528,15 @@ export async function processMediaWorkflow(
             )
           : false;
 
-      const correct = touchUp && getsTouchUp(res.engine, res.language);
+      // The languages it was for before it was for every one.
+      const isEarlier =
+        res.engine === COHERE_TRANSCRIBE_2
+          ? res.language === 'en'
+          : res.engine === WHISPER && res.language === 'sv';
+      const correct =
+        touchUp &&
+        getsTouchUp(res.engine, res.language) &&
+        (isEarlier || patched('touch-up-every-language-v1'));
       if (correct) {
         // The worker has already marked the upload as transcribed, and this
         // can wait hours for capacity: meanwhile, show the transcript as it

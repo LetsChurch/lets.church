@@ -13,17 +13,18 @@ const PARAGRAPH_TARGET_CHARS = 200;
 const EDGE_MARKS = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu;
 // Marks the model may put at the end of a word. Quotation marks aren't among
 // them: it only sees one passage, so it can open one that never closes.
-const EDITABLE = /[.,;:?!…–—-]+/gu;
+const EDITABLE = /[.,;:?!…–—।॥۔؟،؛።፧፣፤։。！？、，-]+/gu;
 const marksOf = (text: string) => (text.match(EDITABLE) ?? []).join('');
-const CHAPTER_AND_VERSE = /(?<=\d):(?=\d)/;
+// Also "l'hébreu", which Whisper gives as "l" and "'hébreu".
+const JOINED = /(?<=\d):(?=\d)|(?<=\p{L})'(?=\p{L})/u;
 
-/** A word as compared: without the marks around it, "3:28" in two parts. */
+/** A word as compared: without the marks around it, "3:28" and "it's" in two. */
 function parts(word: string): string[] {
   return word
     .normalize('NFKC')
     .replace(/[‘’]/g, "'")
     .toLowerCase()
-    .split(CHAPTER_AND_VERSE)
+    .split(JOINED)
     .map((part) => part.replace(EDGE_MARKS, ''))
     .filter(Boolean);
 }

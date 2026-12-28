@@ -1105,9 +1105,10 @@ describe('processMediaWorkflow with a chosen language or engine', () => {
     });
 
     test.each([
-      ['whisper', 'en', false],
+      ['whisper', 'en', true],
       ['whisper', 'sv', true],
-      ['cohere-transcribe-2.0', 'es', false],
+      ['cohere-transcribe-2.0', 'es', true],
+      ['whisper', 'zh', false],
     ])("in %s's transcripts of %s: %s", async (engine, language, touched) => {
       transcribed(engine, language);
       await processMediaWorkflow('upload-1', 'transcribe');

@@ -100,11 +100,7 @@ import {
   hasReplacedWords,
   type RetranscribeSelection,
 } from '../../util/retranscribe-selection';
-import {
-  TOUCH_UP_LANGUAGES,
-  COHERE_TRANSCRIBE_2,
-  WHISPER,
-} from '../../util/transcript-engine';
+import { COHERE_TRANSCRIBE_2, WHISPER } from '../../util/transcript-engine';
 import { transcriptFiles } from '../../util/transcript-files';
 import { assertSameWords } from './annotation-lock';
 import getTranscribeOptions from './get-transcribe-options';
@@ -1742,7 +1738,7 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
   });
 
   describe('touch-up', () => {
-    const [language = ''] = TOUCH_UP_LANGUAGES[WHISPER];
+    const language = 'sv';
     const publish = async (id: string, options = {}) => {
       const { json } = transcriptFiles(await paragraphsOf(id), {
         language,
@@ -1761,7 +1757,6 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
         }),
       ];
       await addUpload();
-      await addUpload({ transcriptLanguage: null });
       await addUpload({
         transcriptLanguage: language,
         transcriptEngine: COHERE_TRANSCRIBE_2,
@@ -1769,6 +1764,7 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
       const inChannel = (id: string) =>
         select({
           mode: 'touch-up',
+          languages: [language],
           scope: { kind: 'channel', channelId: id },
         });
       const selection = inChannel(channelId);
@@ -1832,10 +1828,10 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
         ok: false,
         reason: expect.stringContaining('stopped halfway'),
       });
-      await publish(id, { language: 'xx' });
+      await publish(id, { language: 'zh' });
       await expect(prepare(id, 'touch-up')).resolves.toEqual({
         ok: false,
-        reason: "touching up isn't set up for its language (xx)",
+        reason: "touching up isn't set up for its language (zh)",
       });
     });
 

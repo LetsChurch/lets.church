@@ -23,7 +23,6 @@ import {
 
 import {
   type RetranscribeMode,
-  TOUCH_UP_LANGUAGES,
   COHERE_TRANSCRIBE_2,
   WHISPER,
 } from './transcript-engine';
@@ -46,10 +45,7 @@ export type RetranscribeSelection = {
   mode: RetranscribeMode;
   dryRun: boolean;
   scope: RetranscribeScope;
-  /**
-   * ISO 639-1 codes to include, by the language on record. `touch-up` goes by
-   * its own list instead.
-   */
+  /** ISO 639-1 codes to include, by the language on record. */
   languages: string[];
 };
 
@@ -101,33 +97,24 @@ export async function hasReplacedWords(
   return runs.length > 0;
 }
 
-/** Whisper transcripts that get touched up and haven't been by an earlier run. */
+/** Not touched up by an earlier run. */
 const needsTouchUp = () =>
-  and(
-    inArray(
-      sql`lower(${UploadRecord.transcriptLanguage})`,
-      TOUCH_UP_LANGUAGES[WHISPER],
-    ),
-    // One transcribed again since was touched up then, unless that failed.
-    notExists(
-      db
-        .select({ one: sql`1` })
-        .from(Retranscription)
-        .where(
-          and(
-            eq(Retranscription.uploadRecordId, UploadRecord.id),
-            eq(Retranscription.mode, 'touch-up'),
-            eq(Retranscription.status, 'done'),
-            or(
-              isNull(UploadRecord.transcribingFinishedAt),
-              gte(
-                Retranscription.startedAt,
-                UploadRecord.transcribingFinishedAt,
-              ),
-            ),
+  // One transcribed again since was touched up then, unless that failed.
+  notExists(
+    db
+      .select({ one: sql`1` })
+      .from(Retranscription)
+      .where(
+        and(
+          eq(Retranscription.uploadRecordId, UploadRecord.id),
+          eq(Retranscription.mode, 'touch-up'),
+          eq(Retranscription.status, 'done'),
+          or(
+            isNull(UploadRecord.transcribingFinishedAt),
+            gte(Retranscription.startedAt, UploadRecord.transcribingFinishedAt),
           ),
         ),
-    ),
+      ),
   );
 
 /**
@@ -179,15 +166,14 @@ export function eligible({
             : undefined,
           isOfCurrentFile,
           sql`${UploadRecord.transcriptEngine} is distinct from ${COHERE_TRANSCRIBE_2}`,
-          mode === 'touch-up'
-            ? needsTouchUp()
-            : or(
-                inArray(effectiveLanguage, languages),
-                and(
-                  isNull(UploadRecord.languageOverride),
-                  isNull(UploadRecord.transcriptLanguage),
-                ),
-              ),
+          mode === 'touch-up' ? needsTouchUp() : undefined,
+          or(
+            inArray(effectiveLanguage, languages),
+            and(
+              isNull(UploadRecord.languageOverride),
+              isNull(UploadRecord.transcriptLanguage),
+            ),
+          ),
           // It would only fall back again.
           mode === 'touch-up' ? undefined : not(fellBackToWhisper()),
           // Someone preferred Whisper's for this file.

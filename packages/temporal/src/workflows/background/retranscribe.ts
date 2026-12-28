@@ -51,10 +51,7 @@ const {
 export type RetranscribeParams = {
   mode: RetranscribeMode;
   scope: RetranscribeScope;
-  /**
-   * ISO 639-1 codes; uploads with no language on record are included.
-   * `touch-up` goes by its own list (TOUCH_UP_LANGUAGES) instead.
-   */
+  /** ISO 639-1 codes; uploads with no language on record are included. */
   languages?: string[];
   /** Transcribe and report what would happen, changing nothing. */
   dryRun?: boolean;

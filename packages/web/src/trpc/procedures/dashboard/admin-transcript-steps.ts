@@ -122,11 +122,13 @@ async function readTexts(
     const { recognized, stumbles, breaks } = record.steps ?? {};
     // Languages with a check for false breaks are split at their own periods;
     // wtpsplit adds some to the others.
-    const last = getsTouchUp(engine, language)
-      ? 'touch-up'
-      : recognized
-        ? null
-        : 'sentences';
+    const isSplitAgain = !recognized && language !== 'en';
+    const last = isSplitAgain
+      ? 'sentences'
+      : getsTouchUp(engine, language)
+        ? 'touch-up'
+        : null;
+    const asStored = flat(record.words.map((w) => w.word));
     return [
       ...(recognized && stumbles
         ? [{ step: 'stumbles' as const, before: flat(recognized) }]
@@ -135,15 +137,10 @@ async function readTexts(
         ? [{ step: 'breaks' as const, before: flat(stumbles ?? recognized) }]
         : []),
       ...(breaks ? [{ step: 'citations' as const, before: flat(breaks) }] : []),
-      ...(touchedUp ??
-        (last
-          ? [
-              {
-                step: last as TranscriptStep,
-                before: flat(record.words.map((w) => w.word)),
-              },
-            ]
-          : [])),
+      ...(last && (isSplitAgain || !touchedUp)
+        ? [{ step: last as TranscriptStep, before: asStored }]
+        : []),
+      ...(touchedUp ?? []),
     ];
   }
   const record = await readRecord(

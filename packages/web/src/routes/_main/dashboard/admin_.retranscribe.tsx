@@ -1,8 +1,6 @@
 import {
   type KeepSpeakersChoice,
   type RetranscribeMode,
-  TOUCH_UP_LANGUAGES,
-  WHISPER,
 } from '@letschurch/temporal/util/transcript-engine';
 import { IconAlertTriangle, IconPlayerPause } from '@tabler/icons-react';
 import {
@@ -72,11 +70,6 @@ type Selection = Omit<
 type Run = Outputs['getStatus']['runs'][number];
 type Status = keyof Run['counts'];
 
-const languageNames = new Intl.DisplayNames('en', { type: 'language' });
-const touchUpLanguages = new Intl.ListFormat('en').format(
-  TOUCH_UP_LANGUAGES[WHISPER].map((code) => languageNames.of(code) ?? code),
-);
-
 const MODES: ReadonlyArray<{
   value: RetranscribeMode;
   label: string;
@@ -103,7 +96,8 @@ const MODES: ReadonlyArray<{
   {
     value: 'touch-up',
     label: 'Touch up',
-    description: `Keeps Whisper's transcript and speakers, and corrects its punctuation and misheard words, as for new uploads. Then annotates and summarizes again. Only for ${touchUpLanguages}, including channels that always use Whisper. No GPU.`,
+    description:
+      "Keeps Whisper's transcript and speakers, and corrects its punctuation and misheard words, as for new uploads. Then annotates and summarizes again. Includes channels that always use Whisper. No GPU.",
   },
 ];
 const SPEAKERS: ReadonlyArray<{
@@ -333,7 +327,7 @@ function StartForm() {
     scope,
     // Named uploads are done whatever their language.
     languages:
-      scope.kind === 'uploads' || mode === 'touch-up'
+      scope.kind === 'uploads'
         ? undefined
         : languages
             .toLowerCase()
@@ -464,7 +458,7 @@ function StartForm() {
             description="Two-letter codes. Uploads with no language on record are included."
             value={languages}
             onChange={(e) => setLanguages(e.currentTarget.value)}
-            disabled={scopeKind === 'uploads' || mode === 'touch-up'}
+            disabled={scopeKind === 'uploads'}
             required
           />
           <TextInput

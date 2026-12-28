@@ -69,8 +69,9 @@ too few breaks, trusts the ones it's given and fixes none of these. So:
 3. `src/citations.py` writes "Galatians 3 28" as "Galatians 3:28" (English).
 4. `split_punctuated_segments` cuts sentences and paragraphs at what's left.
 5. `touchUpTranscript`, a step of `processMediaWorkflow` before the paragraphs
-   are annotated, has Luna copyedit eight paragraphs at a time (English, and
-   Whisper's Swedish). Only its punctuation and capitals are used
+   are annotated, has Luna copyedit eight paragraphs at a time, in every
+   language but Chinese and Japanese: without spaces between words, its answer
+   can't be matched to them. Only its punctuation and capitals are used
    (`packages/temporal/src/util/touch-up.ts`). In the same answer it lists words it
    thinks were misheard, and code decides which to replace; see
    [Misheard words](#misheard-words). It also lists what was said in Greek, Hebrew
@@ -147,10 +148,14 @@ taken for a commoner one. Refusing two words that sound the same when sermons ha
 the heard one more often was tried: it stopped about two mistakes and 24 right
 corrections.
 
-For Swedish the model's word is taken as it is. On 8 excerpts and 2 runs it
+In other languages the model's word is taken if it's spelled much like what was
+heard. That was set on Swedish: on 8 excerpts and 2 runs it
 listed 257 corrections, 230 were used, and of those 191 were right or had
 AssemblyAI Universal 3.6 Pro or ElevenLabs Scribe v3 agreeing. Medium effort
 listed more, but twice as many wrong ones, at twice the cost.
+
+The others were tried on 29 uploads in 23 languages (2026-12-28), nearly all by
+Aleph with Beth and Alpha with Angela, and read through rather than graded.
 
 ### Greek, Hebrew and Aramaic
 
@@ -404,13 +409,10 @@ On Flex, whole-sermon annotation costs about $0.0035 an upload, the
 `windows` strategy about $0.0095, and the summary about $0.001. Translation and
 `full`'s other LLM steps come on top and weren't measured.
 
-`touch-up` is for languages Transcribe 2 doesn't do. It uses no GPU: it runs the
+`touch-up` is for uploads that keep Whisper's words. It uses no GPU: it runs the
 touch-up a new upload gets on Whisper's stored transcript, then annotates with
-the usual strategy. It picks Whisper transcripts in the languages listed for
-Whisper in `TOUCH_UP_LANGUAGES` (`transcript-engine.ts`) and ignores the
-`languages` setting. To cover another language, test it and add it there. Channels
-that always use Whisper are included, as their new uploads are. An upload is held
-back when it has been touched up already or its transcript file is missing. A
+the usual strategy. Channels that always use Whisper are included, as their new
+uploads are. An upload is held back when it has been touched up already or its transcript file is missing. A
 dry run lists the uploads it would pick, at no cost. If annotating fails after the
 transcript was corrected, use Redo Annotations: later runs pass over it.
 

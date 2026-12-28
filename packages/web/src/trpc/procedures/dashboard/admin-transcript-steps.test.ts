@@ -190,12 +190,29 @@ describe('adminTranscriptStepsRouter', () => {
       words,
     });
     await expect(get()).resolves.toMatchObject({
-      steps: [{ step: 'breaks', changes: 2 }],
+      steps: [
+        { step: 'breaks', changes: 2 },
+        { step: 'touch-up', changes: 0 },
+      ],
     });
     mocks.upload.mockResolvedValue(upload(engine, 'es'));
     put('cohere-transcribe-2.json.gz', { words });
     await expect(get()).resolves.toMatchObject({
       steps: [{ step: 'sentences', changes: 0 }],
+    });
+    put('cohere-transcribe-2.json.gz', { words: say("I'm in John. 3:16.") });
+    put('touch-up.json.gz', {
+      before: ["I'm", 'in', 'John.', '3:16.'],
+      punctuated: ["I'm,", 'in', 'John', '3:16.'],
+      after: ["I'm,", 'in', 'John', '3:16.'],
+      misheard: [],
+    });
+    await expect(get()).resolves.toMatchObject({
+      steps: [
+        { step: 'sentences', changes: 0 },
+        { step: 'touch-up', changes: 2 },
+        { step: 'misheard', changes: 0 },
+      ],
     });
   });
 

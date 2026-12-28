@@ -22,11 +22,7 @@ import {
 } from '../../util/original-language';
 import { type RewordParagraph, type Word, wordsText } from '../../util/reword';
 import { applyTouchUp, cutParagraphs } from '../../util/touch-up';
-import {
-  getsTouchUp,
-  COHERE_TRANSCRIBE_2,
-  WHISPER,
-} from '../../util/transcript-engine';
+import { getsTouchUp, WHISPER } from '../../util/transcript-engine';
 import {
   transcriptFiles,
   writeTranscriptFilesTo,
@@ -339,12 +335,12 @@ function splitAtOriginals(words: readonly MarkedWord[]): MarkedWord[][] {
   return [...runs, plain].filter((run) => run.length > 0);
 }
 
-/** What a misheard word is checked against. Whisper's Swedish isn't. */
+/** What a misheard word is checked against: English has rules for it. */
 const evidenceFor = (
-  { engine }: TranscriptJson,
+  { language }: TranscriptJson,
   { channelName, title, description }: AnnotationMetadata,
 ): Evidence =>
-  engine === COHERE_TRANSCRIBE_2
+  language === 'en'
     ? { program: [channelName, title, description].filter(Boolean).join('\n') }
     : null;
 
