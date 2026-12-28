@@ -448,7 +448,7 @@ goes to the nearest speaker in time.
 A run picks uploads that Whisper transcribed, in the chosen languages, most
 popular first. Ones an earlier run held back or failed on come last, so a run
 with a limit gets to new uploads. Uploads with no language on record are included, and left alone if
-they turn out to be in another language. Uploads whose file was replaced and not
+they turn out to be in another language that Transcribe 2 supports. Uploads whose file was replaced and not
 processed since are left out: their transcript and audio are still the old
 file's. It goes at the
 lowest priority, so a waiting new upload always goes next, and it waits while the search
@@ -513,9 +513,14 @@ An upload is **held back**, unchanged and with the reason on the page, when:
 - a paragraph would grow past what search can index;
 - too much is missing to listen to again.
 
-In every mode that transcribes, one is also held back when Transcribe 2 couldn't time a fifth of
-its words, when its file was replaced while it waited, or when it is being
-processed already.
+In every mode that transcribes, one is also held back when its file was replaced
+while it waited, or when it is being processed already.
+
+When Transcribe 2 doesn't support the language, couldn't time a fifth of its words,
+or gave a result that fails the checks for new uploads, `reconcile` and
+`whole-sermon` hold the upload back. `full` has Whisper transcribe it again, then
+does the rest as usual, so it gets new paragraphs, annotations and a summary. The
+page says which and why. Later runs skip it unless it is named.
 
 So reconcile never loses an annotation silently. In the 2026-12 trial on two
 seed sermons, all 13 missing passages were ones Whisper had invented, so expect

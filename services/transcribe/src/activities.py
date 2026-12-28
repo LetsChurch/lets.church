@@ -615,8 +615,8 @@ async def retranscribe_words(
 
     Changes nothing about the upload itself. Returns `wordsKey`, or `skipped`
     with the reason when the language isn't supported or the result can't be
-    trusted. `languages` narrows which ones count as supported. Words from an
-    earlier run (a dry run) are reused.
+    trusted, with `useWhisper` as `transcribe` would, or when `languages` leaves
+    it out. Words from an earlier run (a dry run) are reused.
     """
     started = time.monotonic()
     ingest, public = _clients(storage_location)
@@ -624,7 +624,11 @@ async def retranscribe_words(
 
     def skip(found: str) -> dict[str, Any] | None:
         if found not in COHERE_TRANSCRIBE_2_SUPPORTED:
-            return {"language": found, "skipped": f"Transcribe 2 doesn't support {found}"}
+            return {
+                "language": found,
+                "skipped": f"Transcribe 2 doesn't support {found}",
+                "useWhisper": True,
+            }
         if languages is not None and found not in languages:
             return {"language": found, "skipped": f"it is in {found}, which this run leaves out"}
         return None
@@ -646,7 +650,7 @@ async def retranscribe_words(
                     models, wav_path, spoken, steps=steps
                 )
             except UntimedWordsError as err:
-                return {"language": spoken, "skipped": str(err)}
+                return {"language": spoken, "skipped": str(err), "useWhisper": True}
             record = await store_words_record(
                 *ingest,
                 s3_upload_key,
@@ -666,7 +670,7 @@ async def retranscribe_words(
         return skipped
     result = {"language": record["language"], "timings": words_timings(record)}
     if problem := transcript_problem(record["words"], record["language"]):
-        return {**result, "skipped": problem}
+        return {**result, "skipped": problem, "useWhisper": True}
     return {**result, "wordsKey": words_key(s3_upload_key)}
 
 

@@ -22,6 +22,7 @@ import {
   type KeepSpeakers,
   type RetranscribeMode,
   COHERE_TRANSCRIBE_2,
+  WHISPER,
 } from '../../util/transcript-engine';
 import { inheritPriority } from '../priority';
 import { indexDocumentWorkflow } from './index-document';
@@ -87,6 +88,8 @@ type RetranscribeActivities = {
     wordsKey?: string;
     /** Why there are no words to use. */
     skipped?: string;
+    /** Whisper can do it instead. An older worker doesn't say. */
+    useWhisper?: boolean;
   }>;
   retranscribe_clips(
     uploadRecordId: string,
@@ -138,7 +141,8 @@ const UNCHANGED = 'TranscriptUnchanged';
  *     onto them. Leaves the upload alone if any annotation would be lost.
  *   whole-sermon — new words in the same paragraphs, then annotations and
  *     summary made again with the cheapest strategy.
- *   full — the whole transcription pipeline, as for a new upload. With
+ *   full — the whole transcription pipeline, as for a new upload: with
+ *     Whisper if Transcribe 2 can't do the language. With
  *     `keepSpeakers`, the speakers stay the old transcript's.
  *   touch-up — Whisper's transcript with its punctuation and misheard words
  *     corrected, then annotations and summary made again. No GPU.
@@ -296,18 +300,22 @@ async function retranscribe(
       },
     );
   }
+  let note: { reason?: string } = {};
   if (!words.wordsKey) {
-    return holdBack(words.skipped ?? 'Transcribe 2 gave no words');
+    const reason = words.skipped ?? 'Transcribe 2 gave no words';
+    // As for a new upload, Whisper does what Transcribe 2 can't. The other
+    // modes only bring in Transcribe 2's words.
+    if (mode !== 'full' || !words.useWhisper) return holdBack(reason);
+    note = { reason: `Whisper transcribed it: ${reason}` };
   }
 
   if (mode === 'full') {
-    const { stats, problem } = await compareTranscripts(
-      uploadRecordId,
-      words.wordsKey,
-    );
+    const { stats, problem } = words.wordsKey
+      ? await compareTranscripts(uploadRecordId, words.wordsKey)
+      : { stats: {}, problem: null };
     if (problem) return holdBack(problem);
     if (dryRun) {
-      await finishRetranscription(row, { status: 'checked', stats });
+      await finishRetranscription(row, { status: 'checked', stats, ...note });
       return 'checked';
     }
     const changed = await backUp(stats);
@@ -328,7 +336,7 @@ async function retranscribe(
             'transcribe',
             true,
             links,
-            COHERE_TRANSCRIBE_2,
+            words.wordsKey ? COHERE_TRANSCRIBE_2 : WHISPER,
             keepSpeakers,
             true,
           ],
@@ -346,7 +354,7 @@ async function retranscribe(
         await refreshSearch();
         throw err;
       }
-      await finishRetranscription(row, { status: 'done' });
+      await finishRetranscription(row, { status: 'done', ...note });
     });
     return 'done';
   }

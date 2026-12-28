@@ -612,6 +612,37 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     );
   });
 
+  test("one Whisper did again isn't picked again, and keeps its first backup", async () => {
+    const { id } = await addUpload();
+    const row = { runId: randomUUID(), uploadRecordId: id };
+    await expect(countRetranscribeUploads(select())).resolves.toBe(1);
+    await db
+      .insert(Retranscription)
+      .values({ ...row, mode: 'full', dryRun: false });
+    await backUpTranscript(row, `${id}/source`, {});
+    const backup = files.get(`ingest/${id}/source.whisper-transcript.json.gz`);
+    expect(backup).toBeDefined();
+    await finishRetranscription(row, { status: 'done' });
+    await db
+      .update(UploadRecord)
+      .set({ transcriptEngine: 'whisper' })
+      .where(eq(UploadRecord.id, id));
+    await db
+      .update(TranscriptParagraph)
+      .set({ text: 'Again.' })
+      .where(eq(TranscriptParagraph.uploadRecordId, id));
+
+    await expect(countRetranscribeUploads(select())).resolves.toBe(0);
+    const again = { runId: randomUUID(), uploadRecordId: id };
+    await db
+      .insert(Retranscription)
+      .values({ ...again, mode: 'full', dryRun: false });
+    await backUpTranscript(again, `${id}/source`, {});
+    expect(files.get(`ingest/${id}/source.whisper-transcript.json.gz`)).toEqual(
+      backup,
+    );
+  });
+
   test('a restored upload is left alone unless it is named', async () => {
     const { id } = await addUpload();
     await (

@@ -15,6 +15,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  not,
   notExists,
   or,
   sql,
@@ -129,6 +130,30 @@ const needsTouchUp = () =>
     ),
   );
 
+/**
+ * Whether a `full` run had Whisper make the stored transcript of the current
+ * file, because Transcribe 2 couldn't. Only true of an upload whose engine is
+ * Whisper: every other `full` run that's done leaves Transcribe 2's.
+ */
+export const fellBackToWhisper = () =>
+  exists(
+    db
+      .select({ one: sql`1` })
+      .from(Retranscription)
+      .where(
+        and(
+          eq(Retranscription.uploadRecordId, UploadRecord.id),
+          eq(Retranscription.mode, 'full'),
+          eq(Retranscription.status, 'done'),
+          eq(UploadRecord.transcriptEngine, WHISPER),
+          or(
+            isNull(UploadRecord.uploadFinalizedAt),
+            gte(Retranscription.startedAt, UploadRecord.uploadFinalizedAt),
+          ),
+        ),
+      ),
+  );
+
 /** Uploads the run can still pick: transcribed, and not on Transcribe 2. */
 export function eligible({
   runId,
@@ -163,6 +188,8 @@ export function eligible({
                   isNull(UploadRecord.transcriptLanguage),
                 ),
               ),
+          // It would only fall back again.
+          mode === 'touch-up' ? undefined : not(fellBackToWhisper()),
           // Someone preferred Whisper's for this file.
           notExists(
             db

@@ -186,6 +186,68 @@ describe('retranscribeUploadWorkflow', () => {
     expect(finished()).toEqual([{ status: 'done' }]);
   });
 
+  describe("what Transcribe 2 can't do", () => {
+    const reason = "Transcribe 2 doesn't support la";
+    const noted = `Whisper transcribed it: ${reason}`;
+    beforeEach(() => {
+      mocks.results.retranscribe_words = {
+        language: 'la',
+        skipped: reason,
+        useWhisper: true,
+      };
+    });
+
+    test('goes through the whole pipeline with Whisper in full', async () => {
+      await retranscribeUploadWorkflow({
+        ...params,
+        mode: 'full',
+        keepSpeakers: 'named',
+      });
+      expect(mocks.calls).toEqual([
+        'prepareRetranscription',
+        'retranscribe_words',
+        'backUpTranscript',
+        'processMediaWorkflow',
+        'finishRetranscription',
+      ]);
+      expect(executeChild.mock.calls[0]?.[1].args.slice(4)).toEqual([
+        'whisper',
+        'named',
+        true,
+      ]);
+      expect(finished()).toEqual([{ status: 'done', reason: noted }]);
+    });
+
+    test('changes nothing in a dry run', async () => {
+      await retranscribeUploadWorkflow({
+        ...params,
+        mode: 'full',
+        dryRun: true,
+      });
+      expect(mocks.calls).not.toContain('processMediaWorkflow');
+      expect(finished()).toEqual([
+        { status: 'checked', stats: {}, reason: noted },
+      ]);
+    });
+
+    test.each(['reconcile', 'whole-sermon'] as const)(
+      'is held back in %s',
+      async (mode) => {
+        await retranscribeUploadWorkflow({ ...params, mode });
+        expect(finished()).toEqual([{ status: 'held_back', reason }]);
+      },
+    );
+
+    test('is held back in a language the run leaves out', async () => {
+      mocks.results.retranscribe_words = {
+        language: 'es',
+        skipped: 'left out',
+      };
+      await retranscribeUploadWorkflow({ ...params, mode: 'full' });
+      expect(finished()).toEqual([{ status: 'held_back', reason: 'left out' }]);
+    });
+  });
+
   describe('touch-up', () => {
     const touchUp = { ...params, mode: 'touch-up' as const };
 

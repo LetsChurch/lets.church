@@ -45,6 +45,7 @@ import {
 import {
   CANCELLED,
   eligible,
+  fellBackToWhisper,
   hasReplacedWords,
   isOfCurrentFile,
   pickOrder,
@@ -685,6 +686,12 @@ async function backUp(
     return Boolean(await ingest.headObjectIfExists(backupKey(s3UploadKey)));
   }
   const earlier = await readBackup(ingest, s3UploadKey);
+  // A `full` run replaced it already, with another of Whisper's.
+  const [replaced] = await tx
+    .select({ id: UploadRecord.id })
+    .from(UploadRecord)
+    .where(and(eq(UploadRecord.id, uploadRecordId), fellBackToWhisper()));
+  if (earlier && replaced) return true;
   let files = await readFiles(bucket, uploadRecordId);
   const published: { engine?: string; touchedUp?: boolean } | null = files.json
     ? JSON.parse(files.json)
