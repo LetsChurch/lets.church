@@ -1190,6 +1190,7 @@ export const channelRouter = router({
         and(
           eq(UploadRecord.channelId, input.channelId),
           isNotNull(UploadRecord.transcribingFinishedAt),
+          isNotNull(UploadRecord.transcodingFinishedAt),
           isNull(UploadRecord.deletedAt),
           isNotNull(voices.label),
           notExists(

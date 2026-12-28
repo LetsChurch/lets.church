@@ -194,7 +194,7 @@ type UnlabeledKey = {
 
 // The "unlabeled (upload, effective-label) segment" selection for a set of
 // channels: paragraphs whose effective label has NO speaker_attribution, on
-// transcribed, non-deleted uploads in those channels, grouped by (upload, label).
+// playable, transcribed, non-deleted uploads in those channels, grouped by (upload, label).
 // No embeddings — cheap enough to count + paginate before touching the 192-dim
 // vectors.
 function unlabeledSegmentsBase(owningChannelIds: string[]) {
@@ -227,6 +227,8 @@ function unlabeledSegmentsBase(owningChannelIds: string[]) {
       and(
         inArray(UploadRecord.channelId, owningChannelIds),
         isNotNull(UploadRecord.transcribingFinishedAt),
+        // A new upload has its transcript before there's anything to play.
+        isNotNull(UploadRecord.transcodingFinishedAt),
         isNull(UploadRecord.deletedAt),
         isNull(SpeakerAttribution.speakerId),
         isNotNull(effectiveLabelSql),

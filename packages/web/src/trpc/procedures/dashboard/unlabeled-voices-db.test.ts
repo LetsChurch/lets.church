@@ -45,7 +45,7 @@ describe.skipIf(!runDatabaseTests)('getUnlabeledVoiceCount', () => {
 
   async function insertUpload(
     speakers: Array<string | null>,
-    { transcribed = true, deleted = false } = {},
+    { transcribed = true, transcoded = true, deleted = false } = {},
   ) {
     const [{ id }] = await db
       .insert(UploadRecord)
@@ -58,6 +58,7 @@ describe.skipIf(!runDatabaseTests)('getUnlabeledVoiceCount', () => {
         variants: [],
         storageLocation: 'idrive',
         transcribingFinishedAt: transcribed ? new Date() : null,
+        transcodingFinishedAt: transcoded ? new Date() : null,
         deletedAt: deleted ? new Date() : null,
         updatedAt: new Date(),
       })
@@ -141,6 +142,7 @@ describe.skipIf(!runDatabaseTests)('getUnlabeledVoiceCount', () => {
     });
     // Not counted: not transcribed yet, or deleted.
     await insertUpload(['SPEAKER_00'], { transcribed: false });
+    await insertUpload(['SPEAKER_00'], { transcoded: false });
     await insertUpload(['SPEAKER_00'], { deleted: true });
   });
 
