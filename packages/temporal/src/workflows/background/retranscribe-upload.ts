@@ -330,6 +330,7 @@ async function retranscribe(
             links,
             COHERE_TRANSCRIBE_2,
             keepSpeakers,
+            true,
           ],
           retry: { maximumAttempts: 2 },
         });

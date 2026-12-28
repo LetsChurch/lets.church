@@ -284,6 +284,9 @@ export async function processMediaWorkflow(
   forcedEngine?: TranscriptEngine,
   // Retranscribing only: give the new transcript the old one's speakers.
   keep?: KeepSpeakers,
+  // An old upload done again with many others: skip the moderation screen if
+  // this file has had one.
+  onlyUnscreened = false,
 ) {
   const inheritChildPriority = patched(
     'inherit-process-media-child-priority-v1',
@@ -457,7 +460,15 @@ export async function processMediaWorkflow(
           workflowId: `moderateUpload:${trigger}:${workflowInfo().firstExecutionRunId}`,
           // The content was just written, so screen it even if an earlier
           // screen looks current, and tell the site admin if it's flagged.
-          args: [targetId, { refresh: true, processed: true, notify: true }],
+          args: [
+            targetId,
+            {
+              refresh: true,
+              processed: true,
+              notify: true,
+              ...(onlyUnscreened && { onlyUnscreened }),
+            },
+          ],
           taskQueue: BACKGROUND_QUEUE,
           workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
           parentClosePolicy: ParentClosePolicy.ABANDON,

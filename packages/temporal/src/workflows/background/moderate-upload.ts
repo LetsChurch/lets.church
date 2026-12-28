@@ -59,6 +59,8 @@ export type ModerateUploadOptions = {
   refresh?: boolean;
   /** The run after processing; see ScreenUploadOptions.processed. */
   processed?: boolean;
+  /** Only if it hasn't been; see ScreenUploadOptions.onlyUnscreened. */
+  onlyUnscreened?: boolean;
   /**
    * Email the site admin (ADMIN_EMAIL) when this screen puts the upload in
    * the review queue. Set by the automatic screens (new transcript, no-audio
@@ -82,6 +84,7 @@ export async function moderateUploadWorkflow(
     force = false,
     refresh = false,
     processed = false,
+    onlyUnscreened = false,
     notify = false,
   }: ModerateUploadOptions = {},
 ) {
@@ -92,6 +95,7 @@ export async function moderateUploadWorkflow(
       force,
       refresh,
       processed,
+      ...(onlyUnscreened && { onlyUnscreened }),
     });
   } catch (error) {
     await pageModerationFailure({

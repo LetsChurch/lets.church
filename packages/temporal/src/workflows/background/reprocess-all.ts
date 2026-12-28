@@ -98,7 +98,15 @@ export async function reprocessAllWorkflow(
         : [];
       await startChild(processMediaWorkflow, {
         workflowId: `reprocessUpload:${item.id}`,
-        args: [item.id, processingScope, skipProbe, links],
+        args: [
+          item.id,
+          processingScope,
+          skipProbe,
+          links,
+          undefined,
+          undefined,
+          true,
+        ],
         taskQueue: BACKGROUND_QUEUE,
         parentClosePolicy: ParentClosePolicy.ABANDON,
         priority: { priorityKey: PRIORITY_REPROCESS },

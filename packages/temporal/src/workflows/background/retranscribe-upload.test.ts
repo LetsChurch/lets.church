@@ -154,6 +154,7 @@ describe('retranscribeUploadWorkflow', () => {
     expect(executeChild.mock.calls[0]?.[1].args.slice(4)).toEqual([
       'cohere-transcribe-2.0',
       'named',
+      true,
     ]);
   });
 
@@ -174,6 +175,7 @@ describe('retranscribeUploadWorkflow', () => {
         [],
         'cohere-transcribe-2.0',
         undefined,
+        true,
       ],
     });
     expect(activities.backUpTranscript).toHaveBeenCalledWith(

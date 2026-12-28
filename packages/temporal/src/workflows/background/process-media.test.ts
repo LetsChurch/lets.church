@@ -1047,6 +1047,33 @@ describe('processMediaWorkflow with a chosen language or engine', () => {
       );
     });
 
+    test('screens an old upload done again only if it never was', async () => {
+      const options = () =>
+        (
+          mocks.startChild.mock.calls as unknown as Array<
+            [unknown, { workflowId: string; args: unknown[] }]
+          >
+        )
+          .filter(([, o]) => o.workflowId.startsWith('moderateUpload:'))
+          .map(([, o]) => o.args[1]);
+      const always = { refresh: true, processed: true, notify: true };
+      transcribed('cohere-transcribe-2.0');
+      mocks.startChild.mockClear();
+      await processMediaWorkflow('upload-1', 'transcribe');
+      expect(options()).toEqual([always]);
+      mocks.startChild.mockClear();
+      await processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        false,
+        [],
+        undefined,
+        undefined,
+        true,
+      );
+      expect(options()).toEqual([{ ...always, onlyUnscreened: true }]);
+    });
+
     test.each([
       [true, { keepSpeakers: true }],
       [false, { forgetSpeakerNames: true }],

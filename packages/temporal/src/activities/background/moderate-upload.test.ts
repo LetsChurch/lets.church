@@ -9,7 +9,11 @@ vi.mock('../../util/llm', () => ({
   SUMMARY_FALLBACK_MODEL: null,
 }));
 
-import { charsPerToken, chunkParagraphs } from './moderate-upload';
+import {
+  charsPerToken,
+  chunkParagraphs,
+  isFileScreened,
+} from './moderate-upload';
 
 describe('chunkParagraphs', () => {
   test('keeps a short transcript in one chunk', () => {
@@ -48,5 +52,44 @@ describe('charsPerToken', () => {
 
   test('Korean is sized well under one character per token', () => {
     expect(charsPerToken('하나님은 사랑이시라 '.repeat(50))).toBeLessThan(1);
+  });
+});
+
+describe('isFileScreened', () => {
+  const day = (n: number) => new Date(Date.UTC(2026, 11, n));
+  const upload = {
+    createdAt: day(1),
+    uploadFinalizedAt: day(2),
+    metadataEditedAt: null,
+  };
+
+  test('a screen since the file was uploaded', () => {
+    const screen = { screenedAt: day(3), transcriptScreenedAt: day(3) };
+    expect(isFileScreened(screen, upload)).toBe(true);
+    // One from before that was recorded, or of an upload without a time.
+    expect(
+      isFileScreened({ ...screen, transcriptScreenedAt: null }, upload),
+    ).toBe(true);
+    expect(isFileScreened(screen, { ...upload, uploadFinalizedAt: null })).toBe(
+      true,
+    );
+  });
+
+  test('not once the file was replaced, whatever an edit screened since', () => {
+    expect(
+      isFileScreened(
+        { screenedAt: day(6), transcriptScreenedAt: day(3) },
+        { ...upload, uploadFinalizedAt: day(5) },
+      ),
+    ).toBe(false);
+  });
+
+  test('not when an edit was never screened', () => {
+    expect(
+      isFileScreened(
+        { screenedAt: day(3), transcriptScreenedAt: day(3) },
+        { ...upload, metadataEditedAt: day(4) },
+      ),
+    ).toBe(false);
   });
 });

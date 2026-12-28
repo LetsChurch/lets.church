@@ -464,8 +464,11 @@ worker slot for up to an hour while it waits on the LLM, and prod has 12 slots
 
 Replacing an upload's file stops any retranscription of the old one.
 
-`reconcile` and `whole-sermon` don't run the moderation screen again, so speech
-that Whisper skipped goes on the page unscreened. `full` does screen it.
+No mode runs the moderation screen again on a file that has had one, and neither
+does a bulk reprocess: the recording is the same, and a flag would put uploads an
+admin dismissed back in the queue. So speech that Whisper skipped goes on the page
+unscreened. `full` does screen an upload that never was, or whose title or
+description changed since.
 
 Cancelling a run finishes the uploads whose transcripts are already being
 replaced, so none is left without annotations. In every mode but `reconcile` that

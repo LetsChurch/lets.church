@@ -73,6 +73,7 @@ type LoadedUpload = {
   channelExcluded: boolean;
   transcribingFinishedAt: Date | null;
   metadataEditedAt: Date | null;
+  uploadFinalizedAt: Date | null;
   createdAt: Date;
 };
 
@@ -88,6 +89,7 @@ async function loadUpload(
       deletedAt: UploadRecord.deletedAt,
       transcribingFinishedAt: UploadRecord.transcribingFinishedAt,
       metadataEditedAt: UploadRecord.metadataEditedAt,
+      uploadFinalizedAt: UploadRecord.uploadFinalizedAt,
       createdAt: UploadRecord.createdAt,
       channelName: Channel.name,
       channelExcluded: Channel.excludeFromModeration,
@@ -134,6 +136,7 @@ async function loadUpload(
     channelExcluded: row.channelExcluded,
     transcribingFinishedAt: row.transcribingFinishedAt,
     metadataEditedAt: row.metadataEditedAt,
+    uploadFinalizedAt: row.uploadFinalizedAt,
     createdAt: row.createdAt,
   };
 }
@@ -391,7 +394,34 @@ export type ScreenUploadOptions = {
    * such a screen has run (announce-new-uploads.ts).
    */
   processed?: boolean;
+  /**
+   * Leave an upload alone whose current file has been screened. Set when old
+   * uploads are transcribed again: the recording is the same, and a flag would
+   * bring back what an admin dismissed.
+   */
+  onlyUnscreened?: boolean;
 };
+
+/**
+ * Whether a screen has covered the upload's current file, and its title and
+ * description as they are now.
+ */
+export function isFileScreened(
+  screen: { screenedAt: Date; transcriptScreenedAt: Date | null },
+  upload: Pick<
+    LoadedUpload,
+    'uploadFinalizedAt' | 'createdAt' | 'metadataEditedAt'
+  >,
+): boolean {
+  // The first screens, of every upload there was, didn't record this. An edit's
+  // screen of a file still being processed doesn't either, but the one that
+  // follows does.
+  const transcriptAt = screen.transcriptScreenedAt ?? screen.screenedAt;
+  return (
+    transcriptAt >= (upload.uploadFinalizedAt ?? upload.createdAt) &&
+    (!upload.metadataEditedAt || screen.screenedAt >= upload.metadataEditedAt)
+  );
+}
 
 export default async function screenUploadModeration(
   uploadRecordId: string,
@@ -425,7 +455,11 @@ export default async function screenUploadModeration(
 
 async function screenUpload(
   uploadRecordId: string,
-  { force = false, refresh = false }: ScreenUploadOptions,
+  {
+    force = false,
+    refresh = false,
+    onlyUnscreened = false,
+  }: ScreenUploadOptions,
 ): Promise<ScreenUploadModerationResult> {
   const activityLogger = moduleLogger.child({
     temporalActivity: 'screenUploadModeration',
@@ -454,10 +488,19 @@ async function screenUpload(
       screenedAt: UploadModeration.screenedAt,
       llmJudgedAt: UploadModeration.llmJudgedAt,
       reviewedAt: UploadModeration.reviewedAt,
+      transcriptScreenedAt: UploadModeration.transcriptScreenedAt,
     })
     .from(UploadModeration)
     .where(eq(UploadModeration.uploadRecordId, uploadRecordId))
     .then((r) => r[0]);
+  if (
+    onlyUnscreened &&
+    !force &&
+    existing &&
+    isFileScreened(existing, loaded)
+  ) {
+    return { outcome: 'unchanged', needsJudgement: false };
+  }
   // The latest change to what the screen reads: a new transcript, or an
   // editor's title or description change.
   const transcriptAt = loaded.transcribingFinishedAt ?? loaded.createdAt;
@@ -501,8 +544,8 @@ async function screenUpload(
   // policy change) refreshes the screen but keeps the
   // admin's decision, along with the second opinion it was made with. A
   // transcript newer than the review starts over, so a dismissal can't
-  // shelter a replaced file. A reprocess of the same file looks the same and
-  // also reopens the review: that errs toward re-review. An admin's forced
+  // shelter a replaced file. One admin's reprocess of the same file looks the
+  // same and also reopens the review: that errs toward re-review. An admin's forced
   // re-screen always starts over.
   if (existing?.reviewedAt && !force && contentAt <= existing.reviewedAt) {
     await db
