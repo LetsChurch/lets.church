@@ -191,6 +191,16 @@ lb-export-original-words:
   gzip -t packages/temporal/src/util/scripture/data/original-words.tsv.gz.tmp
   mv packages/temporal/src/util/scripture/data/original-words.tsv.gz.tmp packages/temporal/src/util/scripture/data/original-words.tsv.gz
 
+# Regenerate the phrases our sermons use, that misheard words are checked against.
+# HOST-only. CHANNELS is a TSV of upload and channel ids, and each of TRANSCRIPTS
+# one of upload ids and paragraph texts (no tabs or newlines in them), a
+# sermon's paragraphs together: public English uploads, in production a fifth or
+# more of them. From read-only queries with `psql -At -F $'\t'`.
+export-sermon-phrases CHANNELS +TRANSCRIPTS:
+  NODE_OPTIONS=--max-old-space-size=12000 pnpm --silent --filter @letschurch/temporal exec tsx src/util/scripture/export-sermon-phrases.ts {{CHANNELS}} {{TRANSCRIPTS}} > packages/temporal/src/util/scripture/data/sermon-phrases.tsv.gz.tmp
+  gzip -t packages/temporal/src/util/scripture/data/sermon-phrases.tsv.gz.tmp
+  mv packages/temporal/src/util/scripture/data/sermon-phrases.tsv.gz.tmp packages/temporal/src/util/scripture/data/sermon-phrases.tsv.gz
+
 # Seed all Bible translations (BSB + MSB + KJV + WEB) in one step
 lb-seed-bible: lb-seed-bsb lb-seed-msb lb-seed-kjv lb-seed-web
 

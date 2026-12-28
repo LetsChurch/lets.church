@@ -105,22 +105,52 @@ was really said ("are you ignorant?" to "arrogant"). A correction
 (`packages/temporal/src/util/misheard.ts`) has to sound like the original and
 leave the numbers alone. In English it also needs one of these:
 
-- it's a name in the channel's name, the title or the description;
-- Whisper's transcript of the same file has it at that moment. Only an upload
-  that Whisper transcribed before has one, so a new upload has just the first.
+- **A name in the program.** It's in the channel's name, the title or the
+  description.
+- **What was heard isn't a word.** It's in neither the dictionary nor an English
+  Bible, and its consonants are nearly the correction's: "propitiary" to
+  "propitiatory", "Haggad" to "Haggai".
+- **The two sound the same.** All their consonants match, and the passage
+  doesn't also use the word where it's right: "Armenian" to "Arminian", "flesh in
+  the pan" to "flash in the pan". A name isn't changed to an ordinary word, or a
+  word to its opposite ("morality" to "immorality").
+- **It completes a verse.** With the words around it, the correction is in the
+  KJV, WEB or BSB, and what was heard isn't: "philosophy and empty to seed" to
+  "empty deceit". It can sound a bit more different ("place of the school" to
+  "skull").
+- **Preachers say it that way.** With the words around it, the correction is in at
+  least ten times as many of our sermons as what was heard: "fiery guard" to
+  "fiery dart", "West Venture Confession" to "Westminster". The counts are in
+  `packages/temporal/src/util/scripture/data/sermon-phrases.tsv.gz`: the words, and
+  runs of two and three, said in at least 20 of 21,000 sermons, on at least three
+  channels, so that one show's repeated mistake doesn't count.
+  `just export-sermon-phrases` makes it.
 
-Checked by hand against AssemblyAI Universal 3.6 Pro and ElevenLabs Scribe v3 at
-the moment each word was said, at low effort, over repeated runs:
+A full name preachers say isn't changed to one that sounds different: on a show
+with Abner Chou as its guest, "Dr. Abendroth" becomes "Dr. Abner", and its host
+stays Mike Abendroth.
 
-|                              | Listed | Right or backed | Used | Of those, right or backed |
-| ---------------------------- | ------ | --------------- | ---- | ------------------------- |
-| English, 13 excerpts, 3 runs | 66     | 54              | 28   | 28                        |
-| Swedish, 8 excerpts, 2 runs  | 257    | 200             | 230  | 191                       |
+Anything else, mostly one real word for another that sounds different, stays as
+heard. No other transcript is needed, so new uploads get the same corrections as
+old ones.
 
-The rules were chosen on these same excerpts. 26 of the 28 English ones are from
-one sermon, on Ergun Caner, so expect few elsewhere. Swedish has no second
-transcript to check against; both services had the original word in 5 of those
-used. Medium effort listed more, but twice as many wrong ones, at twice the cost.
+Graded against `gpt-transcribe` listening to the moment each word was said, on
+Luna's corrections for whole sermons at low effort:
+
+|                                    | Listed | Used | Right | Wrong | Unclear |
+| ---------------------------------- | ------ | ---- | ----- | ----- | ------- |
+| 89 sermons the rules were tuned on | 570    | 322  | 277   | 15    | 30      |
+| 35 more sermons                    | 223    | 121  | 108   | 6     | 7       |
+
+A wrong one is mostly a speaker's own slip or misquote put right, or a rare word
+taken for a commoner one. Refusing two words that sound the same when sermons have
+the heard one more often was tried: it stopped about two mistakes and 24 right
+corrections.
+
+For Swedish the model's word is taken as it is. On 8 excerpts and 2 runs it
+listed 257 corrections, 230 were used, and of those 191 were right or had
+AssemblyAI Universal 3.6 Pro or ElevenLabs Scribe v3 agreeing. Medium effort
+listed more, but twice as many wrong ones, at twice the cost.
 
 ### Greek, Hebrew and Aramaic
 

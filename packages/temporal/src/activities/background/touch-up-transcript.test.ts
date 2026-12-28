@@ -1,4 +1,4 @@
-import { gunzipSync, gzipSync } from 'node:zlib';
+import { gunzipSync } from 'node:zlib';
 
 import { beforeEach, expect, test, vi } from 'vitest';
 
@@ -139,17 +139,11 @@ test.each([
   expect(mocks.putFile).not.toHaveBeenCalled();
 });
 
-test("corrects misheard words the title or Whisper's transcript has", async () => {
+test('corrects the misheard words it can check', async () => {
   mocks.upload = { ...mocks.upload, title: 'Jim Renihan' };
   mocks.body = transcript({
     segments: [segment('A', 'Jim Renahan was an Armenian. not ignorant', 0)],
   });
-  mocks.ingest.set(
-    'k.whisper.json.gz',
-    gzipSync(
-      '{"info": {"x": Infinity}, "segments": [{"text": "", "words": [{"word": " Arminian.", "start": 4, "end": 5}]}]}',
-    ),
-  );
   mocks.runCall.mockResolvedValue({
     text: 'Jim Renahan was an Armenian, not ignorant.\n\nMISHEARD:\nJim Renahan -> Jim Renihan\nArmenian -> Arminian\nignorant -> arrogant',
     costUsd: 0,
@@ -206,7 +200,7 @@ test('marks what was said in Greek and keeps the words as heard', async () => {
   ]);
 });
 
-test("Swedish from Whisper stays Whisper's, and needs no second opinion", async () => {
+test("Swedish from Whisper stays Whisper's, and isn't checked", async () => {
   mocks.body = transcript({
     engine: 'whisper',
     language: 'sv',
@@ -222,12 +216,6 @@ test("Swedish from Whisper stays Whisper's, and needs no second opinion", async 
     language: 'sv',
     text: 'Till Kanaans land.',
   });
-});
-
-test("goes on without Whisper's transcript when it can't be read", async () => {
-  mocks.ingest.set('k.whisper.json.gz', Buffer.from('not gzip'));
-  await touchUpTranscript('u', 'u/transcript.json', 'k');
-  expect(written()['u/transcript.txt']).toBe(EDITED);
 });
 
 test('leaves the transcript of a file that replaced this one alone', async () => {

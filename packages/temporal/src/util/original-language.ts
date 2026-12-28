@@ -8,9 +8,9 @@ import {
 import { diffChars } from 'diff';
 import { z } from 'zod';
 
+import { allIn, readEnglish } from './english';
 import type { Misheard } from './misheard';
 import { endsSentence, type Word } from './reword';
-import { readVerseTextTsv } from './scripture/verse-text';
 
 // Greek, Hebrew and Aramaic said in an English transcript. The speech models
 // spell it by ear ("hafayastu ionos ionas tutu" is ὁ θεὸς τοῦ αἰῶνος τούτου),
@@ -460,43 +460,6 @@ const ABOUT_WORDS =
   /^\P{L}*(greek|hebrew|aramaic|words?|terms?|nouns?|verbs?|means?|meaning|translated?)\P{L}*$/iu;
 // "ein" can be ἦν in one sentence and something else in the next.
 const MIN_REPEATED_LETTERS = 5;
-// Said as English, and in neither an English Bible nor the dictionary.
-const LOANWORDS =
-  'agape kairos koinonia ekklesia shema chesed messianic yahweh elohim adonai christos eschaton shekinah';
-type English = { all: Set<string>; ordinary: Set<string> };
-let english: English | undefined;
-/**
- * The words English speakers use (`all`), and those of the Bible that aren't
- * names (`ordinary`). The dictionary is Webster's of 1934, now in the public
- * domain: words of five letters and up from BSD's /usr/share/dict/web2.
- */
-function readEnglish(): English {
-  if (english) return english;
-  const bible = readVerseTextTsv();
-  const dictionary = gunzipSync(
-    readFileSync(
-      new URL('./scripture/data/english-words.txt.gz', import.meta.url),
-    ),
-  ).toString('utf8');
-  english = {
-    all: new Set(
-      `${LOANWORDS} ${dictionary} ${bible}`.toLowerCase().match(/\p{L}+/gu),
-    ),
-    // Nor the second half of one: "Ben-hesed".
-    ordinary: new Set(bible.match(/(?<!\p{L}|\p{L}[-–])\p{Ll}+/gu)),
-  };
-  return english;
-}
-/** Whether every word is in `vocabulary`, or is with its "s" taken off. */
-const allIn = (vocabulary: ReadonlySet<string>, text: string) =>
-  text
-    .split(/[\s–—-]+/)
-    .map(letters)
-    .every(
-      (word) =>
-        !word || vocabulary.has(word) || vocabulary.has(word.replace(/s$/, '')),
-    );
-
 /**
  * The words the model was given, with a mark where each original-language
  * passage starts. The list is in the order they were said, so each is looked

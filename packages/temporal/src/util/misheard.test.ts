@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'vitest';
 
-import { correctMisheard, type Evidence, splitAnswer } from './misheard';
+import {
+  consonants,
+  correctMisheard,
+  type Evidence,
+  splitAnswer,
+} from './misheard';
 
 const timed = (text: string, from = 0) =>
   text
@@ -112,66 +117,184 @@ test.each([
   expect(correct(text, heard, said)).toBe(text);
 });
 
-describe('with evidence to check', () => {
-  const evidence = (program: string, other = '', at = 0) => ({
-    program,
-    otherWords: other ? timed(other, at) : [],
+test('hears the consonants', () => {
+  for (const [a, b] of [
+    ['Armenian', 'Arminian'],
+    ['triscodecophobia', 'triskaidekaphobia'],
+    ['circuit writer', 'circuit rider'],
+    ['Philip', 'Filip'],
+    ['knight', 'night'],
+  ] as const) {
+    expect(consonants(a)).toBe(consonants(b));
+  }
+  expect(consonants('covenant')).not.toBe(consonants('dispensation'));
+});
+
+describe('in English', () => {
+  const evidence = (program: string) => ({ program });
+  const fix = (text: string, heard: string, said: string, program = '') =>
+    correct(text, heard, said, evidence(program));
+
+  test.each([
+    // Not a word, and sounds like the correction.
+    ['a propitiary sacrifice', 'propitiary', 'propitiatory'],
+    ['has triscodecophobia, so', 'triscodecophobia', 'triskaidekaphobia'],
+    ['through Haggad the prophet', 'Haggad', 'Haggai'],
+    // Two words that sound the same.
+    ['he is an Armenian. Yes', 'Armenian', 'Arminian'],
+    ['a flesh in the pan', 'flesh', 'flash'],
+    // Completes a verse.
+    [
+      'philosophy and empty to seed according to',
+      'empty to seed',
+      'empty deceit',
+    ],
+    [
+      'eyes from looking at worth of things',
+      'worth of things',
+      'worthless things',
+    ],
+    [
+      'Christ came to save sinners, among whom I am for most.',
+      'for most',
+      'foremost',
+    ],
+  ])('%s: %s -> %s', (text, heard, said) => {
+    expect(fix(text, heard, said)).toBe(text.replace(heard, said));
   });
-  const text = 'he is an Armenian. Yes';
-  const fix = (e: Evidence) => correct(text, 'Armenian', 'Arminian', e);
-  const fixed = 'he is an Arminian. Yes';
+
+  test.each([
+    ['is another word', 'are you ignorant today', 'ignorant', 'arrogant'],
+    ['is nonsense too', 'has mitotophobia', 'mitotophobia', 'nucleomitophobia'],
+    [
+      'sounds different',
+      'like mud whompers full',
+      'mud whompers',
+      'wine bumpers',
+    ],
+    ['is a name', 'survive on Kraft macaroni', 'Kraft', 'craft'],
+    [
+      'completes a name cut short',
+      'and Jack Poso has',
+      'Jack Poso',
+      'Jack Posobiec',
+    ],
+    [
+      'is an English compound',
+      'religious understructure',
+      'understructure',
+      'infrastructure',
+    ],
+    [
+      'turns it around',
+      'with my sexual morality',
+      'sexual morality',
+      'sexual immorality',
+    ],
+    ['is only grammar', 'the virgin sin', 'virgin sin', "virgin's sin"],
+    // "Ray" is too short for the dictionary, and stays.
+    [
+      'is about other words',
+      'with the Ray Comfort calls',
+      'the Ray Comfort',
+      'Ray Comfort',
+    ],
+  ])('leaves alone what %s', (_, text, heard, said) => {
+    expect(fix(text, heard, said)).toBe(text);
+  });
+
+  test.each([
+    // The verse has it, though the two share few letters.
+    ['called the place of the school, which', 'school', 'skull'],
+    ['Zechariah the son of Edo. And', 'Edo', 'Iddo'],
+    // What preachers say, and not what was heard.
+    ['not there for a fiery guard to', 'fiery guard', 'fiery dart'],
+    ['out into the Gentile word and', 'Gentile word', 'Gentile world'],
+    [
+      'hold the West Venture Confession of Faith',
+      'West Venture',
+      'Westminster',
+    ],
+    ['Calvinism or Minyanism issue', 'Minyanism', 'Arminianism'],
+  ])('goes by the words around it: %s: %s -> %s', (text, heard, said) => {
+    expect(fix(text, heard, said)).toBe(text.replace(heard, said));
+  });
+
+  test.each([
+    // Usual there as heard, too.
+    ['the problem with being safe, you', 'safe', 'saved'],
+    // As usual, but another word.
+    ['of the whole church in his herd. He', 'herd', 'church'],
+    // Usual anywhere.
+    ['Paul dearly loved them and was', 'them', 'him'],
+    ["so don't panic Justin when the", 'Justin', 'just'],
+  ])(
+    'leaves what the words around it settle nothing about: %s',
+    (text, heard, said) => {
+      expect(fix(text, heard, said)).toBe(text);
+    },
+  );
+
+  test('a word that sounds the same is changed only if it is always wrong', () => {
+    const text = 'I got to the part about weather. God rules the weather.';
+    expect(fix(text, 'weather', 'whether')).toBe(text);
+  });
+
+  test("a guest's name doesn't replace the host's", () => {
+    expect(
+      fix(
+        'Here is Pastor Mike Abendroth. We welcome Dr. Abendroth to the show.',
+        'Abendroth',
+        'Abner',
+        'Abner Chou Interview',
+      ),
+    ).toBe('Here is Pastor Mike Abendroth. We welcome Dr. Abner to the show.');
+    // A misspelling the sermons share.
+    expect(fix('As Greg Bonson said', 'Bonson', 'Bahnsen')).toBe(
+      'As Greg Bahnsen said',
+    );
+  });
+
+  test('a verse decides for each place by itself', () => {
+    expect(
+      fix(
+        'the prophet said, What prophet is it that we have kept his charge',
+        'prophet',
+        'profit',
+      ),
+    ).toBe('the prophet said, What profit is it that we have kept his charge');
+  });
 
   test('a name in the title is enough, an ordinary word there is not', () => {
-    expect(fix(evidence('Is He an Arminian?'))).toBe(fixed);
+    const text = 'ask Walker about it';
+    expect(fix(text, 'Walker', 'Waltke', 'With Bruce Waltke')).toBe(
+      'ask Waltke about it',
+    );
+    expect(fix(text, 'Walker', 'Waltke', 'Waltkean')).toBe(text);
+    expect(fix(text, 'Walker', '<b>Waltke</b>', '<b>Waltke</b>')).toBe(text);
     expect(
-      correct(text, 'Armenian', '<b>Arminian</b>', evidence('<b>Arminian</b>')),
-    ).toBe(text);
-    expect(fix(evidence('Arminianism'))).toBe(text);
-    expect(fix(evidence('Other'))).toBe(text);
-    expect(
-      correct(
-        'are you ignorant',
-        'ignorant',
-        'arrogant',
-        evidence('The Arrogant'),
-      ),
+      fix('are you ignorant', 'ignorant', 'arrogant', 'The Arrogant'),
     ).toBe('are you ignorant');
-    expect(
-      correct("Canner's book", "Canner's", "Caner's", evidence('Ergun Caner')),
-    ).toBe("Caner's book");
-  });
-
-  test('another transcript has to have it, there, and not the old word', () => {
-    expect(fix(evidence('', 'an Arminian', 2))).toBe(fixed);
-    expect(fix(evidence('', 'an Arminian', 60))).toBe(text);
-    expect(fix(evidence('', 'an Armenian', 2))).toBe(text);
-    expect(fix(evidence('', 'Armenian or Arminian', 2))).toBe(text);
-    expect(
-      correct(
-        'the stop track',
-        'track',
-        'track record',
-        evidence('', 'track record'),
-      ),
-    ).toBe('the stop track record');
+    expect(fix("Canner's book", "Canner's", "Caner's", 'Ergun Caner')).toBe(
+      "Caner's book",
+    );
   });
 
   test("the title doesn't change a word that is also said rightly", () => {
     const grace = (text: string) =>
-      correct(text, 'race', 'Grace', evidence('Amazing Grace', ''));
+      correct(text, 'race', 'Grace', evidence('Amazing Grace'));
     expect(grace('Saved by race alone.')).toBe('Saved by Grace alone.');
-    const both = 'Saved by race alone. Paul ran the race.';
+    // Only where preachers say "grace".
+    expect(grace('Saved by race alone. Paul ran the race.')).toBe(
+      'Saved by Grace alone. Paul ran the race.',
+    );
+    const both = 'They race boats. Paul ran the race.';
     expect(grace(both)).toBe(both);
     const point = 'Race is not the point. Race is a sport.';
     expect(grace(point)).toBe(point);
     const mark = 'Karl Mark taught this. The Gospel of Mark says otherwise.';
     expect(
-      correct(
-        mark,
-        'Mark',
-        'Marx',
-        evidence('Marx and the Gospel of Mark', ''),
-      ),
+      correct(mark, 'Mark', 'Marx', evidence('Marx and the Gospel of Mark')),
     ).toBe(mark);
     // A name it doesn't know, each time.
     expect(
@@ -179,7 +302,7 @@ describe('with evidence to check', () => {
         'Brenahan said so. Ask Brenahan.',
         'Brenahan',
         'Renahan',
-        evidence('Jim Renahan', ''),
+        evidence('Jim Renahan'),
       ),
     ).toBe('Renahan said so. Ask Renahan.');
   });
@@ -203,15 +326,5 @@ describe('with evidence to check', () => {
       null,
     );
     expect(words.map((w) => w.word).join(' ')).toBe('sade Farol och Farol');
-  });
-
-  test('each place is checked by itself', () => {
-    const words = [...timed('of lambs'), ...timed('of lambs', 30)];
-    const { words: out } = correctMisheard(
-      words,
-      [{ heard: 'lambs', said: 'rams' }],
-      evidence('', 'of rams'),
-    );
-    expect(out.map((w) => w.word).join(' ')).toBe('of rams of lambs');
   });
 });

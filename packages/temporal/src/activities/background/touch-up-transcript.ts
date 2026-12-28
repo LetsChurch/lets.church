@@ -5,7 +5,6 @@ import { invariant } from 'es-toolkit';
 import pMap from 'p-map';
 
 import { uploadRecordLocation } from '../../storage/locate';
-import { asError } from '../../util/activity-error';
 import { whileHeartbeating } from '../../util/heartbeat';
 import { ANNOTATE_MODEL } from '../../util/llm';
 import logger from '../../util/logger';
@@ -41,8 +40,6 @@ import {
   type TouchUpRecord,
   touchUpRecordKey,
   touchUpRecordSchema,
-  whisperRecordKey,
-  whisperRecordSchema,
   writeRecord,
 } from '../../util/transcript-records';
 import type { AnnotationMetadata } from './annotate-transcript';
@@ -170,9 +167,10 @@ type Edited = {
 };
 
 /**
- * Correct the punctuation of a transcript, and the misheard words there is
- * `evidence` for, and cut it into paragraphs again. No storage or database access. A passage the model can't do stays as it was;
- * any other failed call throws, once the rest are finished and in `completed`.
+ * Correct the punctuation of a transcript, and the misheard words that pass
+ * `correctMisheard`, and cut it into paragraphs again. No storage or database
+ * access. A passage the model can't do stays as it was; any other failed call
+ * throws, once the rest are finished and in `completed`.
  */
 export async function runTouchUp(
   transcript: TranscriptJson,
@@ -341,37 +339,14 @@ function splitAtOriginals(words: readonly MarkedWord[]): MarkedWord[][] {
   return [...runs, plain].filter((run) => run.length > 0);
 }
 
-/**
- * What a misheard word is checked against. Whisper's transcript of the same
- * file is there when Transcribe 2 replaces it. Whisper's own transcripts have
- * no other to compare with.
- */
-async function readEvidence(
+/** What a misheard word is checked against. Whisper's Swedish isn't. */
+const evidenceFor = (
   { engine }: TranscriptJson,
-  upload: AnnotationMetadata,
-  bucket: Parameters<typeof readRecord>[0],
-  uploadRecordId: string,
-  s3UploadKey: string,
-): Promise<Evidence> {
-  if (engine !== COHERE_TRANSCRIBE_2) return null;
-  const whisper = await readRecord(
-    bucket,
-    whisperRecordKey(s3UploadKey),
-    whisperRecordSchema,
-  ).catch((err: unknown) => {
-    moduleLogger.warn(
-      { uploadRecordId, err: asError(err) },
-      "Can't read Whisper's transcript",
-    );
-    return null;
-  });
-  return {
-    program: [upload.channelName, upload.title, upload.description]
-      .filter(Boolean)
-      .join('\n'),
-    otherWords: whisper?.segments.flatMap((s) => s.words ?? []) ?? [],
-  };
-}
+  { channelName, title, description }: AnnotationMetadata,
+): Evidence =>
+  engine === COHERE_TRANSCRIBE_2
+    ? { program: [channelName, title, description].filter(Boolean).join('\n') }
+    : null;
 
 /**
  * Have the model correct the punctuation and misheard words of a new
@@ -466,13 +441,7 @@ async function touchUp(
       completed,
       tracking: { activity: 'touchUpTranscript', uploadRecordId },
       serviceTier: 'flex',
-      evidence: await readEvidence(
-        transcript,
-        upload,
-        ingest,
-        uploadRecordId,
-        s3UploadKey,
-      ),
+      evidence: evidenceFor(transcript, upload),
     },
   );
 
