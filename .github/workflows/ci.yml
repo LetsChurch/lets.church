@@ -26,7 +26,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24.4.1"
+          node-version: "24.24.0"
 
       - name: Setup pnpm cache
         uses: actions/cache@v4
@@ -96,6 +96,28 @@ jobs:
   test:
     runs-on: depot-ubuntu-24.04
 
+    # Some tests run against a real Postgres, the same versions as dev
+    # (etc/postgres) and .gitlab-ci.yml.
+    services:
+      postgres:
+        image: pgvector/pgvector:1.0.0-pg19
+        env:
+          POSTGRES_USER: letschurch
+          POSTGRES_PASSWORD: password
+          POSTGRES_DB: letschurch_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U letschurch -d letschurch_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    # Only the tests that need a database read this; the rest keep their own
+    # placeholder DATABASE_URL.
+    env:
+      TEST_DATABASE_URL: postgres://letschurch:password@localhost:5432/letschurch_test
+
     steps:
       - uses: actions/checkout@v4
 
@@ -105,7 +127,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24.4.1"
+          node-version: "24.24.0"
 
       - name: Setup pnpm cache
         uses: actions/cache@v4
@@ -139,6 +161,9 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         run: pnpm --filter @letschurch/web exec playwright install-deps chromium
 
+      - name: Migrate the test database
+        run: DATABASE_URL="$TEST_DATABASE_URL" pnpm --filter @letschurch/db run db:migrate
+
       - name: Run tests
         run: pnpm -r run test
 
@@ -171,7 +196,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "24.4.1"
+          node-version: "24.24.0"
 
       - name: Setup pnpm cache
         uses: actions/cache@v4

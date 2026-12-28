@@ -88,6 +88,14 @@ vi.hoisted(() => {
   }
   process.env.DATABASE_URL = url;
   process.env.DB_LOG ??= '0';
+  // CI has no OIDC settings, and tokens.ts reads the signing key on import.
+  process.env.OIDC_ISSUER ??= 'https://lets.church.example';
+  process.env.OIDC_SIGNING_JWK ??= JSON.stringify(
+    process
+      .getBuiltinModule('node:crypto')
+      .generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      .privateKey.export({ format: 'jwk' }),
+  );
 });
 
 import {
