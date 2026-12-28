@@ -374,10 +374,18 @@ export async function processMediaWorkflow(
     const willTranscribe = wantsTranscript && !hasNoAudio;
     let language: string | null = null;
     let engine = forcedEngine ?? null;
+    let processesTranscriptEarly = false;
     if (willTranscribe && transcribeEngines) {
       const chosen = await getTranscribeOptions(targetId);
       language = chosen.language;
       engine ??= chosen.engine;
+      // Transcoding can take an hour longer than transcribing, so don't wait
+      // for it. But until a replaced file is transcoded the page plays the old
+      // one, which needs its own transcript. (An older worker doesn't say.)
+      processesTranscriptEarly =
+        scope === 'everything' &&
+        chosen.playable === false &&
+        patched('process-transcript-while-transcoding-v1');
     } else if (willTranscribe && transcribeLanguageOverride) {
       language = await getUploadLanguageOverride(targetId);
     }
@@ -421,10 +429,307 @@ export async function processMediaWorkflow(
               storageLocation,
             )
         : null;
+    // The transcript's steps can run while the media is still transcoding.
+    let stage: string | null = null;
+    let transcoding = processesTranscriptEarly;
+    const showStage = (text: string) => {
+      stage = text;
+      setCurrentDetails(transcoding ? `${text} (still transcoding)` : text);
+    };
+
+    // Detached: Jev screens in seconds, but a flagged upload's second opinion
+    // runs on Flex and can wait hours for capacity. Moderation only queues
+    // uploads for admins, so it must never hold up or fail processing.
+    const startModerationScreen = async (
+      trigger: 'on-transcribe' | 'on-no-audio',
+    ) => {
+      try {
+        await startChild(moderateUploadWorkflow, {
+          // One per processing run (stable across this run's retries, new
+          // for every reprocess): an earlier run's second opinion can hold
+          // its id for up to a day on Flex, and a re-transcription of the
+          // same file (a language override, a retry) still has to be
+          // screened. Concurrent screens are safe: a second opinion only
+          // attaches to the screen it was made for.
+          workflowId: `moderateUpload:${trigger}:${workflowInfo().firstExecutionRunId}`,
+          // The content was just written, so screen it even if an earlier
+          // screen looks current, and tell the site admin if it's flagged.
+          args: [targetId, { refresh: true, processed: true, notify: true }],
+          taskQueue: BACKGROUND_QUEUE,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          priority: inheritChildPriority
+            ? inheritPriority()
+            : { priorityKey: PRIORITY_USER },
+          typedSearchAttributes: childSearchAttrs,
+          ...staticMeta({ summary: 'Moderation screen', links }),
+        });
+      } catch (err) {
+        if (CancellationScope.current().consideredCancelled) throw err;
+        if (
+          !(err instanceof Error) ||
+          err.name !== 'WorkflowExecutionAlreadyStartedError'
+        ) {
+          log.warn('Could not start moderation screen', {
+            uploadRecordId: targetId,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
+      }
+    };
+
+    // Everything made from the transcript. False when there's nothing left to
+    // process: the upload was deleted or its file replaced.
+    const processTranscript = async (
+      transcribing: ReturnType<TranscribeActivities['transcribe']>,
+    ): Promise<boolean> => {
+      const res = await transcribing;
+
+      // Before the touch-up, which cuts paragraphs where the speaker changes.
+      const kept =
+        forcedEngine && keep
+          ? await keepSpeakers(
+              targetId,
+              res.transcriptJsonKey,
+              s3UploadKey,
+              keep,
+            )
+          : false;
+
+      const correct = touchUp && getsTouchUp(res.engine, res.language);
+      if (correct) {
+        // The worker has already marked the upload as transcribed, and this
+        // can wait hours for capacity: meanwhile, show the transcript as it
+        // is. Not over a finished one of the same file, whose annotations
+        // would go with it; retranscribing, there always is one.
+        if (!forcedEngine) {
+          await storeTranscriptParagraphs(targetId, res.transcriptJsonKey, {
+            provisional: true,
+          });
+        }
+        showStage('Correcting punctuation');
+        let isGone = false;
+        try {
+          const { problem, gone = false } = await (
+            forcedEngine ? touchUpRetranscriptionFlex : touchUpTranscriptFlex
+          )(targetId, res.transcriptJsonKey, s3UploadKey);
+          isGone = gone;
+          if (problem && forcedEngine) {
+            retranscribeProblem = `The transcript was replaced, but its punctuation is mostly uncorrected: ${problem}`;
+          }
+        } catch (err) {
+          if (isCancellation(err)) throw err;
+          const error = err instanceof Error ? err.message : String(err);
+          log.warn('Correcting punctuation failed; going on without it', {
+            targetId,
+            error,
+          });
+          if (forcedEngine) {
+            retranscribeProblem = `The transcript was replaced, but correcting its punctuation failed: ${error}`;
+          }
+        }
+        if (isGone) {
+          // Deleted, or its file replaced, which has a run of its own: the
+          // transcript is that one's by now.
+          showStage('Upload deleted or replaced — stopped');
+          if (!forcedEngine) return false;
+          throw ApplicationFailure.nonRetryable(
+            'The upload was deleted or its file replaced',
+          );
+        }
+      }
+
+      await storeTranscriptParagraphs(
+        targetId,
+        res.transcriptJsonKey,
+        ...(forcedEngine
+          ? [kept ? { keepSpeakers: true } : { forgetSpeakerNames: true }]
+          : correct
+            ? // Someone may have labelled paragraphs of the uncorrected one.
+              [{ keepParagraphLabels: true }]
+            : []),
+      );
+      if (transcribeEngines && res.engine) {
+        await recordTranscriptionRun(targetId, workflowInfo().runId, {
+          kind: 'pipeline',
+          engine: res.engine,
+          language: res.language,
+          timings: res.timings ?? {},
+        });
+      }
+
+      // LLM post-processing. Summary and annotation pipelines run as
+      // independent child workflows so admins can regenerate either one
+      // from the dashboard without paying for the other (~$0.02 / call
+      // each). They run **sequentially** — annotate first, then
+      // summarize — because the summarize prompt consumes the OUTLINE
+      // annotations written by annotate to produce per-section
+      // descriptions (YouTube-style chapters). Without outlines on
+      // disk first, summarize falls back to a flat summary with no
+      // sections.
+      //
+      // These always run on the transcribe path (no skip option). A changed
+      // transcript atomically replaces paragraphs, cascade-deletes annotations,
+      // and invalidates summary state; an identical activity retry is a no-op.
+      // (Retrying this whole workflow isn't, for a touched-up transcript: the
+      // model may punctuate it differently the second time.)
+      // The Batch submission checks below then skip any work that is already
+      // present, preserving retry idempotency without retaining stale output.
+      //
+      // `embedParagraphs: true` because changed paragraphs need embedding (the
+      // admin regen path defaults this to false since paragraph text is stable
+      // across prompt changes). `force` is NOT passed — Batch submission skips
+      // persisted results so a parent retry does not submit duplicate work. The
+      // admin "Regenerate" mutations pass `force: true` to bypass that check.
+      //
+      // Graceful degradation: if annotate fails, still attempt summarize, then
+      // finish the run and page ops (below). Runs from before that patch
+      // instead fail: retryably for a transient annotation failure, or
+      // non-retryably for a deterministic fallback failure.
+      let annotateError: unknown = null;
+      try {
+        showStage('Annotating transcript');
+        await executeChild(annotateTranscriptWorkflow, {
+          workflowId: `annotateTranscript:on-transcribe:${s3UploadKey}`,
+          args: [targetId],
+          taskQueue: BACKGROUND_QUEUE,
+          priority: inheritChildPriority
+            ? inheritPriority()
+            : { priorityKey: PRIORITY_USER },
+          typedSearchAttributes: childSearchAttrs,
+          ...staticMeta({ summary: 'Annotate transcript', links }),
+        });
+      } catch (err) {
+        annotateError = err;
+      }
+
+      if (suggestSeriesAfterAnnotate && annotateError === null) {
+        // Detached, after annotate (it reads the cited passages and outline),
+        // and only a suggestion: it must never hold up or fail processing.
+        // Not when annotate failed: without passages and outline the pick is
+        // unreliable, and a "none" would clear an earlier, better one.
+        try {
+          await startChild(suggestUploadSeriesWorkflow, {
+            // One per processing run, like the moderation screen: a
+            // re-transcription is asked again.
+            workflowId: `suggestUploadSeries:${workflowInfo().firstExecutionRunId}`,
+            args: [targetId],
+            taskQueue: BACKGROUND_QUEUE,
+            workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+            parentClosePolicy: ParentClosePolicy.ABANDON,
+            priority: inheritChildPriority
+              ? inheritPriority()
+              : { priorityKey: PRIORITY_USER },
+            typedSearchAttributes: childSearchAttrs,
+            ...staticMeta({ summary: 'Suggest series', links }),
+          });
+        } catch (err) {
+          if (CancellationScope.current().consideredCancelled) throw err;
+          if (
+            !(err instanceof Error) ||
+            err.name !== 'WorkflowExecutionAlreadyStartedError'
+          ) {
+            log.warn('Could not start series suggestion', {
+              uploadRecordId: targetId,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          }
+        }
+      }
+
+      showStage('Summarizing');
+      if (moderateAfterTranscribe) {
+        // Started after annotate (which writes the English translation of
+        // non-English transcripts that the screen reads) and before
+        // summarize, so a summarize failure can't skip it.
+        await startModerationScreen('on-transcribe');
+      }
+
+      await executeChild(summarizeUploadWorkflow, {
+        workflowId: `summarizeUpload:on-transcribe:${s3UploadKey}`,
+        args: [targetId, { embedParagraphs: true }],
+        taskQueue: BACKGROUND_QUEUE,
+        priority: inheritChildPriority
+          ? inheritPriority()
+          : { priorityKey: PRIORITY_USER },
+        typedSearchAttributes: childSearchAttrs,
+        ...staticMeta({ summary: 'Summarize', links }),
+      });
+
+      if (annotateError !== null && annotateFailureNonFatal) {
+        // Annotations (outline/chapters) are an enhancement: the media is
+        // transcoded, transcribed and summarized, so don't fail the run. A
+        // parent retry would redo hours of transcode/transcribe for nothing
+        // (annotate already retries its own LLM calls for up to 3 days), and
+        // the uploader would be emailed about a working upload. Page ops so
+        // an admin can regenerate annotations once the cause is fixed.
+        const message =
+          annotateError instanceof Error
+            ? annotateError.message
+            : String(annotateError);
+        showStage('Annotation failed (media processed)');
+        try {
+          // Deleted meanwhile: nothing to regenerate, so no page.
+          if (
+            isUploadDeletedFailure(annotateError) ||
+            (await uploadIsDeleted(targetId))
+          ) {
+            return false;
+          }
+          if (forcedEngine) {
+            // Reported by the retranscription, once the rest is done.
+            retranscribeProblem = `The transcript was replaced, but annotating it failed: ${message}`;
+          } else {
+            await triggerPagerDutyAlert({
+              dedupKey: `annotate-transcript:${targetId}`,
+              summary: `Annotating transcript failed for upload ${targetId}: ${message}`,
+              component: 'annotate-transcript',
+              uploadId: targetId,
+              customDetails: { uploadRecordId: targetId, error: message },
+            });
+          }
+        } catch {
+          // swallow — alerting is best-effort
+        }
+      } else if (annotateError !== null) {
+        const message = `Post-transcribe pipeline: annotate failed — ${
+          annotateError instanceof Error
+            ? annotateError.message
+            : String(annotateError)
+        }`;
+        if (isDeterministicLlmFallbackFailure(annotateError)) {
+          throw ApplicationFailure.nonRetryable(
+            message,
+            DETERMINISTIC_LLM_FALLBACK_FAILURE,
+          );
+        }
+        throw ApplicationFailure.retryable(
+          message,
+          'PostTranscribeAnnotationFailed',
+        );
+      }
+      return true;
+    };
+
+    // A scope of its own, to stop it when the media fails.
+    const transcriptScope = new CancellationScope();
+    const earlyTranscript =
+      processesTranscriptEarly && transcribePromise
+        ? transcriptScope.run(() => processTranscript(transcribePromise))
+        : null;
+    // Awaited below, once the media is done: a failure here mustn't cut the
+    // transcode short, only for a retry to start it over.
+    earlyTranscript?.catch(() => undefined);
+
     const work = [transcribePromise, transcodePromise, thumbnailsPromise];
     try {
       await Promise.all(work);
     } catch (err) {
+      if (earlyTranscript) {
+        // Let it stop writing before this fails, and a retry starts it again.
+        transcriptScope.cancel();
+        await Promise.allSettled([earlyTranscript]);
+      }
       // When cancelled, wait for every writer to acknowledge (see the
       // WAIT_CANCELLATION_COMPLETED proxies) before closing, not just the
       // first; otherwise fail fast as before.
@@ -433,6 +738,8 @@ export async function processMediaWorkflow(
       }
       throw err;
     }
+    transcoding = false;
+    if (stage) setCurrentDetails(stage);
 
     if (storageLocationsV1) {
       await measurePublicUsage(targetId);
@@ -506,47 +813,6 @@ export async function processMediaWorkflow(
       }
     }
 
-    // Detached: Jev screens in seconds, but a flagged upload's second opinion
-    // runs on Flex and can wait hours for capacity. Moderation only queues
-    // uploads for admins, so it must never hold up or fail processing.
-    const startModerationScreen = async (
-      trigger: 'on-transcribe' | 'on-no-audio',
-    ) => {
-      try {
-        await startChild(moderateUploadWorkflow, {
-          // One per processing run (stable across this run's retries, new
-          // for every reprocess): an earlier run's second opinion can hold
-          // its id for up to a day on Flex, and a re-transcription of the
-          // same file (a language override, a retry) still has to be
-          // screened. Concurrent screens are safe: a second opinion only
-          // attaches to the screen it was made for.
-          workflowId: `moderateUpload:${trigger}:${workflowInfo().firstExecutionRunId}`,
-          // The content was just written, so screen it even if an earlier
-          // screen looks current, and tell the site admin if it's flagged.
-          args: [targetId, { refresh: true, processed: true, notify: true }],
-          taskQueue: BACKGROUND_QUEUE,
-          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-          parentClosePolicy: ParentClosePolicy.ABANDON,
-          priority: inheritChildPriority
-            ? inheritPriority()
-            : { priorityKey: PRIORITY_USER },
-          typedSearchAttributes: childSearchAttrs,
-          ...staticMeta({ summary: 'Moderation screen', links }),
-        });
-      } catch (err) {
-        if (CancellationScope.current().consideredCancelled) throw err;
-        if (
-          !(err instanceof Error) ||
-          err.name !== 'WorkflowExecutionAlreadyStartedError'
-        ) {
-          log.warn('Could not start moderation screen', {
-            uploadRecordId: targetId,
-            error: err instanceof Error ? err.message : String(err),
-          });
-        }
-      }
-    };
-
     if (hasNoAudio) {
       // Only once the new file is transcoded, like storeTranscriptParagraphs
       // below: until then the record still plays the old one. Media replaced
@@ -575,232 +841,11 @@ export async function processMediaWorkflow(
       }
     }
 
-    if (transcribePromise) {
-      const res = await transcribePromise;
-
-      // Before the touch-up, which cuts paragraphs where the speaker changes.
-      const kept =
-        forcedEngine && keep
-          ? await keepSpeakers(
-              targetId,
-              res.transcriptJsonKey,
-              s3UploadKey,
-              keep,
-            )
-          : false;
-
-      const correct = touchUp && getsTouchUp(res.engine, res.language);
-      if (correct) {
-        // The worker has already marked the upload as transcribed, and this
-        // can wait hours for capacity: meanwhile, show the transcript as it
-        // is. Not over a finished one of the same file, whose annotations
-        // would go with it; retranscribing, there always is one.
-        if (!forcedEngine) {
-          await storeTranscriptParagraphs(targetId, res.transcriptJsonKey, {
-            provisional: true,
-          });
-        }
-        setCurrentDetails('Correcting punctuation');
-        let isGone = false;
-        try {
-          const { problem, gone = false } = await (
-            forcedEngine ? touchUpRetranscriptionFlex : touchUpTranscriptFlex
-          )(targetId, res.transcriptJsonKey, s3UploadKey);
-          isGone = gone;
-          if (problem && forcedEngine) {
-            retranscribeProblem = `The transcript was replaced, but its punctuation is mostly uncorrected: ${problem}`;
-          }
-        } catch (err) {
-          if (isCancellation(err)) throw err;
-          const error = err instanceof Error ? err.message : String(err);
-          log.warn('Correcting punctuation failed; going on without it', {
-            targetId,
-            error,
-          });
-          if (forcedEngine) {
-            retranscribeProblem = `The transcript was replaced, but correcting its punctuation failed: ${error}`;
-          }
-        }
-        if (isGone) {
-          // Deleted, or its file replaced, which has a run of its own: the
-          // transcript is that one's by now.
-          setCurrentDetails('Upload deleted or replaced — stopped');
-          if (!forcedEngine) return;
-          throw ApplicationFailure.nonRetryable(
-            'The upload was deleted or its file replaced',
-          );
-        }
-      }
-
-      await storeTranscriptParagraphs(
-        targetId,
-        res.transcriptJsonKey,
-        ...(forcedEngine
-          ? [kept ? { keepSpeakers: true } : { forgetSpeakerNames: true }]
-          : correct
-            ? // Someone may have labelled paragraphs of the uncorrected one.
-              [{ keepParagraphLabels: true }]
-            : []),
-      );
-      if (transcribeEngines && res.engine) {
-        await recordTranscriptionRun(targetId, workflowInfo().runId, {
-          kind: 'pipeline',
-          engine: res.engine,
-          language: res.language,
-          timings: res.timings ?? {},
-        });
-      }
-
-      // LLM post-processing. Summary and annotation pipelines run as
-      // independent child workflows so admins can regenerate either one
-      // from the dashboard without paying for the other (~$0.02 / call
-      // each). They run **sequentially** — annotate first, then
-      // summarize — because the summarize prompt consumes the OUTLINE
-      // annotations written by annotate to produce per-section
-      // descriptions (YouTube-style chapters). Without outlines on
-      // disk first, summarize falls back to a flat summary with no
-      // sections.
-      //
-      // These always run on the transcribe path (no skip option). A changed
-      // transcript atomically replaces paragraphs, cascade-deletes annotations,
-      // and invalidates summary state; an identical activity retry is a no-op.
-      // (Retrying this whole workflow isn't, for a touched-up transcript: the
-      // model may punctuate it differently the second time.)
-      // The Batch submission checks below then skip any work that is already
-      // present, preserving retry idempotency without retaining stale output.
-      //
-      // `embedParagraphs: true` because changed paragraphs need embedding (the
-      // admin regen path defaults this to false since paragraph text is stable
-      // across prompt changes). `force` is NOT passed — Batch submission skips
-      // persisted results so a parent retry does not submit duplicate work. The
-      // admin "Regenerate" mutations pass `force: true` to bypass that check.
-      //
-      // Graceful degradation: if annotate fails, still attempt summarize, then
-      // finish the run and page ops (below). Runs from before that patch
-      // instead fail: retryably for a transient annotation failure, or
-      // non-retryably for a deterministic fallback failure.
-      let annotateError: unknown = null;
-      try {
-        setCurrentDetails('Annotating transcript');
-        await executeChild(annotateTranscriptWorkflow, {
-          workflowId: `annotateTranscript:on-transcribe:${s3UploadKey}`,
-          args: [targetId],
-          taskQueue: BACKGROUND_QUEUE,
-          priority: inheritChildPriority
-            ? inheritPriority()
-            : { priorityKey: PRIORITY_USER },
-          typedSearchAttributes: childSearchAttrs,
-          ...staticMeta({ summary: 'Annotate transcript', links }),
-        });
-      } catch (err) {
-        annotateError = err;
-      }
-
-      if (suggestSeriesAfterAnnotate && annotateError === null) {
-        // Detached, after annotate (it reads the cited passages and outline),
-        // and only a suggestion: it must never hold up or fail processing.
-        // Not when annotate failed: without passages and outline the pick is
-        // unreliable, and a "none" would clear an earlier, better one.
-        try {
-          await startChild(suggestUploadSeriesWorkflow, {
-            // One per processing run, like the moderation screen: a
-            // re-transcription is asked again.
-            workflowId: `suggestUploadSeries:${workflowInfo().firstExecutionRunId}`,
-            args: [targetId],
-            taskQueue: BACKGROUND_QUEUE,
-            workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
-            parentClosePolicy: ParentClosePolicy.ABANDON,
-            priority: inheritChildPriority
-              ? inheritPriority()
-              : { priorityKey: PRIORITY_USER },
-            typedSearchAttributes: childSearchAttrs,
-            ...staticMeta({ summary: 'Suggest series', links }),
-          });
-        } catch (err) {
-          if (CancellationScope.current().consideredCancelled) throw err;
-          if (
-            !(err instanceof Error) ||
-            err.name !== 'WorkflowExecutionAlreadyStartedError'
-          ) {
-            log.warn('Could not start series suggestion', {
-              uploadRecordId: targetId,
-              error: err instanceof Error ? err.message : String(err),
-            });
-          }
-        }
-      }
-
-      setCurrentDetails('Summarizing');
-      if (moderateAfterTranscribe) {
-        // Started after annotate (which writes the English translation of
-        // non-English transcripts that the screen reads) and before
-        // summarize, so a summarize failure can't skip it.
-        await startModerationScreen('on-transcribe');
-      }
-
-      await executeChild(summarizeUploadWorkflow, {
-        workflowId: `summarizeUpload:on-transcribe:${s3UploadKey}`,
-        args: [targetId, { embedParagraphs: true }],
-        taskQueue: BACKGROUND_QUEUE,
-        priority: inheritChildPriority
-          ? inheritPriority()
-          : { priorityKey: PRIORITY_USER },
-        typedSearchAttributes: childSearchAttrs,
-        ...staticMeta({ summary: 'Summarize', links }),
-      });
-
-      if (annotateError !== null && annotateFailureNonFatal) {
-        // Annotations (outline/chapters) are an enhancement: the media is
-        // transcoded, transcribed and summarized, so don't fail the run. A
-        // parent retry would redo hours of transcode/transcribe for nothing
-        // (annotate already retries its own LLM calls for up to 3 days), and
-        // the uploader would be emailed about a working upload. Page ops so
-        // an admin can regenerate annotations once the cause is fixed.
-        const message =
-          annotateError instanceof Error
-            ? annotateError.message
-            : String(annotateError);
-        setCurrentDetails('Annotation failed (media processed)');
-        try {
-          // Deleted meanwhile: nothing to regenerate, so no page.
-          if (
-            isUploadDeletedFailure(annotateError) ||
-            (await uploadIsDeleted(targetId))
-          ) {
-            return;
-          }
-          if (forcedEngine) {
-            // Reported by the retranscription, once the rest is done.
-            retranscribeProblem = `The transcript was replaced, but annotating it failed: ${message}`;
-          } else {
-            await triggerPagerDutyAlert({
-              dedupKey: `annotate-transcript:${targetId}`,
-              summary: `Annotating transcript failed for upload ${targetId}: ${message}`,
-              component: 'annotate-transcript',
-              uploadId: targetId,
-              customDetails: { uploadRecordId: targetId, error: message },
-            });
-          }
-        } catch {
-          // swallow — alerting is best-effort
-        }
-      } else if (annotateError !== null) {
-        const message = `Post-transcribe pipeline: annotate failed — ${
-          annotateError instanceof Error
-            ? annotateError.message
-            : String(annotateError)
-        }`;
-        if (isDeterministicLlmFallbackFailure(annotateError)) {
-          throw ApplicationFailure.nonRetryable(
-            message,
-            DETERMINISTIC_LLM_FALLBACK_FAILURE,
-          );
-        }
-        throw ApplicationFailure.retryable(
-          message,
-          'PostTranscribeAnnotationFailed',
-        );
-      }
+    if (
+      transcribePromise &&
+      !(await (earlyTranscript ?? processTranscript(transcribePromise)))
+    ) {
+      return;
     }
 
     // Final (re)index of the searchable media doc (lc_media_v1). On the

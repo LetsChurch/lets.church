@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   patched: vi.fn((_id: string) => true),
@@ -22,7 +22,11 @@ const mocks = vi.hoisted(() => ({
   })),
   getUploadLanguageOverride: vi.fn(async (): Promise<string | null> => null),
   getTranscribeOptions: vi.fn(
-    async (): Promise<{ language: string | null; engine: string | null }> => ({
+    async (): Promise<{
+      language: string | null;
+      engine: string | null;
+      playable?: boolean;
+    }> => ({
       language: null,
       engine: null,
     }),
@@ -44,6 +48,7 @@ const mocks = vi.hoisted(() => ({
   markStoryboardGenerated: vi.fn(async () => true),
   startChild: vi.fn(async () => undefined),
   cancelExternal: vi.fn(async (_id: string) => undefined),
+  cancelScope: vi.fn(),
   measurePublicUsage: vi.fn(async () => undefined),
   storeTranscriptParagraphs: vi.fn(async (..._: unknown[]) => undefined),
   updateUploadRecord: vi.fn(async () => undefined),
@@ -58,8 +63,16 @@ vi.mock('@temporalio/workflow', () => {
       retryable: (message: string) => new Error(message),
       nonRetryable: (message: string) => new Error(message),
     },
-    CancellationScope: {
-      current: () => ({ consideredCancelled: mocks.workflowCancelled }),
+    CancellationScope: class {
+      static current() {
+        return { consideredCancelled: mocks.workflowCancelled };
+      }
+      run<T>(fn: () => Promise<T>) {
+        return fn();
+      }
+      cancel() {
+        mocks.cancelScope();
+      }
     },
     CancelledFailure,
     executeChild: mocks.executeChild,
@@ -591,6 +604,148 @@ describe('processMediaWorkflow for a video with no audio track', () => {
     expect(mocks.transcribe).toHaveBeenCalledOnce();
     expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
     expect(mocks.clearTranscriptParagraphs).not.toHaveBeenCalled();
+  });
+});
+
+describe('processMediaWorkflow while the media is still transcoding', () => {
+  const deferred = () => {
+    let resolve!: (value: undefined) => void;
+    let reject!: (err: Error) => void;
+    const promise = new Promise<undefined>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  };
+  let transcoded: ReturnType<typeof deferred>;
+  const children = () =>
+    mocks.executeChild.mock.calls.map(
+      ([, opts]) => (opts as { workflowId: string }).workflowId,
+    );
+  // Lets everything that isn't waiting for the transcode run.
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  beforeEach(() => {
+    transcoded = deferred();
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(probeOf('60'));
+    mocks.isUploadDeleted.mockResolvedValue(false);
+    mocks.transcode.mockReset().mockReturnValue(transcoded.promise);
+    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue(undefined);
+    mocks.cancelScope.mockReset();
+    mocks.getTranscribeOptions.mockResolvedValue({
+      language: null,
+      engine: null,
+      playable: false,
+    });
+  });
+
+  afterEach(() => {
+    mocks.transcode.mockReset().mockResolvedValue(undefined);
+    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue(undefined);
+    mocks.getTranscribeOptions
+      .mockReset()
+      .mockResolvedValue({ language: null, engine: null });
+  });
+
+  test('stores, annotates and summarizes the transcript of a new upload', async () => {
+    const run = processMediaWorkflow('upload-1');
+    await settle();
+
+    expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+    expect(children()).toEqual([
+      'annotateTranscript:on-transcribe:upload-1/key',
+      'summarizeUpload:on-transcribe:upload-1/key',
+    ]);
+
+    transcoded.resolve(undefined);
+    await run;
+    // Indexed once it can be played, and nothing done twice.
+    expect(children()).toEqual([
+      'annotateTranscript:on-transcribe:upload-1/key',
+      'summarizeUpload:on-transcribe:upload-1/key',
+      'media:upload-1/key',
+    ]);
+    expect(mocks.cancelScope).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    ['the old file is still playing', { playable: true }, () => true],
+    ["an older worker doesn't say", {}, () => true],
+    [
+      'the run is from before the change',
+      { playable: false },
+      (id: string) => id !== 'process-transcript-while-transcoding-v1',
+    ],
+  ])('leaves the transcript until after when %s', async (_, options, patch) => {
+    mocks.patched.mockImplementation(patch);
+    mocks.getTranscribeOptions.mockResolvedValue({
+      language: null,
+      engine: null,
+      ...options,
+    });
+
+    const run = processMediaWorkflow('upload-1');
+    await settle();
+    expect(mocks.storeTranscriptParagraphs).not.toHaveBeenCalled();
+    expect(children()).toEqual([]);
+
+    transcoded.resolve(undefined);
+    await run;
+    expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+    expect(children()).toHaveLength(3);
+  });
+
+  test('stops it, and waits for it to stop, when the transcode fails', async () => {
+    const stored = deferred();
+    mocks.storeTranscriptParagraphs.mockReturnValue(stored.promise);
+    mocks.cancelScope.mockImplementation(() => {
+      setTimeout(() => stored.reject(new CancelledFailure('stopped')), 5);
+    });
+    let failed = false;
+    const run = processMediaWorkflow('upload-1').catch((err: unknown) => {
+      failed = true;
+      throw err;
+    });
+    await settle();
+
+    transcoded.reject(new Error('transcode failed'));
+    await settle();
+    expect(mocks.cancelScope).toHaveBeenCalledOnce();
+    expect(failed).toBe(false);
+
+    await expect(run).rejects.toThrow('transcode failed');
+    expect(children()).toEqual([]);
+  });
+
+  test("a failure of its own doesn't cut the transcode short", async () => {
+    mocks.storeTranscriptParagraphs.mockRejectedValue(new Error('db down'));
+    let failed = false;
+    const run = processMediaWorkflow('upload-1').catch((err: unknown) => {
+      failed = true;
+      throw err;
+    });
+    await settle();
+    expect(failed).toBe(false);
+
+    transcoded.resolve(undefined);
+    await expect(run).rejects.toThrow('db down');
+  });
+
+  test('ends without indexing when the file was replaced meanwhile', async () => {
+    mocks.transcribe.mockResolvedValueOnce({
+      transcriptJsonKey: 'k/transcript.json',
+      engine: 'cohere-transcribe-2.0',
+      language: 'en',
+    });
+    mocks.touchUpTranscript.mockResolvedValueOnce({
+      touchedUp: false,
+      gone: true,
+    });
+    transcoded.resolve(undefined);
+
+    await expect(processMediaWorkflow('upload-1')).resolves.toBeUndefined();
+    expect(children()).toEqual([]);
   });
 });
 
