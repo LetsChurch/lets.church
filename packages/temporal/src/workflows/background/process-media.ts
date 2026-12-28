@@ -170,6 +170,7 @@ const {
   recordTranscriptionRun,
   storeTranscriptParagraphs,
   clearTranscriptParagraphs,
+  recordTranscriptPipelineVersion,
   updateUploadRecord,
   ensureStorageCapacity,
   getUploadStorageLocation,
@@ -318,6 +319,8 @@ export async function processMediaWorkflow(
   // available here without an extra DB lookup; UploadId alone is enough to
   // navigate the tree.
   const childSearchAttrs = [{ key: UPLOAD_ID_KEY, value: targetId }];
+  // Set while the transcript is processed during the transcode.
+  let stopEarlyTranscript: (() => Promise<void>) | undefined;
 
   try {
     // Reflect the live stage in the Temporal UI's User Metadata tab so an
@@ -478,6 +481,22 @@ export async function processMediaWorkflow(
       }
     };
 
+    const recordTranscriptVersion = async () => {
+      if (!patched('record-transcript-pipeline-version-v1')) return;
+      try {
+        await recordTranscriptPipelineVersion(targetId, s3UploadKey);
+      } catch (err) {
+        if (isCancellation(err)) throw err;
+        // Only means a later reprocess of older uploads includes this one.
+        log.warn('Could not record the transcript pipeline version', {
+          targetId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
+
+    // Not when a step failed that the run could go on without.
+    let transcriptComplete = true;
     // Everything made from the transcript. False when there's nothing left to
     // process: the upload was deleted or its file replaced.
     const processTranscript = async (
@@ -514,11 +533,13 @@ export async function processMediaWorkflow(
             forcedEngine ? touchUpRetranscriptionFlex : touchUpTranscriptFlex
           )(targetId, res.transcriptJsonKey, s3UploadKey);
           isGone = gone;
+          if (problem) transcriptComplete = false;
           if (problem && forcedEngine) {
             retranscribeProblem = `The transcript was replaced, but its punctuation is mostly uncorrected: ${problem}`;
           }
         } catch (err) {
           if (isCancellation(err)) throw err;
+          transcriptComplete = false;
           const error = err instanceof Error ? err.message : String(err);
           log.warn('Correcting punctuation failed; going on without it', {
             targetId,
@@ -539,7 +560,7 @@ export async function processMediaWorkflow(
         }
       }
 
-      await storeTranscriptParagraphs(
+      const stored = await storeTranscriptParagraphs(
         targetId,
         res.transcriptJsonKey,
         ...(forcedEngine
@@ -549,6 +570,7 @@ export async function processMediaWorkflow(
               [{ keepParagraphLabels: true }]
             : []),
       );
+      const force = !stored.changed && stored.outdated === true;
       if (transcribeEngines && res.engine) {
         await recordTranscriptionRun(targetId, workflowInfo().runId, {
           kind: 'pipeline',
@@ -578,9 +600,10 @@ export async function processMediaWorkflow(
       //
       // `embedParagraphs: true` because changed paragraphs need embedding (the
       // admin regen path defaults this to false since paragraph text is stable
-      // across prompt changes). `force` is NOT passed — Batch submission skips
-      // persisted results so a parent retry does not submit duplicate work. The
-      // admin "Regenerate" mutations pass `force: true` to bypass that check.
+      // across prompt changes). `force` only when the transcript came out the same
+      // but an earlier pipeline version made the rest. Otherwise submission skips
+      // persisted results, so a parent retry does not submit duplicate work. The
+      // admin "Regenerate" mutations pass `force: true` too.
       //
       // Graceful degradation: if annotate fails, still attempt summarize, then
       // finish the run and page ops (below). Runs from before that patch
@@ -591,7 +614,7 @@ export async function processMediaWorkflow(
         showStage('Annotating transcript');
         await executeChild(annotateTranscriptWorkflow, {
           workflowId: `annotateTranscript:on-transcribe:${s3UploadKey}`,
-          args: [targetId],
+          args: [targetId, { force }],
           taskQueue: BACKGROUND_QUEUE,
           priority: inheritChildPriority
             ? inheritPriority()
@@ -601,6 +624,7 @@ export async function processMediaWorkflow(
         });
       } catch (err) {
         annotateError = err;
+        transcriptComplete = false;
       }
 
       if (suggestSeriesAfterAnnotate && annotateError === null) {
@@ -647,7 +671,7 @@ export async function processMediaWorkflow(
 
       await executeChild(summarizeUploadWorkflow, {
         workflowId: `summarizeUpload:on-transcribe:${s3UploadKey}`,
-        args: [targetId, { embedParagraphs: true }],
+        args: [targetId, { embedParagraphs: true, force }],
         taskQueue: BACKGROUND_QUEUE,
         priority: inheritChildPriority
           ? inheritPriority()
@@ -708,6 +732,9 @@ export async function processMediaWorkflow(
           'PostTranscribeAnnotationFailed',
         );
       }
+      // Otherwise it's still due for a reprocess of older ones. Before the media
+      // is done: a retry of only the transcode won't come by here.
+      if (transcriptComplete) await recordTranscriptVersion();
       return true;
     };
 
@@ -715,21 +742,31 @@ export async function processMediaWorkflow(
     const transcriptScope = new CancellationScope();
     const earlyTranscript =
       processesTranscriptEarly && transcribePromise
-        ? transcriptScope.run(() => processTranscript(transcribePromise))
+        ? transcriptScope.run(() =>
+            processTranscript(
+              // Stopping it mustn't wait for the transcription, which isn't
+              // part of the scope and can take hours.
+              Promise.race([
+                transcribePromise,
+                CancellationScope.current().cancelRequested,
+              ]),
+            ),
+          )
         : null;
     // Awaited below, once the media is done: a failure here mustn't cut the
     // transcode short, only for a retry to start it over.
     earlyTranscript?.catch(() => undefined);
+    if (earlyTranscript) {
+      stopEarlyTranscript = async () => {
+        transcriptScope.cancel();
+        await Promise.allSettled([earlyTranscript]);
+      };
+    }
 
     const work = [transcribePromise, transcodePromise, thumbnailsPromise];
     try {
       await Promise.all(work);
     } catch (err) {
-      if (earlyTranscript) {
-        // Let it stop writing before this fails, and a retry starts it again.
-        transcriptScope.cancel();
-        await Promise.allSettled([earlyTranscript]);
-      }
       // When cancelled, wait for every writer to acknowledge (see the
       // WAIT_CANCELLATION_COMPLETED proxies) before closing, not just the
       // first; otherwise fail fast as before.
@@ -839,6 +876,7 @@ export async function processMediaWorkflow(
       if (moderateAfterTranscribe) {
         await startModerationScreen('on-no-audio');
       }
+      await recordTranscriptVersion();
     }
 
     if (
@@ -867,6 +905,8 @@ export async function processMediaWorkflow(
       throw ApplicationFailure.nonRetryable(retranscribeProblem);
     }
   } catch (err) {
+    // Let it stop writing before this fails, and a retry starts it again.
+    await stopEarlyTranscript?.();
     // This workflow was cancelled (e.g. the upload is being deleted): not a
     // failure, so no error email or page. Cancellation isn't retried, so just
     // propagate. Checks the scope, not the error: a cancelled child or activity

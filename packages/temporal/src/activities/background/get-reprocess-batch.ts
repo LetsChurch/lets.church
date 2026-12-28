@@ -14,6 +14,7 @@ import {
   eq,
   gte,
   isNotNull,
+  isNull,
   lt,
   lte,
   notExists,
@@ -21,10 +22,12 @@ import {
   sql,
 } from 'drizzle-orm';
 
+import { CURRENT_TRANSCRIPT_PIPELINE_VERSION } from '../../queues';
 import type { ReprocessScope } from '../../reprocess-scope';
 import logger from '../../util/logger';
 import { isWorkflowRunning } from '../../util/workflow-running';
 import {
+  makeProcessMediaWorkflowId,
   makeRestoreTranscriptWorkflowId,
   makeRetranscribeUploadWorkflowId,
 } from '../../workflow-ids';
@@ -49,6 +52,10 @@ export type ReprocessBatchFilters = {
   // When true (and the run transcodes), restrict to uploads that already
   // have at least one VIDEO_* variant — skips audio-only uploads.
   videoOnly?: boolean;
+  // When true, only uploads whose transcript, annotations and summary were
+  // made by an earlier version of the transcript pipeline. A transcode-only run
+  // doesn't change that version, so it would pick the same ones every time.
+  olderTranscriptOnly?: boolean;
 };
 
 // Playback/download variants that represent a video rendition. Used by
@@ -111,7 +118,13 @@ function dateRangeColumn(processingScope: ProcessingScope) {
 // flows.
 function filterConditions(filters?: ReprocessBatchFilters) {
   if (!filters) return [];
-  const { processingScope, dateStart, dateEnd, videoOnly } = filters;
+  const {
+    processingScope,
+    dateStart,
+    dateEnd,
+    videoOnly,
+    olderTranscriptOnly,
+  } = filters;
   const conditions = [];
   if (dateStart) {
     conditions.push(gte(dateRangeColumn(processingScope), new Date(dateStart)));
@@ -124,6 +137,16 @@ function filterConditions(filters?: ReprocessBatchFilters) {
     (processingScope === 'transcode' || processingScope === 'everything')
   ) {
     conditions.push(arrayOverlaps(UploadRecord.variants, VIDEO_VARIANTS));
+  }
+  if (olderTranscriptOnly) {
+    conditions.push(
+      lt(
+        UploadRecord.transcriptPipelineVersion,
+        CURRENT_TRANSCRIPT_PIPELINE_VERSION,
+      ),
+      // Never processed again, so every run would pick it.
+      isNull(UploadRecord.deletedAt),
+    );
   }
   return conditions;
 }
@@ -186,6 +209,7 @@ export async function getReprocessBatch(
       appUserId: UploadRecord.appUserId,
       username: AppUser.username,
       createdAt: UploadRecord.createdAt,
+      finalizedUploadKey: UploadRecord.finalizedUploadKey,
     })
     .from(UploadRecord)
     .innerJoin(Channel, eq(UploadRecord.channelId, Channel.id))
@@ -205,20 +229,23 @@ export async function getReprocessBatch(
         })
       : null;
   // Transcribing one that's being retranscribed or restored would replace its transcript
-  // under the steps still working on it.
+  // under the steps still working on it. So would one whose file was only just
+  // transcoded: it has the older version until its annotations are done.
   const busy =
     filters?.processingScope === 'transcode'
       ? []
       : await Promise.all(
           slicedRows.map(
-            async ({ id }) =>
+            async ({ id, finalizedUploadKey: key }) =>
+              (key !== null &&
+                (await isWorkflowRunning(makeProcessMediaWorkflowId(key)))) ||
               (await isWorkflowRunning(makeRetranscribeUploadWorkflowId(id))) ||
               (await isWorkflowRunning(makeRestoreTranscriptWorkflowId(id))),
           ),
         );
   const items = slicedRows
     .filter((_, i) => !busy[i])
-    .map(({ createdAt: _c, ...rest }) => rest);
+    .map(({ createdAt: _c, finalizedUploadKey: _k, ...rest }) => rest);
 
   moduleLogger.info(
     `Reprocess batch fetched: found=${items.length} hasMore=${hasMore}`,

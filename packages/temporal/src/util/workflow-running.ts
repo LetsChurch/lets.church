@@ -28,6 +28,20 @@ export async function cancelWorkflow(id: string): Promise<void> {
   }
 }
 
+/** Whether a file the upload had before is still being processed. */
+export async function isOtherFileProcessing(
+  uploadRecordId: string,
+  /** The workflow processing the current file. */
+  workflowId: string | undefined,
+): Promise<boolean> {
+  const { count } = await (
+    await client
+  ).workflow.count(
+    `${UPLOAD_ID_KEY.name} = '${uploadRecordId}' AND ExecutionStatus = 'Running' AND WorkflowType = 'processMediaWorkflow' AND WorkflowId != '${workflowId}'`,
+  );
+  return count > 0;
+}
+
 /**
  * Whether the pipeline is working on the upload, from being queued until its
  * annotations and summary are done. The upload's own timestamps can't say:

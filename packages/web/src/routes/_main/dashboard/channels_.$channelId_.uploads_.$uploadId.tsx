@@ -2340,8 +2340,12 @@ function ChannelUploadPage() {
                       ['Upload ID', uploadId],
                       ['Encoder', upload.debug.transcodeEncoder ?? 'unknown'],
                       [
-                        'Pipeline version',
-                        String(upload.debug.pipelineVersion),
+                        'Transcode pipeline version',
+                        String(upload.debug.transcodePipelineVersion),
+                      ],
+                      [
+                        'Transcript pipeline version',
+                        String(upload.debug.transcriptPipelineVersion),
                       ],
                       ['Variants', upload.debug.variants.join(', ') || '—'],
                       [

@@ -31,6 +31,7 @@ import type { StorageAuditSummary } from '@letschurch/temporal/activities/backgr
 import { runSummary } from '@letschurch/temporal/activities/background/summarize-upload';
 import {
   BACKGROUND_QUEUE,
+  CURRENT_TRANSCRIPT_PIPELINE_VERSION,
   PRIORITY_REPROCESS,
   PRIORITY_RETRY,
   PRIORITY_USER,
@@ -63,6 +64,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   ne,
   notExists,
   notInArray,
@@ -4218,6 +4220,9 @@ export const adminRouter = router({
             finalizedUploadKey: true,
             transcodingFinishedAt: true,
             transcribingFinishedAt: true,
+            summarizedAt: true,
+            uploadFinalizedAt: true,
+            variants: true,
           },
         });
 
@@ -4285,6 +4290,9 @@ export const adminRouter = router({
           // Forward the links so the index/annotate/summarize children
           // inherit them too (default skipProbe = false for a retry).
           args: [input.uploadRecordId, scope, false, links],
+          typedSearchAttributes: [
+            { key: UPLOAD_ID_KEY, value: input.uploadRecordId },
+          ],
           priority: { priorityKey: PRIORITY_RETRY },
           retry: { maximumAttempts: 5 },
         });
@@ -4416,6 +4424,9 @@ export const adminRouter = router({
             input.processingScope,
             input.skipProbe,
             links,
+          ],
+          typedSearchAttributes: [
+            { key: UPLOAD_ID_KEY, value: input.uploadRecordId },
           ],
           priority: { priorityKey: PRIORITY_REPROCESS },
           retry: { maximumAttempts: 2 },
@@ -4830,6 +4841,9 @@ export const adminRouter = router({
           finalizedUploadKey: true,
           transcodingFinishedAt: true,
           transcribingFinishedAt: true,
+          summarizedAt: true,
+          uploadFinalizedAt: true,
+          variants: true,
         },
       });
 
@@ -4944,6 +4958,7 @@ export const adminRouter = router({
             // Forward the links so the index/annotate/summarize children
             // inherit them too (default skipProbe = false for a retry).
             args: [upload.id, scope, false, links],
+            typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: upload.id }],
             priority: { priorityKey: PRIORITY_RETRY },
             retry: { maximumAttempts: 5 },
           });
@@ -5475,7 +5490,7 @@ export const adminRouter = router({
   // Reprocess procedures
 
   getReprocessStatus: adminProcedure.query(async () => {
-    const [noParagraphsCount, noParagraphsStatus, allStatus] =
+    const [noParagraphsCount, olderCount, noParagraphsStatus, allStatus] =
       await Promise.all([
         // Uploads with no rows in `transcript_paragraph`. Matches the
         // get-reprocess-batch helper's filter — counted here directly
@@ -5498,11 +5513,27 @@ export const adminRouter = router({
             ),
           )
           .then((r) => r[0]?.cnt ?? 0),
+        db
+          .select({ cnt: count() })
+          .from(UploadRecord)
+          .where(
+            and(
+              isNotNull(UploadRecord.transcodingFinishedAt),
+              isNull(UploadRecord.deletedAt),
+              lt(
+                UploadRecord.transcriptPipelineVersion,
+                CURRENT_TRANSCRIPT_PIPELINE_VERSION,
+              ),
+            ),
+          )
+          .then((r) => r[0]?.cnt ?? 0),
         getReprocessWorkflowStatus({ kind: 'no_paragraphs' }),
         getReprocessWorkflowStatus({ kind: 'all' }),
       ]);
     return {
       noParagraphsCount,
+      olderCount,
+      transcriptPipelineVersion: CURRENT_TRANSCRIPT_PIPELINE_VERSION,
       noParagraphsStatus,
       allStatus,
     };
@@ -5535,6 +5566,9 @@ export const adminRouter = router({
         // Only reprocess uploads that already have a video variant.
         // Ignored unless the run transcodes.
         videoOnly: z.boolean().default(false),
+        // Only uploads transcribed and annotated before the current
+        // transcript pipeline version. Offered only when the run transcribes.
+        olderTranscriptOnly: z.boolean().default(false),
       }),
     )
     .mutation(async ({ ctx, input }) => {
@@ -5547,6 +5581,7 @@ export const adminRouter = router({
             skipProbe: input.skipProbe,
             dateRange: input.dateRange,
             videoOnly: input.videoOnly,
+            olderTranscriptOnly: input.olderTranscriptOnly,
           },
         },
         'Starting reprocess',
@@ -5584,6 +5619,7 @@ export const adminRouter = router({
           dateStart: input.dateRange?.start,
           dateEnd: input.dateRange?.end,
           videoOnly: input.videoOnly,
+          olderTranscriptOnly: input.olderTranscriptOnly,
         });
         return { success: true };
       } catch (err) {

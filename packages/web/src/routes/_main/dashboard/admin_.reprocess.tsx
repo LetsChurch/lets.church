@@ -47,6 +47,11 @@ function transcodes(scope: ProcessingScope) {
   return scope === 'transcode' || scope === 'everything';
 }
 
+// `olderTranscriptOnly` goes by the version of the transcript and annotations.
+function transcribes(scope: ProcessingScope) {
+  return scope === 'transcribe' || scope === 'everything';
+}
+
 // DateInput hands back a `YYYY-MM-DD` string (or null). Widen each bound
 // to a full-day UTC range and emit ISO datetimes for the API; returns
 // undefined when neither bound is set so the worker skips the filter.
@@ -96,6 +101,10 @@ function ReprocessPage() {
   // Not offered on the migration card (it's transcribe-driven).
   const [channelVideoOnly, setChannelVideoOnly] = useState(false);
   const [allVideoOnly, setAllVideoOnly] = useState(false);
+
+  // Skip uploads the current pipeline has already transcribed and annotated.
+  const [channelOlderOnly, setChannelOlderOnly] = useState(false);
+  const [allOlderOnly, setAllOlderOnly] = useState(false);
 
   // Optional date window for the channel + all-uploads flows (the
   // migration scope is intentionally left without one).
@@ -304,6 +313,19 @@ function ReprocessPage() {
             }
           />
 
+          <Checkbox
+            label={`Only uploads older than transcript pipeline version ${status.transcriptPipelineVersion}`}
+            description={
+              "Skips uploads already transcribed and annotated by the current version. Not for Transcode, which doesn't change the version."
+            }
+            checked={channelOlderOnly && transcribes(channelProcessingScope)}
+            onChange={(checked) => setChannelOlderOnly(checked)}
+            disabled={
+              channelStatus === 'running' ||
+              !transcribes(channelProcessingScope)
+            }
+          />
+
           <div className="grid grid-cols-2 gap-4">
             <TextInput
               type="date"
@@ -365,6 +387,8 @@ function ReprocessPage() {
                   skipProbe: channelSkipProbe,
                   videoOnly:
                     channelVideoOnly && transcodes(channelProcessingScope),
+                  olderTranscriptOnly:
+                    channelOlderOnly && transcribes(channelProcessingScope),
                   dateRange: toDateRange(channelDateStart, channelDateEnd),
                 })
               }
@@ -417,6 +441,16 @@ function ReprocessPage() {
             onChange={(checked) => setAllVideoOnly(checked)}
             disabled={
               status.allStatus === 'running' || !transcodes(allProcessingScope)
+            }
+          />
+
+          <Checkbox
+            label={`Only uploads older than transcript pipeline version ${status.transcriptPipelineVersion}`}
+            description={`${status.olderCount.toLocaleString()} uploads. Skips those already transcribed and annotated by the current version. Not for Transcode, which doesn't change the version.`}
+            checked={allOlderOnly && transcribes(allProcessingScope)}
+            onChange={(checked) => setAllOlderOnly(checked)}
+            disabled={
+              status.allStatus === 'running' || !transcribes(allProcessingScope)
             }
           />
 
@@ -474,6 +508,8 @@ function ReprocessPage() {
                   processingScope: allProcessingScope,
                   skipProbe: allSkipProbe,
                   videoOnly: allVideoOnly && transcodes(allProcessingScope),
+                  olderTranscriptOnly:
+                    allOlderOnly && transcribes(allProcessingScope),
                   dateRange: toDateRange(allDateStart, allDateEnd),
                 })
               }

@@ -44,6 +44,7 @@ vi.mock('../../storage/locate', () => {
 });
 // Ids of the workflows that are running.
 const running = vi.hoisted(() => new Set<string>());
+const visibility = vi.hoisted(() => ({ down: false }));
 vi.mock('../../client', () => ({
   client: Promise.resolve({
     workflow: {
@@ -58,7 +59,18 @@ vi.mock('../../client', () => ({
           });
         },
       }),
-      count: async () => ({ count: 0 }),
+      // Runs of the upload under other ids.
+      count: async (query: string) => {
+        if (visibility.down) throw new Error('visibility down');
+        return {
+          count: [...running].filter(
+            (id) =>
+              id.startsWith('processMedia:') &&
+              query.includes(`'${id.split(':')[1]}'`) &&
+              !query.includes(`!= '${id}'`),
+          ).length,
+        };
+      },
     },
   }),
 }));
@@ -80,8 +92,10 @@ import {
   TranscriptParagraphTranslation,
   UploadRecord,
 } from '@letschurch/db';
+import { Context } from '@temporalio/activity';
 import { asc, eq, inArray } from 'drizzle-orm';
 
+import { CURRENT_TRANSCRIPT_PIPELINE_VERSION } from '../../queues';
 import {
   hasReplacedWords,
   type RetranscribeSelection,
@@ -93,7 +107,9 @@ import {
 } from '../../util/transcript-engine';
 import { transcriptFiles } from '../../util/transcript-files';
 import { assertSameWords } from './annotation-lock';
+import getTranscribeOptions from './get-transcribe-options';
 import { keepSpeakers } from './keep-speakers';
+import recordTranscriptPipelineVersion from './record-transcript-pipeline-version';
 import {
   backUpTranscript,
   cancelUnfinishedRetranscriptions,
@@ -499,7 +515,7 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     );
     await expect(
       storeTranscriptParagraphs(id, `${id}/transcript.json`),
-    ).resolves.toEqual({ paragraphs: 2, changed: false });
+    ).resolves.toMatchObject({ paragraphs: 2, changed: false });
   });
 
   test('a dry run reports the same and changes nothing', async () => {
@@ -1365,6 +1381,140 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
         .filter((id) => id === busy || id === free);
     await expect(ids('transcribe')).resolves.toEqual([free]);
     await expect(ids('transcode')).resolves.toHaveLength(2);
+
+    // Its first run may still be annotating it.
+    running.delete(`retranscribeUpload:${busy}`);
+    running.add(`processMedia:${busy}/source`);
+    await expect(ids('transcribe')).resolves.toEqual([free]);
+  });
+
+  test('a bulk reprocess can pass over what the current pipeline did', async () => {
+    const values = { transcodingFinishedAt: new Date() };
+    const { id: old } = await addUpload({
+      ...values,
+      transcriptPipelineVersion: 1,
+    });
+    const { id: retranscribed } = await addUpload(values);
+    const { id: reworded } = await addUpload(values);
+    await addUpload({ ...values, deletedAt: new Date() });
+    await addUpload({
+      ...values,
+      transcriptPipelineVersion: CURRENT_TRANSCRIPT_PIPELINE_VERSION,
+    });
+    const ids = async (olderTranscriptOnly: boolean) =>
+      (
+        await getReprocessBatch({ kind: 'channel', channelId }, 10, null, {
+          processingScope: 'transcribe',
+          olderTranscriptOnly,
+        })
+      ).items
+        .map((i) => i.id)
+        .sort();
+    await expect(ids(false)).resolves.toHaveLength(5);
+    await expect(ids(true)).resolves.toEqual(
+      [old, retranscribed, reworded].sort(),
+    );
+
+    for (const [id, mode] of [
+      [retranscribed, 'whole-sermon'],
+      // Keeps its annotations, so they're still the old version's.
+      [reworded, 'reconcile'],
+    ] as const) {
+      const selection = select({
+        mode,
+        scope: { kind: 'uploads', uploadRecordIds: [id] },
+      });
+      await claimRetranscribeBatch(selection, 1);
+      await finishRetranscription(
+        { runId: selection.runId, uploadRecordId: id },
+        { status: 'done' },
+      );
+    }
+    await expect(ids(true)).resolves.toEqual([old, reworded].sort());
+
+    // New words, not annotated yet.
+    await (
+      await start(retranscribed)
+    )({ mode: 'whole-sermon' });
+    await expect(ids(true)).resolves.toEqual(
+      [old, retranscribed, reworded].sort(),
+    );
+  });
+
+  test('replacing the paragraphs puts back the transcript version', async () => {
+    const { id } = await addUpload({
+      transcriptPipelineVersion: CURRENT_TRANSCRIPT_PIPELINE_VERSION,
+    });
+    files.set(
+      `public/${id}/transcript.json`,
+      Buffer.from(
+        JSON.stringify({
+          language: 'en',
+          segments: [{ start: 0, end: 5, text: 'New.', words: say('New.', 0) }],
+        }),
+      ),
+    );
+    const version = async () =>
+      (
+        await db
+          .select({ version: UploadRecord.transcriptPipelineVersion })
+          .from(UploadRecord)
+          .where(eq(UploadRecord.id, id))
+      )[0]?.version;
+    const store = () => storeTranscriptParagraphs(id, `${id}/transcript.json`);
+    await expect(store()).resolves.toMatchObject({
+      changed: true,
+      outdated: false,
+    });
+    expect(await version()).toBe(1);
+    // The same transcript again, whose annotations are an older version's.
+    await expect(store()).resolves.toMatchObject({
+      changed: false,
+      outdated: true,
+    });
+
+    await recordTranscriptPipelineVersion(id, 'an/earlier-file');
+    expect(await version()).toBe(1);
+    await recordTranscriptPipelineVersion(id, `${id}/source`);
+    expect(await version()).toBe(CURRENT_TRANSCRIPT_PIPELINE_VERSION);
+  });
+
+  const optionsFor = async (id: string, workflowId = `processMedia:${id}`) => {
+    const current = vi.spyOn(Context, 'current').mockReturnValue({
+      info: { workflowExecution: { workflowId } },
+    } as never);
+    try {
+      return await getTranscribeOptions(id);
+    } finally {
+      current.mockRestore();
+    }
+  };
+  test.each([
+    ['a new upload', {}, false],
+    ['a transcoded one', { transcodingFinishedAt: new Date() }, true],
+    // Replacing its file failed, which clears the time.
+    ['one with old renditions', { variants: ['VIDEO_720P' as const] }, true],
+  ])('says whether %s plays already', async (_, values, playable) => {
+    const { id } = await addUpload(values);
+    await expect(optionsFor(id)).resolves.toMatchObject({ playable });
+  });
+
+  test('may play the file being replaced, while that is still processed', async () => {
+    const { id } = await addUpload();
+    running.add(`processMedia:${id}`);
+    await expect(optionsFor(id)).resolves.toMatchObject({ playable: false });
+    await expect(optionsFor(id, 'another')).resolves.toMatchObject({
+      playable: true,
+    });
+
+    running.clear();
+    visibility.down = true;
+    try {
+      // Can't tell, so it waits rather than fail the upload.
+      await expect(optionsFor(id)).resolves.toMatchObject({ playable: true });
+    } finally {
+      visibility.down = false;
+    }
   });
 
   test('uploads an earlier run could not do come last', async () => {

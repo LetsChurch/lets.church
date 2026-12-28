@@ -8,8 +8,18 @@ export const STORAGE_QUEUE = 'storage';
 export const TRANSCODE_QUEUE = 'transcode';
 export const TRANSCRIBE_QUEUE = 'transcribe';
 
-// This is the current version of the media processing pipeline
-export const CURRENT_PIPELINE_VERSION = 2;
+/** The version of the transcode, recorded when an upload finishes it. */
+export const CURRENT_TRANSCODE_PIPELINE_VERSION = 2;
+
+/**
+ * The version of everything made from an upload's audio: transcript, paragraphs,
+ * annotations and summary. Recorded once all of it is done. Raise it when the
+ * archive's should be made again; the Reprocess page can then pick only the
+ * older uploads.
+ *
+ * 2: Transcribe 2, punctuation touch-up, and annotation in windows (2026-12-28).
+ */
+export const CURRENT_TRANSCRIPT_PIPELINE_VERSION = 2;
 
 // Priority keys for every workflow start (1 = highest, 5 = lowest). Temporal
 // dispatches a task queue's backlog in priority order, so a start that leaves

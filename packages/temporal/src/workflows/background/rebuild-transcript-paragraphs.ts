@@ -1,4 +1,4 @@
-import { executeChild, proxyActivities } from '@temporalio/workflow';
+import { executeChild, patched, proxyActivities } from '@temporalio/workflow';
 
 import type * as activities from '../../activities/background';
 import { BACKGROUND_QUEUE, PRIORITY_USER } from '../../queues';
@@ -6,7 +6,11 @@ import { annotateTranscriptWorkflow } from './annotate-transcript';
 import { indexDocumentWorkflow } from './index-document';
 import { summarizeUploadWorkflow } from './summarize-upload';
 
-const { storeTranscriptParagraphs } = proxyActivities<typeof activities>({
+const {
+  getFinalizedUploadKey,
+  recordTranscriptPipelineVersion,
+  storeTranscriptParagraphs,
+} = proxyActivities<typeof activities>({
   startToCloseTimeout: '10 minutes',
   heartbeatTimeout: '1 minute',
   taskQueue: BACKGROUND_QUEUE,
@@ -29,7 +33,11 @@ export async function rebuildTranscriptParagraphsWorkflow(
   // Where the Python transcribe worker writes it (services/transcribe).
   transcriptJsonKey = `${uploadRecordId}/transcript.json`,
 ) {
-  const { changed } = await storeTranscriptParagraphs(
+  // Read first: the file may be replaced before this is done.
+  const s3UploadKey = patched('rebuild-records-transcript-version-v1')
+    ? await getFinalizedUploadKey(uploadRecordId)
+    : null;
+  const { changed, outdated } = await storeTranscriptParagraphs(
     uploadRecordId,
     transcriptJsonKey,
   );
@@ -57,5 +65,10 @@ export async function rebuildTranscriptParagraphsWorkflow(
     taskQueue: BACKGROUND_QUEUE,
     priority: { priorityKey: PRIORITY_USER },
   });
+  // The transcript is still the one it was, so an older one stays due for a
+  // reprocess.
+  if (s3UploadKey && outdated === false) {
+    await recordTranscriptPipelineVersion(uploadRecordId, s3UploadKey);
+  }
   return { changed: true };
 }

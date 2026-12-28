@@ -1815,6 +1815,7 @@ export async function startReprocess(
     dateStart?: string;
     dateEnd?: string;
     videoOnly?: boolean;
+    olderTranscriptOnly?: boolean;
   } = {},
 ) {
   const channelSlug = await lookupChannelScopeSlug(scope);
@@ -1835,6 +1836,7 @@ export async function startReprocess(
         dateStart: options.dateStart,
         dateEnd: options.dateEnd,
         videoOnly: options.videoOnly ?? false,
+        olderTranscriptOnly: options.olderTranscriptOnly ?? false,
         // Captured here (where WEB_URL is readable) so each per-upload
         // processMedia child can carry dashboard deep-links — the workflow
         // sandbox can't read process.env itself.

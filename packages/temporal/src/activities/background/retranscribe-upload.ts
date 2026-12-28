@@ -32,6 +32,7 @@ import {
 import { invariant } from 'es-toolkit';
 import { z } from 'zod';
 
+import { CURRENT_TRANSCRIPT_PIPELINE_VERSION } from '../../queues';
 import { uploadRecordLocation } from '../../storage/locate';
 import { retrySerializable } from '../../util/db-retry';
 import { hasSameSpeakers } from '../../util/keep-speakers';
@@ -174,7 +175,8 @@ export async function finishRetranscription(
       .set({ ...outcome, finishedAt })
       .where(and(isRow(row), eq(Retranscription.status, 'running')))
       .returning({ mode: Retranscription.mode });
-    // Its annotations are new, so a later annotation backfill can skip it.
+    // Its annotations are new, so a later annotation backfill can skip it, and
+    // so can a reprocess of older uploads.
     if (
       outcome.status === 'done' &&
       finished &&
@@ -182,7 +184,10 @@ export async function finishRetranscription(
     ) {
       await tx
         .update(UploadRecord)
-        .set({ annotationsBackfilledAt: finishedAt })
+        .set({
+          annotationsBackfilledAt: finishedAt,
+          transcriptPipelineVersion: CURRENT_TRANSCRIPT_PIPELINE_VERSION,
+        })
         .where(eq(UploadRecord.id, row.uploadRecordId));
     }
   });
@@ -938,7 +943,10 @@ export async function rewordTranscript(
             transcriptEngine: COHERE_TRANSCRIBE_2,
             transcriptLanguage: language,
             // Annotated again next, and by the backfill if that fails.
-            ...(mode === 'whole-sermon' && { annotationsBackfilledAt: null }),
+            ...(mode === 'whole-sermon' && {
+              annotationsBackfilledAt: null,
+              transcriptPipelineVersion: 1,
+            }),
           })
           .where(eq(UploadRecord.id, uploadRecordId));
         // Not later than the run: `hasReplacedWords` has to see that its words

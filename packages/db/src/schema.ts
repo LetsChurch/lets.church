@@ -2111,7 +2111,17 @@ export const UploadRecord = pgTable(
       .notNull()
       .default(true),
     downloadsEnabled: boolean('downloads_enabled').notNull().default(true),
+    // Replaced by transcodePipelineVersion. Kept so servers from before that can
+    // still write it during a deploy; drop it in a later one.
     pipelineVersion: integer('pipeline_version').notNull().default(2),
+    // Recorded by the transcode.
+    transcodePipelineVersion: integer('transcode_pipeline_version')
+      .notNull()
+      .default(2),
+    // Recorded once the transcript, annotations and summary are all done.
+    transcriptPipelineVersion: integer('transcript_pipeline_version')
+      .notNull()
+      .default(1),
     // How the most recent transcode encoded this upload.
     //   transcodeEncoder — 'libx264' (software) or 'h264_ama' (MA35
     //     hardware); null for uploads transcoded before this was tracked

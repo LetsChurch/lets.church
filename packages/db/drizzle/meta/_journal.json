@@ -470,6 +470,20 @@
       "when": 1798208652532,
       "tag": "0066_original_annotations",
       "breakpoints": true
+    },
+    {
+      "idx": 67,
+      "version": "7",
+      "when": 1798479581823,
+      "tag": "0067_split_pipeline_version",
+      "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798479582911,
+      "tag": "0068_copy_transcode_pipeline_version",
+      "breakpoints": true
     }
   ]
 }

@@ -10,18 +10,54 @@ describe('processingRetryScope', () => {
       processingRetryScope({
         transcodingFinishedAt: at,
         transcribingFinishedAt: null,
+        summarizedAt: null,
+        uploadFinalizedAt: at,
+        variants: ['VIDEO_720P'],
       }),
     ).toBe('transcribe');
     expect(
       processingRetryScope({
         transcodingFinishedAt: null,
         transcribingFinishedAt: at,
+        summarizedAt: at,
+        uploadFinalizedAt: at,
+        variants: ['VIDEO_720P'],
       }),
     ).toBe('transcode');
     expect(
       processingRetryScope({
         transcodingFinishedAt: null,
         transcribingFinishedAt: null,
+        summarizedAt: null,
+        uploadFinalizedAt: at,
+        variants: ['VIDEO_720P'],
+      }),
+    ).toBe('everything');
+  });
+
+  test('reruns both for an upload that never played', () => {
+    expect(
+      processingRetryScope({
+        transcodingFinishedAt: null,
+        transcribingFinishedAt: at,
+        summarizedAt: at,
+        uploadFinalizedAt: at,
+        variants: [],
+      }),
+    ).toBe('everything');
+  });
+
+  test.each([
+    ['none', null],
+    ["an earlier file's", new Date('2026-12-10T00:00:00Z')],
+  ])('reruns both when the summary is %s', (_, summarizedAt) => {
+    expect(
+      processingRetryScope({
+        transcodingFinishedAt: null,
+        transcribingFinishedAt: at,
+        summarizedAt,
+        uploadFinalizedAt: at,
+        variants: ['VIDEO_720P'],
       }),
     ).toBe('everything');
   });

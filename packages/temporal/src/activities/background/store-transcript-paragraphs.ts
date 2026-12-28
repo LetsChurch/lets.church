@@ -22,6 +22,7 @@ import {
 } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
 
+import { CURRENT_TRANSCRIPT_PIPELINE_VERSION } from '../../queues';
 import { uploadRecordLocation } from '../../storage/locate';
 import { retrySerializable } from '../../util/db-retry';
 import logger from '../../util/logger';
@@ -119,7 +120,7 @@ export default async function storeTranscriptParagraphs(
     provisional &&
     (await hasFinishedTranscript(uploadRecordId, parsed.language))
   ) {
-    return { paragraphs: 0, changed: false };
+    return { paragraphs: 0, changed: false, outdated: false };
   }
 
   // Group consecutive segments into paragraphs: start a new paragraph when a
@@ -162,6 +163,8 @@ export default async function storeTranscriptParagraphs(
     };
   });
 
+  // Before this resets it.
+  const outdated = await isOutdated(uploadRecordId);
   const changed = await replaceTranscriptParagraphs(
     uploadRecordId,
     rows.map(({ originals: _, ...row }) => row),
@@ -177,7 +180,7 @@ export default async function storeTranscriptParagraphs(
       ? `Stored ${rows.length} changed transcript paragraphs and invalidated derived LLM state`
       : `Transcript source unchanged; preserved ${rows.length} paragraphs and derived LLM state`,
   );
-  return { paragraphs: rows.length, changed };
+  return { paragraphs: rows.length, changed, outdated };
 }
 
 /** Every transcript-derived summary field, reset. */
@@ -337,6 +340,15 @@ async function insertOriginals(
  * transcript-derived state (annotations cascade, summary, study guide); the
  * same paragraphs again are a no-op. Returns whether anything changed.
  */
+/** Whether an earlier pipeline version made what the upload has. */
+async function isOutdated(uploadRecordId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ version: UploadRecord.transcriptPipelineVersion })
+    .from(UploadRecord)
+    .where(eq(UploadRecord.id, uploadRecordId));
+  return !!row && row.version < CURRENT_TRANSCRIPT_PIPELINE_VERSION;
+}
+
 export async function replaceTranscriptParagraphs(
   uploadRecordId: string,
   rows: Array<TranscriptParagraphRow & TranscriptSourceParagraph>,
@@ -464,6 +476,8 @@ export async function replaceTranscriptParagraphs(
             transcriptEngine: engine,
             // The backfill's annotations went with the old paragraphs.
             annotationsBackfilledAt: null,
+            // Until these are annotated and summarized too.
+            transcriptPipelineVersion: 1,
           })
           .where(eq(UploadRecord.id, uploadRecordId));
         if (newModel && !oneSpeaker) {

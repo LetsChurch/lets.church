@@ -49,6 +49,11 @@ export type ReprocessAllOptions = {
    */
   videoOnly?: boolean;
   /**
+   * When true, only reprocess uploads whose transcript, annotations and
+   * summary are from before `CURRENT_TRANSCRIPT_PIPELINE_VERSION`.
+   */
+  olderTranscriptOnly?: boolean;
+  /**
    * Web origin (WEB_URL) captured by the client at start time, threaded
    * in so each per-upload `processMediaWorkflow` child can be tagged with
    * dashboard deep-links in its User Metadata. The workflow sandbox can't
@@ -80,6 +85,7 @@ export async function reprocessAllWorkflow(
       dateStart: options.dateStart,
       dateEnd: options.dateEnd,
       videoOnly: options.videoOnly,
+      olderTranscriptOnly: options.olderTranscriptOnly,
     },
   );
 

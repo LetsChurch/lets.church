@@ -557,6 +557,15 @@ Each step ends at a check; nothing after it starts until the check passes.
 7. **Uploads with no paragraphs** (1,883 on 2026-12-09) have nothing to keep. The
    Reprocess page's migration does them.
 
+The Reprocess page can also go by transcript pipeline version instead of engine: "Only
+uploads older than transcript pipeline version 2" leaves out whatever this pipeline has
+transcribed and annotated, with either engine. Whisper-only channels and
+languages are included, unlike on the Retranscribe page. An upload gets the
+version when its transcript, annotations and summary are done, there or in any
+Retranscribe mode but `reconcile`; not if the punctuation touch-up or annotating
+failed; the annotation backfill doesn't change it.
+Unlike Retranscribe, it keeps no backup of the old transcript.
+
 Decide on the mode before running the annotation backfill (the admin's **Redo
 Annotations** page) over the archive:
 annotating again there and then retranscribing with `whole-sermon` or `full` pays

@@ -50,7 +50,12 @@ const mocks = vi.hoisted(() => ({
   cancelExternal: vi.fn(async (_id: string) => undefined),
   cancelScope: vi.fn(),
   measurePublicUsage: vi.fn(async () => undefined),
-  storeTranscriptParagraphs: vi.fn(async (..._: unknown[]) => undefined),
+  storeTranscriptParagraphs: vi.fn(
+    async (
+      ..._: unknown[]
+    ): Promise<{ changed?: boolean; outdated?: boolean }> => ({}),
+  ),
+  recordTranscriptPipelineVersion: vi.fn(async () => undefined),
   updateUploadRecord: vi.fn(async () => undefined),
   clearTranscriptParagraphs: vi.fn(async () => ({ changed: false })),
 }));
@@ -64,14 +69,30 @@ vi.mock('@temporalio/workflow', () => {
       nonRetryable: (message: string) => new Error(message),
     },
     CancellationScope: class {
+      static running: unknown = null;
       static current() {
-        return { consideredCancelled: mocks.workflowCancelled };
+        return this.running ?? { consideredCancelled: mocks.workflowCancelled };
       }
+      reject!: (err: Error) => void;
+      cancelRequested = new Promise<never>((_, reject) => {
+        this.reject = reject;
+      });
+      constructor() {
+        this.cancelRequested.catch(() => undefined);
+      }
+      // Current only for the synchronous part of `fn`.
       run<T>(fn: () => Promise<T>) {
-        return fn();
+        const scope = this.constructor as unknown as { running: unknown };
+        scope.running = this;
+        try {
+          return fn();
+        } finally {
+          scope.running = null;
+        }
       }
       cancel() {
         mocks.cancelScope();
+        this.reject(new CancelledFailure('scope cancelled'));
       }
     },
     CancelledFailure,
@@ -596,7 +617,9 @@ describe('processMediaWorkflow for a video with no audio track', () => {
 
   test('a run from before the change still transcribes', async () => {
     mocks.patched.mockImplementation(
-      (id: string) => id !== 'skip-transcribe-without-audio-v1',
+      (id: string) =>
+        id !== 'skip-transcribe-without-audio-v1' &&
+        id !== 'record-transcript-pipeline-version-v1',
     );
 
     await processMediaWorkflow('upload-1');
@@ -604,6 +627,69 @@ describe('processMediaWorkflow for a video with no audio track', () => {
     expect(mocks.transcribe).toHaveBeenCalledOnce();
     expect(mocks.updateUploadRecord).not.toHaveBeenCalled();
     expect(mocks.clearTranscriptParagraphs).not.toHaveBeenCalled();
+  });
+});
+
+describe('the transcript pipeline version of an upload', () => {
+  const recorded = () =>
+    mocks.recordTranscriptPipelineVersion.mock.calls.length;
+
+  beforeEach(() => {
+    mocks.getFinalizedUploadKey.mockReset().mockResolvedValue('upload-1/key');
+    mocks.probe.mockReset().mockResolvedValue(probeOf('60'));
+    mocks.isUploadDeleted.mockResolvedValue(false);
+    mocks.recordTranscriptPipelineVersion.mockClear();
+  });
+
+  test.each(['everything', 'transcribe'] as const)(
+    'is recorded once "%s" is done',
+    async (scope) => {
+      await processMediaWorkflow('upload-1', scope);
+      expect(recorded()).toBe(1);
+    },
+  );
+
+  test('is recorded without audio to transcribe', async () => {
+    mocks.probe.mockResolvedValue(probeOf('60', [{ codec_type: 'video' }]));
+    await processMediaWorkflow('upload-1');
+    expect(recorded()).toBe(1);
+  });
+
+  test.each([true, false])(
+    'remakes annotations and summary of the same transcript when outdated: %s',
+    async (outdated) => {
+      mocks.storeTranscriptParagraphs.mockResolvedValueOnce({ outdated });
+      await processMediaWorkflow('upload-1', 'transcribe');
+      const args = mocks.executeChild.mock.calls.map(
+        ([, opts]) => (opts as { args: unknown[] }).args,
+      );
+      expect(args.slice(0, 2)).toEqual([
+        ['upload-1', { force: outdated }],
+        ['upload-1', { embedParagraphs: true, force: outdated }],
+      ]);
+    },
+  );
+
+  test.each([
+    ['fails', () => Promise.reject(new Error('no capacity'))],
+    ['falls short', async () => ({ touchedUp: true, problem: 'too long' })],
+  ])('is left alone when the touch-up %s', async (_, touchUp) => {
+    mocks.transcribe.mockResolvedValueOnce({
+      transcriptJsonKey: 'k/transcript.json',
+      engine: 'cohere-transcribe-2.0',
+      language: 'en',
+    });
+    mocks.touchUpTranscript.mockImplementationOnce(touchUp);
+    await processMediaWorkflow('upload-1', 'transcribe');
+    expect(mocks.touchUpTranscript).toHaveBeenCalled();
+    expect(recorded()).toBe(0);
+  });
+
+  test('is left alone by a transcode, and when annotating fails', async () => {
+    await processMediaWorkflow('upload-1', 'transcode');
+    mocks.executeChild.mockRejectedValueOnce(new Error('no annotations'));
+    await processMediaWorkflow('upload-1', 'transcribe');
+    expect(recorded()).toBe(0);
   });
 });
 
@@ -631,7 +717,7 @@ describe('processMediaWorkflow while the media is still transcoding', () => {
     mocks.probe.mockReset().mockResolvedValue(probeOf('60'));
     mocks.isUploadDeleted.mockResolvedValue(false);
     mocks.transcode.mockReset().mockReturnValue(transcoded.promise);
-    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue(undefined);
+    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue({});
     mocks.cancelScope.mockReset();
     mocks.getTranscribeOptions.mockResolvedValue({
       language: null,
@@ -642,7 +728,7 @@ describe('processMediaWorkflow while the media is still transcoding', () => {
 
   afterEach(() => {
     mocks.transcode.mockReset().mockResolvedValue(undefined);
-    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue(undefined);
+    mocks.storeTranscriptParagraphs.mockReset().mockResolvedValue({});
     mocks.getTranscribeOptions
       .mockReset()
       .mockResolvedValue({ language: null, engine: null });
@@ -698,7 +784,9 @@ describe('processMediaWorkflow while the media is still transcoding', () => {
 
   test('stops it, and waits for it to stop, when the transcode fails', async () => {
     const stored = deferred();
-    mocks.storeTranscriptParagraphs.mockReturnValue(stored.promise);
+    mocks.storeTranscriptParagraphs.mockReturnValue(
+      stored.promise.then(() => ({})),
+    );
     mocks.cancelScope.mockImplementation(() => {
       setTimeout(() => stored.reject(new CancelledFailure('stopped')), 5);
     });
@@ -715,6 +803,50 @@ describe('processMediaWorkflow while the media is still transcoding', () => {
     expect(failed).toBe(false);
 
     await expect(run).rejects.toThrow('transcode failed');
+    expect(children()).toEqual([]);
+  });
+
+  test('a failed transcode does not wait for the transcription', async () => {
+    mocks.transcribe.mockReturnValueOnce(new Promise(() => undefined));
+    const run = processMediaWorkflow('upload-1');
+    await settle();
+
+    transcoded.reject(new Error('transcode failed'));
+
+    await expect(run).rejects.toThrow('transcode failed');
+    expect(mocks.storeTranscriptParagraphs).not.toHaveBeenCalled();
+  });
+
+  test('keeps the version of a finished transcript when the transcode fails', async () => {
+    mocks.recordTranscriptPipelineVersion.mockClear();
+    const run = processMediaWorkflow('upload-1');
+    await settle();
+
+    transcoded.reject(new Error('transcode failed'));
+
+    await expect(run).rejects.toThrow('transcode failed');
+    expect(mocks.recordTranscriptPipelineVersion).toHaveBeenCalledWith(
+      'upload-1',
+      'upload-1/key',
+    );
+  });
+
+  test('is stopped when a step after the transcode fails', async () => {
+    const stored = deferred();
+    mocks.storeTranscriptParagraphs.mockReturnValue(
+      stored.promise.then(() => ({})),
+    );
+    mocks.measurePublicUsage.mockRejectedValueOnce(new Error('storage down'));
+    mocks.cancelScope.mockImplementation(() =>
+      stored.reject(new CancelledFailure('stopped')),
+    );
+    const run = processMediaWorkflow('upload-1');
+    await settle();
+
+    transcoded.resolve(undefined);
+
+    await expect(run).rejects.toThrow('storage down');
+    expect(mocks.cancelScope).toHaveBeenCalledOnce();
     expect(children()).toEqual([]);
   });
 

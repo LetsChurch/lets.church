@@ -11,7 +11,7 @@ import { mkdirp } from 'mkdirp';
 import { rimraf } from 'rimraf';
 
 import { updateUploadRecord } from '../../../client';
-import { CURRENT_PIPELINE_VERSION } from '../../../queues';
+import { CURRENT_TRANSCODE_PIPELINE_VERSION } from '../../../queues';
 import { locationFromArg } from '../../../storage/legacy';
 import { amaBudgetEnabled, amaDeviceBudget } from '../../../util/ama-budget';
 import { runAudiowaveform } from '../../../util/audiowaveform';
@@ -432,7 +432,7 @@ export default async function transcode(
     activityLogger.info('Queueing final update for upload record');
     await updateUploadRecord(uploadRecordId, {
       variants,
-      pipelineVersion: CURRENT_PIPELINE_VERSION,
+      transcodePipelineVersion: CURRENT_TRANSCODE_PIPELINE_VERSION,
       transcodingFinishedAt: new Date(),
       // Record how this transcode encoded the upload (see schema).
       transcodeEncoder: HW_ACCEL.startsWith('ama:') ? 'h264_ama' : 'libx264',

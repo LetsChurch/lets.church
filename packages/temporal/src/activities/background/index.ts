@@ -117,6 +117,7 @@ export {
   type ReprocessBatch,
 } from './get-reprocess-batch';
 export { getStoredProbe } from './get-stored-probe';
+export { default as recordTranscriptPipelineVersion } from './record-transcript-pipeline-version';
 export { default as getTranscribeOptions } from './get-transcribe-options';
 export { default as getUploadLanguageOverride } from './get-upload-language-override';
 export { default as indexDocument } from './index-document';
