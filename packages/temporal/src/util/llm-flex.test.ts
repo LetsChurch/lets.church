@@ -506,8 +506,11 @@ describe('createChatCompletionTracked Flex processing', () => {
       await expect(call()).resolves.toMatchObject({ service_tier: 'default' });
 
       expect(tiers()).toEqual(['flex', 'default']);
-      // The SDK's own timeout and retries, not Flex's hour and none.
-      expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({});
+      // A long sermon needs more than the SDK's ten minutes there too.
+      expect(mocks.chatCreate.mock.calls[1]?.[1]).toEqual({
+        maxRetries: 0,
+        timeout: 60 * 60 * 1000,
+      });
       // Both calls are recorded.
       expect(mocks.updateSet.mock.calls.map(([row]) => row)).toEqual([
         expect.objectContaining({ outcome: 'create_failed' }),

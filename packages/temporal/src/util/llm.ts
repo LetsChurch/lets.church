@@ -805,10 +805,13 @@ async function createChatCompletionTrackedAttempt(
                 }
               : {}),
           }
-        : via === 'openai' && serviceTier === 'flex'
+        : via === 'openai' &&
+            (serviceTier === 'flex' || serviceTier === 'default')
           ? {
               // Flex can legitimately take up to the configured one-hour
-              // timeout. Temporal, not the SDK, owns retries across days.
+              // timeout, and a long sermon moved to the standard tier can
+              // outlast the SDK's ten minutes. Temporal, not the SDK, owns
+              // retries across days.
               timeout: FLEX_REQUEST_TIMEOUT_MS,
               maxRetries: 0,
             }
