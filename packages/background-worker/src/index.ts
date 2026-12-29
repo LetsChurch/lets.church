@@ -77,8 +77,8 @@ const backgroundWorker = await Worker.create({
   shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME as `${number}`, // TODO: fix this
   // The default is 100 activity slots per Worker. With three replicas, that
   // allowed hundreds of multi-megabyte vector indexing activities to compete
-  // for a single OpenSearch shard. Keep the fleet-wide ceiling at 12 while the
-  // indexing workload shares this queue with other background work.
+  // for a single OpenSearch shard. Eight replicas of 4 make 32: retranscriptions
+  // mostly wait on the LLM in theirs, but a bulk reindex could index in all.
   maxConcurrentActivityTaskExecutions: 4,
 });
 

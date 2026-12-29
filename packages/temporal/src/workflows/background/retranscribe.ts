@@ -78,12 +78,13 @@ export type RetranscribeParams = {
 
 // The workers do one GPU job each at a time, so this only has to keep them
 // busy. In the modes with LLM steps, an upload can hold a background worker's
-// slot for an hour while it waits on Flex. Prod has 12 slots (3 workers of 4),
-// and priority can't free one in use, so leave half for new uploads.
+// slot for an hour while it waits on Flex. Prod has 32 slots (8 workers of 4),
+// and priority can't free one in use, so leave some for new uploads. A `full`
+// one is on a GPU for about a quarter of its time, so 24 keep all five busy.
 const DEFAULT_CONCURRENCY: Record<RetranscribeMode, number> = {
   reconcile: 8,
   'whole-sermon': 6,
-  full: 6,
+  full: 24,
   'touch-up': 6,
 };
 const MAX_CONCURRENCY = 100;

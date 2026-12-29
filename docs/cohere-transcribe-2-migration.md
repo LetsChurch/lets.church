@@ -459,10 +459,11 @@ is in the `retranscription` table and on the page. A database, storage or model 
 to about 15 minutes is waited out; when 20 uploads in a row fail, the run stops
 with an error instead of going through the rest. Only one run goes at a time.
 
-`whole-sermon`, `full` and `touch-up` work on 6 uploads at once. Each can hold a background
-worker slot for up to an hour while it waits on the LLM, and prod has 12 slots
-(3 workers of 4) for everything. To go faster, add workers and pass a higher
-`concurrency`.
+`full` works on 24 uploads at once, and `whole-sermon` and `touch-up` on 6. Each can
+hold a background worker slot for up to an hour while it waits on the LLM, and prod
+has 32 slots (8 workers of 4) for everything. An upload in `full` is on a GPU for
+about a quarter of its time, so 24 should keep all five GPUs busy. To go faster, add
+workers and pass a higher `concurrency`.
 
 Replacing an upload's file stops any retranscription of the old one.
 
