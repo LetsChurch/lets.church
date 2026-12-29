@@ -195,6 +195,12 @@ export function formatVerseRef(token: string): string {
   return meta ? formatBibleRef(meta) : token;
 }
 
+// Verses alone ("5-7"), for a reference listed after another in its chapter.
+export function formatVerseRange({ verse, endVerse }: BibleMetadata): string {
+  if (verse == null) return '';
+  return endVerse != null ? `${verse}-${endVerse}` : `${verse}`;
+}
+
 // Reference without the book name (e.g. "3:5-7"). Used for per-occurrence
 // labels inside a grouped scripture-index heading where the book name is
 // already shown above.

@@ -1,3 +1,4 @@
+import { Popover } from '@base-ui/react/popover';
 import { normalizeSingleChapterRef } from '@letschurch/temporal/util/scripture/books';
 import {
   type OriginalPassage,
@@ -10,7 +11,6 @@ import {
   IconBible,
   IconCheck,
   IconChevronDown,
-  IconArrowUpRight,
   IconLink,
   IconSearch,
 } from '@tabler/icons-react';
@@ -20,6 +20,7 @@ import {
   createContext,
   Fragment,
   memo,
+  type ReactNode,
   useCallback,
   useContext,
   useEffect,
@@ -41,8 +42,18 @@ import {
 import { useCopied } from '@/hooks/use-copied';
 import { $currentTime, seekTo } from '@/stores/player';
 import {
+  countShown,
+  findRepeats,
+  groupBibleRefs,
+  type KeyedBibleRef,
+  type RepeatKind,
+} from '@/util/bible-ref-groups';
+import {
+  type BibleMetadata,
   buildLetsBibleUrl,
   formatBibleRef,
+  formatBibleRefShort,
+  formatVerseRange,
   parseBibleMetadata,
 } from '@/util/bible-url';
 import { formatTime } from '@/util/format';
@@ -136,11 +147,25 @@ type WordChunk = {
   endIdx: number; // exclusive
 };
 
-// One reference pill rendered under a paragraph. Deduped per paragraph by
-// `key` so a reference cited twice in the same paragraph shows once.
-type Pill =
-  | { kind: 'BIBLE'; key: string; ref: string; url: string }
-  | { kind: 'KEYWORD'; key: string; text: string };
+// One link in a scripture pill. `text` leaves out the book and chapter when an
+// earlier link in the pill has them. `keys` are the chunks it stands for.
+type BibleLink = {
+  meta: BibleMetadata;
+  ref: string;
+  text: string;
+  url: string;
+  keys: ReadonlyArray<string>;
+};
+
+// One reference pill rendered under a paragraph. A keyword shows once however
+// often it's said, and scripture gets one pill per chapter (`groupBibleRefs`).
+type BiblePill = { kind: 'BIBLE'; key: string; links: Array<BibleLink> };
+type Pill = BiblePill | { kind: 'KEYWORD'; key: string; text: string };
+
+type IndexedParagraph = ReturnType<typeof indexParagraph> & {
+  // Scripture the pills above already show: small links after the text instead.
+  repeats: Array<BiblePill & { isShort: boolean }>;
+};
 
 /** A Greek, Hebrew or Aramaic passage over words [startWord, endWord). */
 type OriginalSpan = {
@@ -187,8 +212,7 @@ export function isPartOf(
 // wins over KEYWORD (scripture refs are higher-signal than generic keyword
 // highlights) — BIBLE fills first, KEYWORD only paints empty cells.
 // Then collapse consecutive same-reference cells into chunks for rendering,
-// and emit a deduped list of `pills` (one per unique annotation key) for
-// the new under-paragraph reference rail.
+// and emit the `pills` for the under-paragraph reference rail.
 function indexParagraph(paragraph: TranscriptParagraph): {
   outline: TranscriptAnnotation | null;
   chunks: Array<WordChunk>;
@@ -278,14 +302,14 @@ function indexParagraph(paragraph: TranscriptParagraph): {
 
   // Deduplicate chunks into pills, preserving first-occurrence order.
   const pills: Array<Pill> = [];
+  const bibleRefs: Array<KeyedBibleRef> = [];
   const seen = new Set<string>();
   for (const c of cited) {
     if (!c.annotation || !c.key || seen.has(c.key)) continue;
     if (c.annotation.kind === 'BIBLE') {
       const meta = parseBibleMetadata(c.annotation.metadata);
-      const url = meta ? buildLetsBibleUrl(meta) : null;
-      if (!meta || !url) continue;
-      pills.push({ kind: 'BIBLE', key: c.key, ref: formatBibleRef(meta), url });
+      if (!meta || !buildLetsBibleUrl(meta)) continue;
+      bibleRefs.push({ key: c.key, meta });
       seen.add(c.key);
     } else if (c.annotation.kind === 'KEYWORD') {
       // Part of a passage is only how it was misheard: "halagos".
@@ -298,6 +322,20 @@ function indexParagraph(paragraph: TranscriptParagraph): {
       seen.add(c.key);
     }
   }
+  // Scripture leads the rail, then keywords.
+  pills.unshift(
+    ...groupBibleRefs(bibleRefs).map((runs): Pill => ({
+      kind: 'BIBLE',
+      key: runs[0]?.keys[0] ?? '',
+      links: runs.flatMap(({ meta, keys }, i) => {
+        const url = buildLetsBibleUrl(meta);
+        if (!url) return [];
+        const ref = formatBibleRef(meta);
+        const text = i === 0 ? ref : formatVerseRange(meta);
+        return { meta, ref, text, url, keys };
+      }),
+    })),
+  );
 
   // A passage in its own letters can't be cut where another annotation starts:
   // it's all in the Bible quotation it belongs to, or in a keyword of its own.
@@ -329,6 +367,211 @@ function indexParagraph(paragraph: TranscriptParagraph): {
   }
 
   return { outline, chunks, pills, originals };
+}
+
+// Index every paragraph, moving scripture that the pills above already show
+// from `pills` to `repeats`.
+function indexParagraphs(
+  paragraphs: ReadonlyArray<TranscriptParagraph>,
+): Array<IndexedParagraph> {
+  const indexed = paragraphs.map((paragraph) => {
+    const index = indexParagraph(paragraph);
+    const scripture = index.pills.filter((pill) => pill.kind === 'BIBLE');
+    return { index, scripture };
+  });
+  const kinds = findRepeats(
+    indexed.map(({ index, scripture }) => ({
+      startsSection: index.outline !== null,
+      groups: scripture.map((pill) => pill.links),
+    })),
+  );
+  return indexed.map(({ index, scripture }, p) => {
+    const kindOf = new Map<Pill, RepeatKind | undefined>(
+      scripture.map((pill, i) => [pill, kinds[p]?.[i]]),
+    );
+    const isRepeat = (pill: Pill) => (kindOf.get(pill) ?? 'new') !== 'new';
+    return {
+      ...index,
+      pills: index.pills.filter((pill) => !isRepeat(pill)),
+      repeats: scripture
+        .filter(isRepeat)
+        .map((pill) => ({ ...pill, isShort: kindOf.get(pill) === 'short' })),
+    };
+  });
+}
+
+// "3:7", when the references nearby are all for the same book. A bare "3" would say
+// nothing, so a chapter or a single-chapter book keeps its name.
+function shortText({ meta, ref }: BibleLink): string {
+  const short = formatBibleRefShort(meta);
+  return short.includes(':') ? short : ref;
+}
+
+// One scripture link, which highlights the words it stands for.
+function ScriptureLink({
+  link,
+  onHover,
+  className,
+  children,
+}: {
+  link: BibleLink;
+  onHover: (keys: ReadonlyArray<string>) => void;
+  className: string;
+  children: ReactNode;
+}) {
+  return (
+    <a
+      href={link.url}
+      target="_blank"
+      rel="noopener noreferrer"
+      aria-label={`${link.ref} on Let’s Bible (opens in a new tab)`}
+      onMouseEnter={() => onHover(link.keys)}
+      onMouseLeave={() => onHover([])}
+      onFocus={() => onHover(link.keys)}
+      onBlur={() => onHover([])}
+      className={`group/ref hover:text-primary focus-visible:text-primary ${className}`}
+    >
+      {children}
+    </a>
+  );
+}
+
+// The links of one scripture pill, without the book if `isShort`. Between them
+// they fill it, icon and padding included, so all of it can be clicked. A long
+// list ends in "+10", which opens all of it.
+function ScriptureLinks({
+  links,
+  isShort = false,
+  isPill = false,
+  onHover,
+}: {
+  links: ReadonlyArray<BibleLink>;
+  isShort?: boolean;
+  isPill?: boolean;
+  onHover: (keys: ReadonlyArray<string>) => void;
+}) {
+  const texts = links.map((link, i) =>
+    isShort && i === 0 ? shortText(link) : link.text,
+  );
+  const shown = countShown(texts);
+  const hidden = links.slice(shown);
+  return (
+    <>
+      {/* Clip, not hidden: focusing a link must not scroll it sideways. */}
+      <span className="min-w-0 overflow-clip text-ellipsis whitespace-nowrap">
+        {links.slice(0, shown).map((link, i) => (
+          <ScriptureLink
+            key={link.url}
+            link={link}
+            onHover={onHover}
+            className={`inline-block max-w-full overflow-clip pl-1 align-bottom text-ellipsis ${isPill ? 'py-0.5 first:pl-2' : 'first:pl-0'} ${
+              isPill && hidden.length === 0 ? 'last:pr-2' : ''
+            }`}
+          >
+            {i === 0 ? (
+              <IconBible
+                size={isPill ? 12 : 11}
+                aria-hidden="true"
+                className={`inline align-[-0.15em] ${isPill ? 'mr-1' : 'mr-0.5'}`}
+              />
+            ) : null}
+            <span className="group-hover/ref:underline group-focus-visible/ref:underline">
+              {texts[i]}
+            </span>
+            {i < shown - 1 ? ',' : null}
+          </ScriptureLink>
+        ))}
+      </span>
+      {hidden.length > 0 ? (
+        <MoreScripture
+          links={links}
+          hidden={hidden}
+          onHover={onHover}
+          className={isPill ? 'py-0.5 pr-2 pl-1.5' : 'pl-1'}
+        />
+      ) : null}
+    </>
+  );
+}
+
+// "+10": opens every verse of a pill that has too many to show.
+function MoreScripture({
+  links,
+  hidden,
+  onHover,
+  className,
+}: {
+  links: ReadonlyArray<BibleLink>;
+  hidden: ReadonlyArray<BibleLink>;
+  onHover: (keys: ReadonlyArray<string>) => void;
+  className: string;
+}) {
+  // A link that closes under the pointer never gets its mouseleave, so closing
+  // clears its highlight. But not one set since by a link outside the list.
+  const isHighlighting = useRef(false);
+  const first = links[0];
+  if (!first) return null;
+  // Only verses of one chapter are ever listed together.
+  const { book, chapter } = first.meta;
+  const passage = formatBibleRef({ book, chapter });
+  const highlight = () => onHover(hidden.flatMap((link) => link.keys));
+  const onListHover = (keys: ReadonlyArray<string>) => {
+    isHighlighting.current = keys.length > 0;
+    onHover(keys);
+  };
+  return (
+    <Popover.Root
+      onOpenChange={(open) => {
+        if (!open && isHighlighting.current) onListHover([]);
+      }}
+    >
+      <Popover.Trigger
+        openOnHover
+        delay={150}
+        closeDelay={100}
+        aria-label={`+${hidden.length} more from ${passage}`}
+        // A tap opens the list, and may send no leave to undo a highlight.
+        onPointerEnter={(e) => {
+          if (e.pointerType !== 'touch') highlight();
+        }}
+        onPointerLeave={() => onHover([])}
+        onFocus={(e) => {
+          // Not when focus comes back after closing the list with a click.
+          if (e.currentTarget.matches(':focus-visible')) highlight();
+        }}
+        onBlur={() => onHover([])}
+        className={`hover:text-primary focus-visible:text-primary shrink-0 cursor-pointer font-medium hover:underline focus-visible:underline ${className}`}
+      >
+        +{hidden.length}
+      </Popover.Trigger>
+      <Popover.Portal>
+        {/* Below, so it doesn't cover the words its links highlight. */}
+        <Popover.Positioner
+          side="bottom"
+          sideOffset={6}
+          collisionPadding={8}
+          className="z-50"
+        >
+          <Popover.Popup className="border-fancy-pants text-primary flex max-h-[min(24rem,var(--available-height))] w-max max-w-[min(15rem,var(--available-width))] flex-col gap-1.5 overflow-auto rounded-lg bg-white p-3 text-xs shadow-xl outline-none dark:bg-zinc-900">
+            <Popover.Title className="font-medium">{passage}</Popover.Title>
+            <ul className="-mx-1 flex flex-wrap gap-1">
+              {links.map((link) => (
+                <li key={link.url}>
+                  <ScriptureLink
+                    link={link}
+                    onHover={onListHover}
+                    className="bg-primary/5 text-primary/70 hover:bg-primary/10 dark:bg-primary/10 dark:hover:bg-primary/20 block min-w-7 rounded-md px-1.5 py-1 text-center tabular-nums focus-visible:underline"
+                  >
+                    {formatVerseRange(link.meta)}
+                  </ScriptureLink>
+                </li>
+              ))}
+            </ul>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
 }
 
 // Render a single word as the existing seek-on-click button. Lifted out so
@@ -520,6 +763,7 @@ function buildHighlightPattern(query: string | undefined): RegExp | null {
 // (potentially thousands of) word spans.
 const ParagraphView = memo(function ParagraphView({
   paragraph,
+  index,
   activeWordIndex,
   isActive,
   isFirstParagraph,
@@ -528,6 +772,7 @@ const ParagraphView = memo(function ParagraphView({
   highlightTerms,
 }: {
   paragraph: TranscriptParagraph;
+  index: IndexedParagraph;
   activeWordIndex: number;
   isActive: boolean;
   // First paragraph in the transcript. Used to suppress the section-
@@ -539,16 +784,21 @@ const ParagraphView = memo(function ParagraphView({
   highlightPattern: RegExp | null;
   highlightTerms: string[];
 }) {
-  const { outline, chunks, pills, originals } = useMemo(
-    () => indexParagraph(paragraph),
-    [paragraph],
-  );
+  const { outline, chunks, pills, repeats, originals } = index;
 
-  // Which reference pill (if any) the cursor is currently over. Drives
+  // The chunk keys of the reference link (if any) the cursor is over. Drives
   // the inline highlight across every chunk whose `key` matches —
   // covers the "reference cited twice in one paragraph" case (both
   // spans light up together) as well as the common single-span case.
-  const [hoveredPillKey, setHoveredPillKey] = useState<string | null>(null);
+  // Only good for the `index` it was set under: a link removed from under the
+  // cursor (a search narrowing the list) never gets its mouseleave.
+  const [hover, setHover] = useState<{
+    index: IndexedParagraph;
+    keys: ReadonlyArray<string>;
+  }>({ index, keys: [] });
+  const hoveredKeys = hover.index === index ? hover.keys : [];
+  const setHoveredKeys = (keys: ReadonlyArray<string>) =>
+    setHover({ index, keys });
 
   // Set of word indices that match the active search query (paragraph-
   // search results render with this populated; the normal transcript
@@ -624,7 +874,8 @@ const ParagraphView = memo(function ParagraphView({
             {formatTime(paragraph.start * 1000)}
           </button>
         </div>
-        <div>
+        {/* min-w-0, or a long pill would widen the column, not truncate. */}
+        <div className="min-w-0">
           {outlineTitle ? (
             // Heading sits inline with the timestamp (both anchored to
             // the top of the row), then the body wraps below. The
@@ -739,7 +990,7 @@ const ParagraphView = memo(function ParagraphView({
               // is plain text, which keeps long passages with dense
               // annotation from looking visually shouted at.
               const isHovered =
-                chunk.key !== null && chunk.key === hoveredPillKey;
+                chunk.key !== null && hoveredKeys.includes(chunk.key);
               const highlightClass =
                 chunk.annotation.kind === 'BIBLE'
                   ? BIBLE_HIGHLIGHT_CLASS
@@ -756,50 +1007,55 @@ const ParagraphView = memo(function ParagraphView({
                 </Fragment>
               );
             })}
+            {repeats.map((pill) => (
+              <span
+                key={pill.key}
+                className="text-primary/60 mr-1.5 inline-flex max-w-full text-[11px]"
+              >
+                <ScriptureLinks
+                  links={pill.links}
+                  isShort={pill.isShort}
+                  onHover={setHoveredKeys}
+                />
+              </span>
+            ))}
           </p>
           {pills.length > 0 ? (
-            // Reference rail. One pill per unique annotation in this
-            // paragraph. Hovering a pill highlights every chunk that
-            // shares its key in the body above; clicking opens the
+            // Reference rail. Hovering a link highlights every chunk it
+            // stands for in the body above; clicking opens the
             // canonical destination (Let’s Bible for scripture, site
             // search for keywords).
             <div className="mt-2 flex flex-wrap gap-1.5">
               {pills.map((pill) =>
                 pill.kind === 'BIBLE' ? (
-                  <a
+                  <span
                     key={pill.key}
-                    href={pill.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={`${pill.ref} on Let’s Bible (opens in a new tab)`}
-                    onMouseEnter={() => setHoveredPillKey(pill.key)}
-                    onMouseLeave={() => setHoveredPillKey(null)}
-                    onFocus={() => setHoveredPillKey(pill.key)}
-                    onBlur={() => setHoveredPillKey(null)}
-                    className="bg-primary/5 text-primary/70 hover:bg-primary/10 hover:text-primary dark:bg-primary/10 dark:hover:bg-primary/20 inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs"
+                    className="bg-primary/5 text-primary/70 hover:bg-primary/10 dark:bg-primary/10 dark:hover:bg-primary/20 inline-flex max-w-full rounded-md text-xs"
                   >
-                    <IconBible size={12} aria-hidden="true" />
-                    {pill.ref}
-                    <IconArrowUpRight
-                      size={12}
-                      aria-hidden="true"
-                      className="opacity-60"
+                    <ScriptureLinks
+                      links={pill.links}
+                      isPill
+                      onHover={setHoveredKeys}
                     />
-                  </a>
+                  </span>
                 ) : (
                   <Link
                     key={pill.key}
                     to="/search"
                     search={{ q: pill.text }}
                     aria-label={`Search "${pill.text}"`}
-                    onMouseEnter={() => setHoveredPillKey(pill.key)}
-                    onMouseLeave={() => setHoveredPillKey(null)}
-                    onFocus={() => setHoveredPillKey(pill.key)}
-                    onBlur={() => setHoveredPillKey(null)}
-                    className="bg-primary/5 text-primary/70 hover:bg-primary/10 hover:text-primary dark:bg-primary/10 dark:hover:bg-primary/20 inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs"
+                    onMouseEnter={() => setHoveredKeys([pill.key])}
+                    onMouseLeave={() => setHoveredKeys([])}
+                    onFocus={() => setHoveredKeys([pill.key])}
+                    onBlur={() => setHoveredKeys([])}
+                    className="bg-primary/5 text-primary/70 hover:bg-primary/10 hover:text-primary dark:bg-primary/10 dark:hover:bg-primary/20 inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-xs"
                   >
-                    <IconSearch size={12} aria-hidden="true" />
-                    {pill.text}
+                    <IconSearch
+                      size={12}
+                      aria-hidden="true"
+                      className="shrink-0"
+                    />
+                    <span className="truncate">{pill.text}</span>
                   </Link>
                 ),
               )}
@@ -828,6 +1084,8 @@ export function TranscriptParagraphs({
 }: Props) {
   const currentTime = useStore($currentTime);
   const containerRef = useRef<HTMLDivElement>(null);
+
+  const indexed = useMemo(() => indexParagraphs(paragraphs), [paragraphs]);
 
   // Pattern is the same for every paragraph in this render — build once.
   const highlightPattern = useMemo(
@@ -924,20 +1182,24 @@ export function TranscriptParagraphs({
             className="size-full overflow-auto py-5 pr-5 pl-2"
           >
             <div className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-3">
-              {paragraphs.map((p, pi) => (
-                <ParagraphView
-                  key={p.order}
-                  paragraph={p}
-                  activeWordIndex={
-                    pi === active.paragraphIndex ? active.wordIndex : -1
-                  }
-                  isActive={pi === active.paragraphIndex}
-                  isFirstParagraph={pi === 0}
-                  onSeek={handleSeek}
-                  highlightPattern={highlightPattern}
-                  highlightTerms={highlightTerms}
-                />
-              ))}
+              {paragraphs.map((p, pi) => {
+                const index = indexed[pi];
+                return index ? (
+                  <ParagraphView
+                    key={p.order}
+                    paragraph={p}
+                    index={index}
+                    activeWordIndex={
+                      pi === active.paragraphIndex ? active.wordIndex : -1
+                    }
+                    isActive={pi === active.paragraphIndex}
+                    isFirstParagraph={pi === 0}
+                    onSeek={handleSeek}
+                    highlightPattern={highlightPattern}
+                    highlightTerms={highlightTerms}
+                  />
+                ) : null;
+              })}
             </div>
           </div>
         </OriginalLanguageProvider>

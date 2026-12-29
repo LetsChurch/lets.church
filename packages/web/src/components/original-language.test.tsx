@@ -160,8 +160,7 @@ describe('a passage in its original language', () => {
         'en arche ain halagos',
       ),
     );
-    expect(two).toContain('John 1:1');
-    expect(two).toContain('John 1:2');
+    expect(two).toContain('John 1:1-2');
     expect(
       textOf(
         render(

@@ -3,6 +3,7 @@ import {
   type TranscriptParagraph,
   wordsJoinWithoutSpace,
 } from '@/components/transcript-paragraphs';
+import { touches, unionMeta } from '@/util/bible-ref-groups';
 import {
   type BibleMetadata,
   bibleBookOrder,
@@ -185,34 +186,6 @@ export function buildScriptureIndex(
   return groupEntries(entries);
 }
 
-// A meta is "single-chapter, verse-anchored" iff it cites at least one
-// specific verse and the range stays within one chapter. Only these can
-// participate in verse-overlap/adjacency grouping; book- or chapter-only
-// citations and cross-chapter ranges stay on their own.
-function isSingleChapterVerse(meta: BibleMetadata): boolean {
-  return (
-    meta.chapter != null &&
-    meta.verse != null &&
-    (meta.endChapter == null || meta.endChapter === meta.chapter)
-  );
-}
-
-function unionMeta(a: BibleMetadata, b: BibleMetadata): BibleMetadata {
-  // Caller guarantees both are single-chapter, same book + chapter.
-  const aStart = a.verse ?? 0;
-  const bStart = b.verse ?? 0;
-  const aEnd = a.endVerse ?? aStart;
-  const bEnd = b.endVerse ?? bStart;
-  const start = Math.min(aStart, bStart);
-  const end = Math.max(aEnd, bEnd);
-  return {
-    ...a,
-    verse: start,
-    endVerse: end > start ? end : null,
-    endChapter: null,
-  };
-}
-
 function groupEntries(
   entries: Array<ScriptureEntry>,
 ): Array<ScriptureIndexGroup> {
@@ -241,16 +214,7 @@ function groupEntries(
   };
 
   for (const entry of entries) {
-    if (
-      current &&
-      isSingleChapterVerse(current.meta) &&
-      isSingleChapterVerse(entry.meta) &&
-      current.meta.book === entry.meta.book &&
-      current.meta.chapter === entry.meta.chapter &&
-      // Overlap or adjacent (gap of zero): start ≤ current end + 1.
-      (entry.meta.verse ?? 0) <=
-        (current.meta.endVerse ?? current.meta.verse ?? 0) + 1
-    ) {
+    if (current && touches(current.meta, entry.meta)) {
       current.meta = unionMeta(current.meta, entry.meta);
       current.occurrences.push(...entry.occurrences);
       current.entryCount += 1;
