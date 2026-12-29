@@ -274,6 +274,10 @@ services:
       ANNOTATE_STRATEGY: ${ANNOTATE_STRATEGY:-windows}
       OPENROUTER_ANNOTATE_FALLBACK_MODEL: ${OPENROUTER_ANNOTATE_FALLBACK_MODEL:-anthropic/claude-haiku-4-5}
       OPENROUTER_SUMMARY_FALLBACK_MODEL: ${OPENROUTER_SUMMARY_FALLBACK_MODEL:-anthropic/claude-haiku-4-5}
+      # Hosted browser for approval research; unset means web search only.
+      BROWSER_PROVIDER: ${BROWSER_PROVIDER:-kernel}
+      KERNEL_API_KEY: ${KERNEL_API_KEY:-}
+      APPROVAL_RESEARCH_MODEL: ${APPROVAL_RESEARCH_MODEL:-openai/gpt-6-luna}
       <<: [*app-env, *s3-ingest-env, *s3-public-env, *s3-backup-env, *mux-env]
     volumes:
       - ./pnpm-workspace.yaml:/usr/src/app/pnpm-workspace.yaml

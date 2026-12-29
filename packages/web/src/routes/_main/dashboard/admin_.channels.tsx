@@ -1,5 +1,6 @@
 import {
   IconCheck,
+  IconFileSearch,
   IconSearch,
   IconShield,
   IconMicrophone,
@@ -17,6 +18,10 @@ import {
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import { useDeferredValue, useState } from 'react';
 
+import {
+  ApprovalResearchModal,
+  type ApprovalResearchSubject,
+} from '@/components/approval-research-modal';
 import { DeleteChannelModal } from '@/components/delete-channel-modal';
 import {
   ActionIcon,
@@ -94,6 +99,8 @@ function ChannelApprovalsPage() {
   const navigate = Route.useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [researchSubject, setResearchSubject] =
+    useState<ApprovalResearchSubject | null>(null);
   const [debouncedSearch] = useDebouncedValue(searchQuery, 300);
   const [
     deleteModalOpened,
@@ -451,6 +458,23 @@ function ChannelApprovalsPage() {
                       </Table.Td>
                       <Table.Td>
                         <div className="flex flex-wrap items-center justify-start gap-2.5">
+                          <Tooltip label="Approval research">
+                            <ActionIcon
+                              color="blue"
+                              variant="light"
+                              size="sm"
+                              onClick={() =>
+                                setResearchSubject({
+                                  kind: 'channel',
+                                  id: channel.id,
+                                  name: channel.name,
+                                })
+                              }
+                              aria-label={`Approval research for ${channel.name}`}
+                            >
+                              <IconFileSearch size={14} />
+                            </ActionIcon>
+                          </Tooltip>
                           {!channel.approvedAt ? (
                             <ActionIcon
                               color="green"
@@ -563,6 +587,11 @@ function ChannelApprovalsPage() {
           </Tabs.Panel>
         </Tabs>
       </div>
+
+      <ApprovalResearchModal
+        subject={researchSubject}
+        onClose={() => setResearchSubject(null)}
+      />
 
       {channelToDelete ? (
         <DeleteChannelModal

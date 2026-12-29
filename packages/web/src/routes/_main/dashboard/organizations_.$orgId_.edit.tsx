@@ -5,6 +5,7 @@ import {
 } from '@tanstack/react-query';
 import { createFileRoute, redirect, useRouter } from '@tanstack/react-router';
 
+import { SocialLinkFields } from '@/components/social-link-fields';
 import { Button, LoadingOverlay, Title } from '@/components/ui';
 import { useAppForm } from '@/components/ui/form';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
@@ -187,105 +188,7 @@ function OrganizationEditPage() {
               Social Media Links
             </Title>
 
-            <form.AppField name="facebookUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="Facebook URL"
-                  placeholder="https://facebook.com/yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="instagramUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="Instagram URL"
-                  placeholder="https://instagram.com/yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="xUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="X (Twitter) URL"
-                  placeholder="https://x.com/yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="youtubeUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="YouTube URL"
-                  placeholder="https://youtube.com/@yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="tiktokUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="TikTok URL"
-                  placeholder="https://tiktok.com/@yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="linkedinUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="LinkedIn URL"
-                  placeholder="https://linkedin.com/company/yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="threadsUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="Threads URL"
-                  placeholder="https://threads.net/@yourorg"
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="applePodcastsUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="Apple Podcasts URL"
-                  placeholder="https://podcasts.apple.com/..."
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="spotifyUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="Spotify URL"
-                  placeholder="https://open.spotify.com/..."
-                  type="url"
-                />
-              )}
-            </form.AppField>
-
-            <form.AppField name="rssUrl">
-              {(field) => (
-                <field.TextInputField
-                  label="RSS Feed URL"
-                  placeholder="https://yourorg.com/feed.xml"
-                  type="url"
-                />
-              )}
-            </form.AppField>
+            <SocialLinkFields form={form} account="yourorg" />
 
             <div className="mt-4 flex flex-wrap items-center justify-end gap-4">
               <form.Subscribe selector={(state) => state.isDirty}>

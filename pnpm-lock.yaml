@@ -682,6 +682,9 @@ importers:
 
   packages/temporal:
     dependencies:
+      '@ai-sdk/openai':
+        specifier: ^4.0.42
+        version: 4.0.42(zod@4.6.7)
       '@letschurch/db':
         specifier: workspace:*
         version: link:../db
@@ -700,6 +703,9 @@ importers:
       '@node-rs/xxhash':
         specifier: ^1.7.6
         version: 1.7.6
+      '@onkernel/sdk':
+        specifier: ^0.166.0
+        version: 0.166.0
       '@rowanmanning/feed-parser':
         specifier: ^2.1.1
         version: 2.1.1
@@ -718,6 +724,9 @@ importers:
       '@tokenizer/s3':
         specifier: ^1.0.1
         version: 1.0.1(@aws-sdk/client-s3@3.1153.0)(@aws-sdk/credential-providers@3.948.0)
+      ai:
+        specifier: ^7.0.66
+        version: 7.0.66(zod@4.6.7)
       bible-passage-reference-parser:
         specifier: ^4.0.0
         version: 4.0.0
@@ -3073,6 +3082,14 @@ packages:
 
   '@one-ini/wasm@0.1.1':
     resolution: {integrity: sha512-XuySG1E38YScSJoMlqovLru4KTUNSjgVTIjyh7qMX6aNN5HY5Ct5LhRJdxO79JtTzKfzV/bnWpz+zquYrISsvw==}
+
+  '@onkernel/sdk@0.166.0':
+    resolution: {integrity: sha512-rEh5Ks7K9nvfNxC1s1xr5AM05IxgY1Uq53aJVs0Dozj5rMWjNKho+hTzDCgDagJhsS9I+IW0aOMvOZIVukWKeQ==}
+    peerDependencies:
+      '@aws-sdk/client-sts': '>=3.935.0'
+    peerDependenciesMeta:
+      '@aws-sdk/client-sts':
+        optional: true
 
   '@oozcitak/dom@2.0.2':
     resolution: {integrity: sha512-GjpKhkSYC3Mj4+lfwEyI1dqnsKTgwGy48ytZEhm4A/xnH/8z9M3ZVXKr/YGQi3uCLs1AEBS+x5T2JPiueEDW8w==}
@@ -13555,6 +13572,8 @@ snapshots:
       fastq: 1.19.1
 
   '@one-ini/wasm@0.1.1': {}
+
+  '@onkernel/sdk@0.166.0': {}
 
   '@oozcitak/dom@2.0.2':
     dependencies:

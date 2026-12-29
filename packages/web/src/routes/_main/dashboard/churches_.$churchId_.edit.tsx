@@ -8,6 +8,7 @@ import { createFileRoute, redirect, useRouter } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 
 import { AddressFields } from '@/components/address-fields';
+import { SocialLinkFields } from '@/components/social-link-fields';
 import {
   ActionIcon,
   Button,
@@ -343,105 +344,7 @@ function ChurchEditPage() {
                 </Title>
 
                 <div className="grid grid-cols-2 gap-4">
-                  <form.AppField name="facebookUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="Facebook URL"
-                        placeholder="https://facebook.com/yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="instagramUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="Instagram URL"
-                        placeholder="https://instagram.com/yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="xUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="X (Twitter) URL"
-                        placeholder="https://x.com/yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="youtubeUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="YouTube URL"
-                        placeholder="https://youtube.com/@yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="tiktokUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="TikTok URL"
-                        placeholder="https://tiktok.com/@yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="linkedinUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="LinkedIn URL"
-                        placeholder="https://linkedin.com/company/yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="threadsUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="Threads URL"
-                        placeholder="https://threads.net/@yourchurch"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="applePodcastsUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="Apple Podcasts URL"
-                        placeholder="https://podcasts.apple.com/..."
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="spotifyUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="Spotify URL"
-                        placeholder="https://open.spotify.com/..."
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
-
-                  <form.AppField name="rssUrl">
-                    {(field) => (
-                      <field.TextInputField
-                        label="RSS Feed URL"
-                        placeholder="https://yourchurch.com/feed.xml"
-                        type="url"
-                      />
-                    )}
-                  </form.AppField>
+                  <SocialLinkFields form={form} account="yourchurch" />
                 </div>
               </div>
             </form>

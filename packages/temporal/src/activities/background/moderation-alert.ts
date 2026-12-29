@@ -52,7 +52,7 @@ const IMAGE_TYPE_LABELS: Record<string, string> = {
 };
 
 /** One line, so an upload's title can't add headers or fake lines. */
-function oneLine(value: string, max: number): string {
+export function oneLine(value: string, max: number): string {
   const flat = value.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
 }
@@ -68,7 +68,7 @@ export function defangLinks(text: string): string {
     .replace(/([a-z0-9-])\.(?=[a-z][a-z0-9-]+\b)/gi, '$1[.]');
 }
 
-function percent(value: number): string {
+export function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 

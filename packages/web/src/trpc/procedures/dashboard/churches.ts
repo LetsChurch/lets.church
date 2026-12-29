@@ -1,4 +1,5 @@
 import {
+  ApprovalRequest,
   db,
   Organization,
   OrganizationAddress,
@@ -9,14 +10,9 @@ import {
   OrganizationTagInstance,
 } from '@letschurch/db';
 import { PART_SIZE } from '@letschurch/s3';
-import { BACKGROUND_QUEUE, PRIORITY_USER } from '@letschurch/temporal/queues';
-import { staticMeta } from '@letschurch/temporal/util/dashboard-links';
-import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { TRPCError } from '@trpc/server';
 import { and, eq, inArray } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
-import { stripIndent } from 'proper-tags';
-import { z } from 'zod';
 
 import {
   OrganizationMembershipError,
@@ -46,14 +42,13 @@ import {
   completeMultipartMediaUpload,
   geocodeOrganization,
   handleMultipartMediaUpload,
-  startBackground,
 } from '@/temporal';
+import { enforceCreationLimit, requestApproval } from '@/util/approval-request';
 import {
   mantineAvatarLg2x,
   mantineAvatarSm2x,
   mantineAvatarXl2x,
 } from '@/util/avatar-sizes';
-import { creatorEmailLabel } from '@/util/creator-email';
 import { enforceImageUploadLimit } from '@/util/image-upload-rate-limit';
 import logger from '@/util/logger';
 import { multipartKeyTargetId } from '@/util/media-multipart';
@@ -67,94 +62,6 @@ import { authProcedure, participationProcedure, router } from '../../trpc';
 const moduleLogger = logger.child({
   module: 'trpc/procedures/dashboard/churches',
 });
-
-const { ADMIN_EMAIL, WEB_URL } = z
-  .object({
-    ADMIN_EMAIL: z.email(),
-    WEB_URL: z.url(),
-  })
-  .parse(process.env);
-
-/**
- * Tell the site admin that a newly created organization is waiting for
- * approval. Mirrors the channel approval request email.
- */
-async function sendOrganizationApprovalRequestEmail(
-  appUserId: string,
-  organization: {
-    id: string;
-    name: string;
-    slug: string;
-    websiteUrl: string | null;
-    primaryEmail: string | null;
-  },
-) {
-  const user = await db.query.AppUser.findFirst({
-    where: (t, { eq }) => eq(t.id, appUserId),
-    columns: {
-      username: true,
-      fullName: true,
-    },
-    with: {
-      emails: {
-        columns: { email: true, verifiedAt: true },
-      },
-    },
-  });
-
-  const creator = user?.fullName || user?.username || 'Unknown';
-  const creatorEmail = creatorEmailLabel(user?.emails);
-  const approvalUrl = `${WEB_URL}/dashboard/admin/organizations?filter=pending`;
-  const safeApprovalUrl = sanitizeForHtml(approvalUrl);
-
-  const subject = `New Organization Approval Request: ${organization.name}`;
-  const text = stripIndent`
-    A new organization has been created and is pending approval.
-
-    Organization Name: ${organization.name}
-    Organization Slug: ${organization.slug}
-    ${organization.websiteUrl ? `Website: ${organization.websiteUrl}` : ''}
-    ${organization.primaryEmail ? `Organization Email: ${organization.primaryEmail}` : ''}
-    Creator: ${creator}
-    ${creatorEmail ? `Creator Email: ${creatorEmail}` : ''}
-
-    Please visit ${approvalUrl} to review and approve this organization.
-  `;
-  const html = emailHtml(
-    'New Organization Approval Request',
-    stripIndent`
-      A new organization has been created and is pending approval.
-
-      <b>Organization Name:</b> ${sanitizeForHtml(organization.name)}<br>
-      <b>Organization Slug:</b> ${sanitizeForHtml(organization.slug)}<br>
-      ${organization.websiteUrl ? `<b>Website:</b> ${sanitizeForHtml(organization.websiteUrl)}<br>` : ''}
-      ${organization.primaryEmail ? `<b>Organization Email:</b> ${sanitizeForHtml(organization.primaryEmail)}<br>` : ''}
-      <b>Creator:</b> ${sanitizeForHtml(creator)}<br>
-      ${creatorEmail ? `<b>Creator Email:</b> ${sanitizeForHtml(creatorEmail)}<br>` : ''}
-
-      Please <a href="${safeApprovalUrl}">click here</a> to review and approve this organization.
-
-      Alternatively, visit: ${safeApprovalUrl}
-    `,
-  ).html;
-
-  await startBackground('sendEmailWorkflow', {
-    ...staticMeta({ summary: 'Organization approval request email' }),
-    args: [
-      {
-        from: 'hello@lets.church',
-        to: ADMIN_EMAIL,
-        subject,
-        text,
-        html,
-      },
-    ],
-    workflowId: `organization-approval:${organization.id}`,
-    taskQueue: BACKGROUND_QUEUE,
-    priority: { priorityKey: PRIORITY_USER },
-    retry: { maximumAttempts: 5 },
-  });
-}
 
 const churchProcedure = authProcedure
   .input(churchQuerySchema)
@@ -258,6 +165,8 @@ export const churchRouter = router({
         'Creating church',
       );
 
+      await enforceCreationLimit(ctx);
+
       const slug = input.slug || slugify(input.name);
 
       // Get the tag slugs from the single tags array
@@ -280,6 +189,16 @@ export const churchRouter = router({
               description: input.description || null,
               type: 'CHURCH',
               websiteUrl: input.websiteUrl || null,
+              facebookUrl: input.facebookUrl || null,
+              instagramUrl: input.instagramUrl || null,
+              xUrl: input.xUrl || null,
+              youtubeUrl: input.youtubeUrl || null,
+              tiktokUrl: input.tiktokUrl || null,
+              linkedinUrl: input.linkedinUrl || null,
+              threadsUrl: input.threadsUrl || null,
+              applePodcastsUrl: input.applePodcastsUrl || null,
+              spotifyUrl: input.spotifyUrl || null,
+              rssUrl: input.rssUrl || null,
               primaryEmail: input.primaryEmail || null,
               primaryPhoneNumber: input.primaryPhoneNumber || null,
               automaticallyApproveOrganizationAssociations: false,
@@ -345,6 +264,12 @@ export const churchRouter = router({
             );
           }
 
+          await tx.insert(ApprovalRequest).values({
+            organizationId: newChurch.id,
+            creatorId: ctx.session.appUserId,
+            reviewerNotes: input.reviewerNotes || null,
+          });
+
           return newChurch;
         });
       } catch (error) {
@@ -383,31 +308,7 @@ export const churchRouter = router({
       // never reach lc_organizations).
       await reindexOrganizations([church.id]);
 
-      try {
-        await sendOrganizationApprovalRequestEmail(
-          ctx.session.appUserId,
-          church,
-        );
-        moduleLogger.info(
-          {
-            appUserId: ctx.session.appUserId,
-            organizationId: church.id,
-          },
-          'Organization approval request email workflow started',
-        );
-      } catch (error) {
-        // Log but don't fail church creation if the email fails
-        moduleLogger.error(
-          {
-            appUserId: ctx.session.appUserId,
-            organizationId: church.id,
-            context: {
-              error: error instanceof Error ? error.message : String(error),
-            },
-          },
-          'Failed to send organization approval request email',
-        );
-      }
+      await requestApproval({ kind: 'organization', id: church.id });
 
       if (input.addresses && input.addresses.length > 0) {
         try {

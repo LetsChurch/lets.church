@@ -5,6 +5,9 @@ export const PROBE_QUEUE = 'probe';
 // Long-running cross-location object copies (storage moves/rebalances), kept
 // off BACKGROUND_QUEUE so they can't starve its small activity-slot budget.
 export const STORAGE_QUEUE = 'storage';
+// Web research takes minutes and waits on others' servers; kept off
+// BACKGROUND_QUEUE so new channels can't hold up emails in its few slots.
+export const RESEARCH_QUEUE = 'research';
 export const TRANSCODE_QUEUE = 'transcode';
 export const TRANSCRIBE_QUEUE = 'transcribe';
 

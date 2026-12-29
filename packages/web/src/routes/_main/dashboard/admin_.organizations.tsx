@@ -1,5 +1,6 @@
 import {
   IconCheck,
+  IconFileSearch,
   IconMapPin,
   IconRefresh,
   IconTrash,
@@ -13,6 +14,10 @@ import {
 import { createFileRoute, Link, redirect } from '@tanstack/react-router';
 import { useDeferredValue, useState } from 'react';
 
+import {
+  ApprovalResearchModal,
+  type ApprovalResearchSubject,
+} from '@/components/approval-research-modal';
 import { DeleteOrganizationModal } from '@/components/delete-organization-modal';
 import {
   ActionIcon,
@@ -122,6 +127,8 @@ function OrganizationsAdminPage() {
   const navigate = Route.useNavigate();
 
   const [searchQuery, setSearchQuery] = useState('');
+  const [researchSubject, setResearchSubject] =
+    useState<ApprovalResearchSubject | null>(null);
   const [debouncedSearch] = useDebouncedValue(searchQuery, 300);
   const [
     deleteModalOpened,
@@ -491,6 +498,23 @@ function OrganizationsAdminPage() {
                         </Table.Td>
                         <Table.Td>
                           <div className="flex flex-wrap items-center justify-start gap-2.5">
+                            <Tooltip label="Approval research">
+                              <ActionIcon
+                                color="blue"
+                                variant="light"
+                                size="sm"
+                                onClick={() =>
+                                  setResearchSubject({
+                                    kind: 'organization',
+                                    id: org.id,
+                                    name: org.name,
+                                  })
+                                }
+                                aria-label={`Approval research for ${org.name}`}
+                              >
+                                <IconFileSearch size={14} />
+                              </ActionIcon>
+                            </Tooltip>
                             {!org.approvedAt ? (
                               <Tooltip label="Approve organization">
                                 <ActionIcon
@@ -562,6 +586,11 @@ function OrganizationsAdminPage() {
           </Tabs.Panel>
         </Tabs>
       </div>
+
+      <ApprovalResearchModal
+        subject={researchSubject}
+        onClose={() => setResearchSubject(null)}
+      />
 
       {organizationToDelete ? (
         <DeleteOrganizationModal

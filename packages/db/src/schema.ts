@@ -190,6 +190,14 @@ export const UploadModerationStatus = pgEnum('upload_moderation_status', [
   'ACTIONED',
 ]);
 
+// The background check on a new channel or organization
+// (docs/approval-research.md).
+export const ApprovalResearchStatus = pgEnum('approval_research_status', [
+  'PENDING',
+  'COMPLETE',
+  'FAILED',
+]);
+
 // Whether followers have been told about an upload (docs/notifications.md).
 // SUPPRESSED: never announce it (backdated uploads, and everything that
 // existed before notifications did).
@@ -2584,6 +2592,70 @@ export const CommentModeration = pgTable(
     comment_moderation_status_screened_at_idx: index(
       'comment_moderation_status_screened_at_idx',
     ).on(CommentModeration.status, CommentModeration.screenedAt),
+  }),
+);
+
+// What an admin has to go on when approving a channel or organization: the
+// creator's private notes and the background research
+// (docs/approval-research.md). Exactly one owner is set. Kept off the owner's
+// own row, which public queries read. Owners created before this existed have
+// no row until an admin runs the research.
+export const ApprovalRequest = pgTable(
+  'approval_request',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    channelId: uuid('channel_id').unique('approval_request_channel_id_key'),
+    organizationId: uuid('organization_id').unique(
+      'approval_request_organization_id_key',
+    ),
+    // Who sent it in. They can leave the channel or church while it waits.
+    creatorId: uuid('creator_id'),
+    // Shown only to site admins (and given to the research agent).
+    reviewerNotes: text('reviewer_notes'),
+    researchStatus: ApprovalResearchStatus('research_status')
+      .notNull()
+      .default('PENDING'),
+    // Parse with approvalReportSchema / approvalChecksSchema
+    // (@letschurch/temporal/util/approval-report).
+    report: jsonb('report').$type<unknown>(),
+    checks: jsonb('checks').$type<unknown>(),
+    // Approval question id -> probability, from Jev.
+    screen: jsonb('screen').$type<Record<string, number>>(),
+    researchModel: text('research_model'),
+    // Which hosted browser read the pages; null when none was available.
+    browserProvider: text('browser_provider'),
+    researchedAt: timestamp('researched_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 })
+      .notNull()
+      .$onUpdate(() => new Date()),
+  },
+  (ApprovalRequest) => ({
+    approval_request_channel_fkey: foreignKey({
+      name: 'approval_request_channel_fkey',
+      columns: [ApprovalRequest.channelId],
+      foreignColumns: [Channel.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    approval_request_organization_fkey: foreignKey({
+      name: 'approval_request_organization_fkey',
+      columns: [ApprovalRequest.organizationId],
+      foreignColumns: [Organization.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    approval_request_creator_fkey: foreignKey({
+      name: 'approval_request_creator_fkey',
+      columns: [ApprovalRequest.creatorId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    approval_request_one_owner: check(
+      'approval_request_one_owner',
+      sql`num_nonnulls(${ApprovalRequest.channelId}, ${ApprovalRequest.organizationId}) = 1`,
+    ),
   }),
 );
 

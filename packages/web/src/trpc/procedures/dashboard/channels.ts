@@ -1,4 +1,5 @@
 import {
+  ApprovalRequest,
   Channel,
   ChannelInvitation,
   ChannelMembership,
@@ -28,7 +29,6 @@ import {
   staticMeta,
   uploadDashboardLinks,
 } from '@letschurch/temporal/util/dashboard-links';
-import { emailHtml, sanitizeForHtml } from '@letschurch/temporal/util/email';
 import { storedProbeHasAudio } from '@letschurch/temporal/util/zod';
 import {
   makeReprocessUploadWorkflowId,
@@ -52,7 +52,6 @@ import {
   sql,
 } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
-import { stripIndent } from 'proper-tags';
 import sanitizeFilename from 'sanitize-filename';
 import { z } from 'zod';
 
@@ -132,12 +131,12 @@ import {
   triggerBulkMediaImport,
   triggerFeedImport,
 } from '@/temporal';
+import { enforceCreationLimit, requestApproval } from '@/util/approval-request';
 import {
   mantineAvatarLg2x,
   mantineAvatarSm2x,
   mantineAvatarXl2x,
 } from '@/util/avatar-sizes';
-import { creatorEmailLabel } from '@/util/creator-email';
 import { coverImageFull, thumbnailMedium } from '@/util/image-sizes';
 import { enforceImageUploadLimit } from '@/util/image-upload-rate-limit';
 import logger from '@/util/logger';
@@ -482,13 +481,6 @@ function generatedThumbnailPath(uploadId: string, index: number) {
   return `${uploadId}/screenshot_v1_${String(index).padStart(3, '0')}.jpg`;
 }
 
-const { ADMIN_EMAIL, WEB_URL } = z
-  .object({
-    ADMIN_EMAIL: z.email(),
-    WEB_URL: z.url(),
-  })
-  .parse(process.env);
-
 const channelProcedure = authProcedure
   .input(channelQuerySchema)
   .use(async ({ ctx, input, next }) => {
@@ -820,6 +812,8 @@ export const channelRouter = router({
         'Creating channel',
       );
 
+      await enforceCreationLimit(ctx);
+
       try {
         const slug = input.slug || slugify(input.name);
 
@@ -831,6 +825,17 @@ export const channelRouter = router({
               slug,
               description: input.description || null,
               visibility: input.visibility,
+              websiteUrl: input.websiteUrl || null,
+              facebookUrl: input.facebookUrl || null,
+              instagramUrl: input.instagramUrl || null,
+              xUrl: input.xUrl || null,
+              youtubeUrl: input.youtubeUrl || null,
+              tiktokUrl: input.tiktokUrl || null,
+              linkedinUrl: input.linkedinUrl || null,
+              threadsUrl: input.threadsUrl || null,
+              applePodcastsUrl: input.applePodcastsUrl || null,
+              spotifyUrl: input.spotifyUrl || null,
+              rssUrl: input.rssUrl || null,
               updatedAt: new Date(),
             })
             .returning({
@@ -853,6 +858,12 @@ export const channelRouter = router({
             updatedAt: new Date(),
           });
 
+          await tx.insert(ApprovalRequest).values({
+            channelId: newChannel.id,
+            creatorId: ctx.session.appUserId,
+            reviewerNotes: input.reviewerNotes || null,
+          });
+
           return newChannel;
         });
 
@@ -866,92 +877,7 @@ export const channelRouter = router({
 
         await syncChannelSearch(channel.id);
 
-        // Send admin notification email
-        try {
-          const user = await db.query.AppUser.findFirst({
-            where: (t, { eq }) => eq(t.id, ctx.session.appUserId),
-            columns: {
-              username: true,
-              fullName: true,
-            },
-            with: {
-              emails: {
-                columns: { email: true, verifiedAt: true },
-              },
-            },
-          });
-
-          const creatorEmail = creatorEmailLabel(user?.emails);
-
-          const approvalUrl = `${WEB_URL}/dashboard/admin/channels?filter=pending`;
-          const subject = `New Channel Approval Request: ${channel.name}`;
-          const text = stripIndent`
-            A new channel has been created and is pending approval.
-
-            Channel Name: ${channel.name}
-            Channel Slug: ${channel.slug}
-            Creator: ${user?.fullName || user?.username || 'Unknown'}
-            ${creatorEmail ? `Creator Email: ${creatorEmail}` : ''}
-
-            Please visit ${approvalUrl} to review and approve this channel.
-          `;
-          const html = emailHtml(
-            'New Channel Approval Request',
-            stripIndent`
-              A new channel has been created and is pending approval.
-
-              <b>Channel Name:</b> ${sanitizeForHtml(channel.name)}<br>
-              <b>Channel Slug:</b> ${sanitizeForHtml(channel.slug)}<br>
-              <b>Creator:</b> ${sanitizeForHtml(user?.fullName || user?.username || 'Unknown')}<br>
-              ${creatorEmail ? `<b>Creator Email:</b> ${sanitizeForHtml(creatorEmail)}<br>` : ''}
-
-              Please <a href="${approvalUrl}">click here</a> to review and approve this channel.
-
-              Alternatively, visit: ${approvalUrl}
-            `,
-          ).html;
-
-          await startBackground('sendEmailWorkflow', {
-            ...staticMeta({ summary: 'Channel approval request email' }),
-            args: [
-              {
-                from: 'hello@lets.church',
-                to: ADMIN_EMAIL,
-                subject,
-                text,
-                html,
-              },
-            ],
-            workflowId: `channel-approval:${channel.id}:${Date.now()}`,
-            taskQueue: BACKGROUND_QUEUE,
-            priority: { priorityKey: PRIORITY_USER },
-            retry: { maximumAttempts: 5 },
-          });
-
-          moduleLogger.info(
-            {
-              channelId: channel.id,
-              context: {
-                adminEmail: ADMIN_EMAIL,
-              },
-            },
-            'Admin notification email workflow started',
-          );
-        } catch (emailError) {
-          // Log but don't fail the channel creation if email fails
-          moduleLogger.error(
-            {
-              channelId: channel.id,
-              context: {
-                error:
-                  emailError instanceof Error
-                    ? emailError.message
-                    : String(emailError),
-              },
-            },
-            'Failed to send admin notification email',
-          );
-        }
+        await requestApproval({ kind: 'channel', id: channel.id });
 
         return channel;
       } catch (error) {

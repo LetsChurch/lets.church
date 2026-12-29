@@ -100,6 +100,14 @@ export function makeModerateUploadWorkflowId(uploadRecordId: string) {
   return `moderateUpload:${uploadRecordId}`;
 }
 
+// Research on one channel or organization awaiting approval; one at a time.
+export function makeResearchApprovalWorkflowId(
+  kind: 'channel' | 'organization',
+  id: string,
+) {
+  return `researchApproval:${kind}:${id}`;
+}
+
 export function makeUploadWorkflowId(s3UploadKey: string) {
   return `upload:${s3UploadKey}`;
 }

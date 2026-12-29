@@ -8,6 +8,7 @@ import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
 import { useCallback, useState } from 'react';
 
 import { AddressFields } from '@/components/address-fields';
+import { ApprovalFields } from '@/components/approval-fields';
 import {
   ActionIcon,
   Button,
@@ -169,6 +170,17 @@ function CreateChurchPage() {
       slug: '',
       description: '',
       websiteUrl: '',
+      facebookUrl: '',
+      instagramUrl: '',
+      xUrl: '',
+      youtubeUrl: '',
+      tiktokUrl: '',
+      linkedinUrl: '',
+      threadsUrl: '',
+      applePodcastsUrl: '',
+      spotifyUrl: '',
+      rssUrl: '',
+      reviewerNotes: '',
       primaryEmail: '',
       primaryPhoneNumber: '',
       tags: [] as string[],
@@ -277,6 +289,8 @@ function CreateChurchPage() {
                 </form.AppField>
 
                 <AddressFields form={form} />
+
+                <ApprovalFields form={form} subject="church" />
               </div>
             </form>
           </div>
@@ -366,16 +380,6 @@ function CreateChurchPage() {
 
             {/* Contact Information */}
             <div className="flex flex-col gap-4">
-              <form.AppField name="websiteUrl">
-                {(field) => (
-                  <field.TextInputField
-                    label="Website URL"
-                    placeholder="https://www.yourchurch.org"
-                    type="url"
-                  />
-                )}
-              </form.AppField>
-
               <form.AppField name="primaryEmail">
                 {(field) => (
                   <field.TextInputField

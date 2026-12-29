@@ -42,6 +42,12 @@ make a bare `fetch` to a user-influenced URL. Tools that do their own networking
 (subprocesses, headless browsers) can only be input-validated — rely on egress
 network policy for the rest.
 
+Approval research (`docs/approval-research.md`) opens links that anyone can
+submit, in a hosted browser (`createPageReader`). The browser runs on the
+vendor's network with no access to ours, never on our workers, and each URL
+still passes `assertPublicUrl` first. Redirects inside it aren't checked, so a
+provider that runs the browser on our own network would need an egress policy.
+
 Feed and batch imports (`importFeed`, CSV `bulkImportMedia`) carry URLs one step
 removed from the user: enclosure URLs and artwork come out of a feed or CSV the
 user points at. The web app never fetches any of them. The import worker reads
@@ -157,6 +163,12 @@ channel, and it isn't approved until a site admin says so. YouTube mirror
 thumbnails have their own per-user limit, and imports (`importMedia`) aren't
 limited.
 
+Creating a channel or a church starts paid research and emails the site admin
+(`docs/approval-research.md`), so the two share one limit per signed-in user
+(`enforceCreationLimit`: a burst of 10, then one every 10 minutes) under a
+shared per-IP ceiling five times that. Site admins are exempt. One run is
+capped at 16 model steps, 8 searches, 12 pages and 8 minutes.
+
 ## 7. Validate redirects against your own origin
 
 Only allow same-origin internal navigation targets. Resolve the candidate
@@ -179,7 +191,7 @@ slightly-different copy is how a fix silently regresses at one call site.
 | ---------------------------- | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | 1 — input constraints        | `z.url({ protocol: /^https?$/ })`, slug regexes, size caps                                               | request schemas (`packages/web/src/schemas/**`)                                     |
 | 2 — SSRF-safe fetch          | `assertPublicUrl`, `safeFetch`                                                                           | `packages/temporal/src/util/import/safe-url.ts`                                     |
-| 3 — output encoding          | `escapeHtml`                                                                                             | `packages/web/src/util/html-escape.ts`                                              |
+| 3 — output encoding          | `escapeHtml`                                                                                             | `packages/util/src/html-escape.ts`                                                  |
 | 3 — search snippets (HTML)   | `mergeParagraphSnippets(hit, escapeHtml)` (OpenSearch escapes only what it highlights)                   | `packages/opensearch/src/media-search.ts`                                           |
 | 3 — URL scheme allow-list    | `isSafeUrl`, `safeHttpHref`                                                                              | `packages/web/src/util/safe-url.ts`                                                 |
 | 4 — read/write authorization | `isChannelRoutable`, `canViewMedia`, `canViewMediaById`, `getMemberChannelIds`                           | `packages/web/src/util/media-visibility.ts`                                         |

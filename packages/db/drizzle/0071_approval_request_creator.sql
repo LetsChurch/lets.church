@@ -1,0 +1,2 @@
+ALTER TABLE "approval_request" ADD COLUMN "creator_id" uuid;--> statement-breakpoint
+ALTER TABLE "approval_request" ADD CONSTRAINT "approval_request_creator_fkey" FOREIGN KEY ("creator_id") REFERENCES "public"."app_user"("id") ON DELETE set null ON UPDATE cascade;

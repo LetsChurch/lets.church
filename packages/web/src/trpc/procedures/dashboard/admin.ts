@@ -171,6 +171,7 @@ import {
 } from '../../speaker-labeling/queue';
 import { authProcedure, router } from '../../trpc';
 import { newsletterListsRouter } from '../newsletter-lists';
+import { adminApprovalsRouter } from './admin-approvals';
 import { adminBackfillAnnotationsRouter } from './admin-backfill-annotations';
 import { adminLinkSuggestionsRouter } from './admin-link-suggestions';
 import { adminModerationRouter } from './admin-moderation';
@@ -5215,6 +5216,7 @@ export const adminRouter = router({
   storage: adminStorageRouter,
   backfillAnnotations: adminBackfillAnnotationsRouter,
   linkSuggestions: adminLinkSuggestionsRouter,
+  approvals: adminApprovalsRouter,
   moderation: adminModerationRouter,
   retranscribe: adminRetranscribeRouter,
   transcriptSteps: adminTranscriptStepsRouter,

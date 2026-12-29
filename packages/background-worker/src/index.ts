@@ -10,6 +10,7 @@ import { client } from '@letschurch/temporal/client';
 import {
   BACKGROUND_QUEUE,
   GLACIER_QUEUE,
+  RESEARCH_QUEUE,
   STORAGE_QUEUE,
 } from '@letschurch/temporal/queues';
 import { ensureSchedules } from '@letschurch/temporal/schedules';
@@ -111,6 +112,18 @@ const storageWorker = await Worker.create({
   ),
 });
 
+// Approval research: minutes of waiting on OpenAI and a hosted browser each.
+const researchWorker = await Worker.create({
+  identity: `research-worker ${IDENTITY}`,
+  connection,
+  namespace: TEMPORAL_NAMESPACE,
+  interceptors: { activity: [compactActivityErrors] },
+  activities: { researchApproval: activities.researchApproval },
+  taskQueue: RESEARCH_QUEUE,
+  shutdownGraceTime: TEMPORAL_SHUTDOWN_GRACE_TIME as `${number}`, // TODO: fix this
+  maxConcurrentActivityTaskExecutions: 2,
+});
+
 // Reconcile the fixed app-wide schedules (idempotent; every replica runs it).
 await ensureSchedules(await client);
 
@@ -118,4 +131,5 @@ await Promise.all([
   backgroundWorker.run(),
   glacierWorker.run(),
   storageWorker.run(),
+  researchWorker.run(),
 ]);

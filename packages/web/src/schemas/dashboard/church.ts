@@ -1,6 +1,12 @@
 import { z } from 'zod';
 
 import { IncomingIdSchema } from '../common';
+import {
+  nameSchema,
+  optionalUrlSchema,
+  reviewerNotesSchema,
+  socialLinksSchema,
+} from './approval';
 
 export const churchIdSchema = IncomingIdSchema;
 
@@ -120,8 +126,8 @@ const addressSchema = z.object({
   postOfficeBoxNumber: z.string().optional(),
 });
 
-export const createChurchSchema = z.object({
-  name: z.string().min(1, 'Name is required'),
+export const createChurchSchema = socialLinksSchema.extend({
+  name: nameSchema('Name is required'),
   // Blank is allowed: the create procedure auto-generates a slug from the name
   // when none is supplied. A non-blank value must be URL-safe — the slug is
   // interpolated into hrefs (including raw map-popup HTML), so an unconstrained
@@ -136,16 +142,7 @@ export const createChurchSchema = z.object({
     .optional()
     .or(z.literal('')),
   description: z.string().optional(),
-  websiteUrl: z
-    .string()
-    .optional()
-    .refine(
-      (val) =>
-        !val ||
-        val === '' ||
-        z.url({ protocol: /^https?$/ }).safeParse(val).success,
-      'Enter the full address, starting with https://',
-    ),
+  websiteUrl: optionalUrlSchema,
   primaryEmail: z
     .string()
     .optional()
@@ -157,6 +154,7 @@ export const createChurchSchema = z.object({
   tags: z.array(z.string().trim().min(1)).optional(),
   associatedOrganizations: z.array(IncomingIdSchema).optional(),
   addresses: z.array(addressSchema).optional(),
+  reviewerNotes: reviewerNotesSchema,
 });
 
 export const updateChurchSchema = z.object({

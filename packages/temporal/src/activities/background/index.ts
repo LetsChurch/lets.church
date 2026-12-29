@@ -198,6 +198,11 @@ export {
   buildImageModerationAlertEmail,
   buildModerationAlertEmail,
 } from './moderation-alert';
+export { default as buildApprovalRequestEmail } from './approval-request-email';
+export {
+  failApprovalResearch,
+  default as researchApproval,
+} from './research-approval';
 export { suggestUploadSeries } from './suggest-upload-series';
 export {
   backUpTranscript,

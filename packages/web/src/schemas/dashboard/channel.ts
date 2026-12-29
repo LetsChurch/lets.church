@@ -10,6 +10,12 @@ import { z } from 'zod';
 
 import { spokenLanguageSchema } from '../../util/spoken-languages';
 import { IncomingIdSchema } from '../common';
+import {
+  nameSchema,
+  optionalUrlSchema,
+  reviewerNotesSchema,
+  socialLinksSchema,
+} from './approval';
 
 // Common field schemas
 export const channelIdSchema = IncomingIdSchema;
@@ -91,6 +97,10 @@ export const channelFormSchema = z.object({
 // from the name (mirrors churches). Editing keeps the slug required so an
 // existing channel's web address can't be blanked out.
 export const createChannelSchema = channelFormSchema.extend({
+  // Stricter than editing, which has to keep saving what's already there.
+  name: nameSchema('Channel name is required'),
+  websiteUrl: optionalUrlSchema,
+  ...socialLinksSchema.shape,
   slug: z
     .string()
     .trim()
@@ -100,6 +110,7 @@ export const createChannelSchema = channelFormSchema.extend({
     )
     .optional()
     .or(z.literal('')),
+  reviewerNotes: reviewerNotesSchema,
 });
 
 export const updateChannelSchema = channelFormSchema.extend({

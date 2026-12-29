@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { createFileRoute, redirect, useNavigate } from '@tanstack/react-router';
 import { useCallback, useEffect, useState } from 'react';
 
+import { ApprovalFields } from '@/components/approval-fields';
 import {
   ActionIcon,
   Button,
@@ -276,6 +277,18 @@ function CreateChannelPage() {
       slug: '',
       description: '',
       visibility: 'PUBLIC' as const,
+      websiteUrl: '',
+      facebookUrl: '',
+      instagramUrl: '',
+      xUrl: '',
+      youtubeUrl: '',
+      tiktokUrl: '',
+      linkedinUrl: '',
+      threadsUrl: '',
+      applePodcastsUrl: '',
+      spotifyUrl: '',
+      rssUrl: '',
+      reviewerNotes: '',
     },
     validators: {
       onSubmit: ({ value }) =>
@@ -421,6 +434,8 @@ function CreateChannelPage() {
                     />
                   )}
                 </form.AppField>
+
+                <ApprovalFields form={form} subject="channel" />
               </div>
             </form>
           </div>

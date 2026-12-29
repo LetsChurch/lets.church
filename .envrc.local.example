@@ -77,7 +77,8 @@ export RCLONE_CONFIG_MAPTILES_ENDPOINT=
 export RCLONE_CONFIG_MAPTILES_ACCESS_KEY_ID=
 export RCLONE_CONFIG_MAPTILES_SECRET_ACCESS_KEY=
 
-# Receives admin notifications, including uploads waiting for moderation review.
+# Receives admin notifications: channels and churches waiting for approval,
+# uploads waiting for moderation review, and so on.
 export ADMIN_EMAIL=admin@example.com
 
 # PagerDuty Events API v2 routing key (optional; unset = no PagerDuty alerts)
@@ -102,8 +103,18 @@ export POSTHOG_AI_CAPTURE_CONTENT=false
 # export OPENROUTER_SUMMARY_MODEL=openai/gpt-6-luna
 
 # Upload moderation (docs/upload-moderation-eval.md). TypeSafe's Jev screens
-# uploads against the Terms and Statement of Theology; unset skips the screen.
+# uploads against the Terms and Statement of Theology, and the web pages read by
+# approval research; unset skips the screen.
 export TYPESAFE_AI_API_KEY=
+
+# Approval research (docs/approval-research.md): looks up new channels and
+# churches before ADMIN_EMAIL is asked to approve them. Needs OPENAI_API_KEY.
+# Kernel is the hosted browser it reads pages with; create a key at
+# https://dashboard.onkernel.com. Unset, it uses web search alone.
+export KERNEL_API_KEY=
+# Optional overrides, shown with their defaults. The model must be OpenAI's.
+# export BROWSER_PROVIDER=kernel
+# export APPROVAL_RESEARCH_MODEL=openai/gpt-6-luna
 
 # Mux live streaming API token (Settings -> Access Tokens in the Mux dashboard).
 # Grant it both Mux Video AND Mux System permissions — the mux-webhooks

@@ -58,6 +58,9 @@ const env = z
     // Runs on OpenAI Flex.
     OPENROUTER_MODERATION_MODEL:
       openaiProductionModel.default('openai/gpt-6-luna'),
+    // The agent that researches new channels and organizations for the admins
+    // approving them (docs/approval-research.md). Needs OpenAI's web search.
+    APPROVAL_RESEARCH_MODEL: openaiProductionModel.default('openai/gpt-6-luna'),
     // The summary fallback remains live through OpenRouter. Separate config
     // lets operators choose a different model for the shorter summary task.
     OPENROUTER_SUMMARY_FALLBACK_MODEL: z
@@ -166,6 +169,7 @@ export function stripOpenaiPrefix(model: string): string {
 export const SUMMARY_MODEL = env.OPENROUTER_SUMMARY_MODEL;
 export const ANNOTATE_MODEL = env.OPENROUTER_ANNOTATE_MODEL;
 export const MODERATION_MODEL = env.OPENROUTER_MODERATION_MODEL;
+export const APPROVAL_RESEARCH_MODEL = env.APPROVAL_RESEARCH_MODEL;
 export const ANNOTATE_STRATEGY = env.ANNOTATE_STRATEGY;
 export type AnnotateStrategy = typeof ANNOTATE_STRATEGY;
 // The `single-call` strategy's effort; the split strategies set their own per
