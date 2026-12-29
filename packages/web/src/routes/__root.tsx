@@ -201,6 +201,19 @@ function RootComponent() {
       // Embeds are the player on other churches' sites: a fifth of all
       // replays, mostly passive listening. Not worth the replay quota.
       disable_session_recording: isEmbedRoute,
+      // Recordings show layout and clicks, not words: dashboard and admin
+      // pages hold people's names, emails and private notes.
+      session_recording: {
+        maskAllInputs: true,
+        maskTextSelector: '*',
+        // Text the selector doesn't reach: labels, alt text, and the like.
+        maskAttributeFn: (name, value) =>
+          /^(aria-(label|description|valuetext)|title|alt|placeholder|label|content)$/i.test(
+            name,
+          ) || /^(mailto|tel):/i.test(value)
+            ? '*'.repeat(value.length)
+            : value,
+      },
       before_send: (event) =>
         event && isIgnoredException(event) ? null : event,
     });
