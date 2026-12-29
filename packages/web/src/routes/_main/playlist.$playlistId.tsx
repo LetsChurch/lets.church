@@ -273,7 +273,8 @@ function RouteComponent() {
             <span className="text-zinc-400">Unlisted</span>
           ) : null}
 
-          <span className="text-zinc-400">
+          {/* Can change between the server's render and the browser's. */}
+          <span className="text-zinc-400" suppressHydrationWarning>
             Created {formatDistanceToNow(new Date(playlist.createdAt))} ago
           </span>
         </div>

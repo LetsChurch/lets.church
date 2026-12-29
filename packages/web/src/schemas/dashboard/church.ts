@@ -144,7 +144,7 @@ export const createChurchSchema = z.object({
         !val ||
         val === '' ||
         z.url({ protocol: /^https?$/ }).safeParse(val).success,
-      'Invalid URL',
+      'Enter the full address, starting with https://',
     ),
   primaryEmail: z
     .string()
@@ -171,7 +171,7 @@ export const updateChurchSchema = z.object({
         !val ||
         val === '' ||
         z.url({ protocol: /^https?$/ }).safeParse(val).success,
-      'Invalid URL',
+      'Enter the full address, starting with https://',
     ),
   primaryEmail: z
     .string()

@@ -53,8 +53,21 @@ const search = async (query: string) => {
   return $searchResults.get().toSorted();
 };
 
-describe('performSearch', () => {
-  beforeEach(resetSearch);
+// The second run is a page left open across a deploy, whose FlexSearch file is
+// gone: the search still has to find the same paragraphs.
+describe.each([
+  ['with FlexSearch', false],
+  ['when FlexSearch fails to load', true],
+])('performSearch %s', (_name, missing) => {
+  beforeEach(() => {
+    resetSearch();
+    vi.doUnmock('flexsearch');
+    if (missing) {
+      vi.doMock('flexsearch', () => {
+        throw new TypeError('Failed to fetch dynamically imported module');
+      });
+    }
+  });
 
   it.each([
     ['logos', [0]],

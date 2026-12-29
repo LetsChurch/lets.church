@@ -197,7 +197,7 @@ export function MediaInfoTabs({
         <div className="mx-5 border-t border-zinc-200 pt-[18px] pb-5 dark:border-zinc-800">
           <div className="flex items-center gap-3">
             <span className="text-primary/70 text-xs font-medium">
-              {viewCount.toLocaleString()} views
+              {viewCount.toLocaleString('en-US')} views
             </span>
             <span className="text-primary/70 text-xs font-medium">
               {/* UTC-pinned: publishedAt is a calendar date at UTC midnight. */}

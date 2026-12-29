@@ -311,7 +311,7 @@ function FacetOption({
       <span className="flex shrink-0 items-center gap-2">
         {typeof count === 'number' ? (
           <span className="text-muted text-xs tabular-nums">
-            {count.toLocaleString()}
+            {count.toLocaleString('en-US')}
           </span>
         ) : null}
         <IconCheck
@@ -586,7 +586,7 @@ export function SearchFacets({
                           // Full reference, honoring single-chapter books via the
                           // chip's `short` ("Jude 2", "John 3:16"), plus the count.
                           const fullRef = `${group.bookName} ${verse.short}`;
-                          const tip = `${fullRef} · ${verse.count.toLocaleString()} ${
+                          const tip = `${fullRef} · ${verse.count.toLocaleString('en-US')} ${
                             verse.count === 1 ? 'result' : 'results'
                           }`;
                           return (

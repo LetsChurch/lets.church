@@ -885,7 +885,7 @@ function SearchResults({ q }: { q: string }) {
               flashing the old number first reads as a glitch. */}
           {mediaCount > 0 && !digging ? (
             <p className="text-muted text-sm">
-              {mediaCount.toLocaleString()}{' '}
+              {mediaCount.toLocaleString('en-US')}{' '}
               {mediaCount === 1 ? 'result' : 'results'}
             </p>
           ) : null}

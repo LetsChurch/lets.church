@@ -96,7 +96,12 @@ export function SearchRow({
           {timestamp ? (
             <>
               <div className="size-[3px] shrink-0 rounded-xs bg-zinc-400 opacity-50" />
-              <p className="text-muted text-xs whitespace-nowrap md:text-sm">
+              {/* "3 hours ago" can change between the server's render and the
+                  browser's. */}
+              <p
+                className="text-muted text-xs whitespace-nowrap md:text-sm"
+                suppressHydrationWarning
+              >
                 {timestamp}
               </p>
             </>

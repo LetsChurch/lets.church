@@ -486,7 +486,7 @@ export function MediaActions({
             </Link>
             <div className="flex items-center gap-1 text-[10px] text-zinc-400">
               <span>
-                {channelData.subscriberCount.toLocaleString()}{' '}
+                {channelData.subscriberCount.toLocaleString('en-US')}{' '}
                 {channelData.subscriberCount === 1 ? 'follower' : 'followers'}
               </span>
               <span aria-hidden>·</span>

@@ -1,5 +1,4 @@
 import { searchTerms } from '@letschurch/util/original-words';
-import type { Document } from 'flexsearch';
 import { atom } from 'nanostores';
 import PLazy from 'p-lazy';
 
@@ -22,13 +21,58 @@ export const $searchResults = atom<number[]>([]);
 export const $isSearchActive = atom<boolean>(false);
 
 type SearchIndex = {
-  text: Document<IndexedParagraph>;
+  /** The paragraphs with a word that starts with the term. */
+  findText: (term: string) => number[];
   /** The Greek, Hebrew and Aramaic of each paragraph that has any. */
   originals: Array<{
     id: number;
     passages: Array<ReturnType<typeof searchable>>;
   }>;
 };
+
+async function buildTextSearch(
+  paragraphs: TranscriptParagraph[],
+): Promise<SearchIndex['findText']> {
+  const { Document } = await import('flexsearch');
+
+  const index = new Document<IndexedParagraph>({
+    document: {
+      id: 'id',
+      index: [
+        {
+          field: 'text',
+          tokenize: 'forward',
+        },
+      ],
+    },
+  });
+
+  paragraphs.forEach((p, i) => {
+    index.add({ id: i, text: p.text });
+  });
+
+  return (term) =>
+    index
+      .search(term, { limit: paragraphs.length })
+      .flatMap(({ result }) => result as number[]);
+}
+
+const splitWords = (text: string) =>
+  text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
+
+/** The same search without FlexSearch: slower, but needs nothing loaded. */
+function scanText(paragraphs: TranscriptParagraph[]): SearchIndex['findText'] {
+  const words = paragraphs.map((p) => splitWords(p.text));
+  return (term) => {
+    const parts = splitWords(term);
+    if (parts.length === 0) return [];
+    return words.flatMap((own, i) =>
+      parts.every((part) => own.some((word) => word.startsWith(part)))
+        ? [i]
+        : [],
+    );
+  };
+}
 
 // Lazy-loaded FlexSearch index
 let flexSearchIndexPromise: PLazy<SearchIndex> | null = null;
@@ -38,23 +82,11 @@ export function initializeSearchIndex(
 ): PLazy<SearchIndex> {
   if (!flexSearchIndexPromise) {
     flexSearchIndexPromise = PLazy.from(async () => {
-      const { Document } = await import('flexsearch');
-
-      const index = new Document<IndexedParagraph>({
-        document: {
-          id: 'id',
-          index: [
-            {
-              field: 'text',
-              tokenize: 'forward',
-            },
-          ],
-        },
-      });
-
-      paragraphs.forEach((p, i) => {
-        index.add({ id: i, text: p.text });
-      });
+      // A page left open across a deploy asks for a file that no longer exists,
+      // and reloading it would stop the sermon.
+      const findText = await buildTextSearch(paragraphs).catch(() =>
+        scanText(paragraphs),
+      );
 
       const originals = paragraphs.flatMap((p, id) => {
         const passages = [...indexOriginals(p).values()].map((o) =>
@@ -62,7 +94,7 @@ export function initializeSearchIndex(
         );
         return passages.length > 0 ? [{ id, passages }] : [];
       });
-      return { text: index, originals };
+      return { findText, originals };
     });
   }
 
@@ -78,16 +110,12 @@ export async function performSearch(
     return;
   }
 
-  const { text, originals } = await initializeSearchIndex(paragraphs);
+  const { findText, originals } = await initializeSearchIndex(paragraphs);
 
   // A paragraph has to have every word, in its text or in a passage: "John
   // logos" finds both.
   const found = searchTerms(query).map((term) => {
-    const ids = new Set(
-      text
-        .search(term, { limit: paragraphs.length })
-        .flatMap(({ result }) => result as number[]),
-    );
+    const ids = new Set(findText(term));
     for (const { id, passages } of originals) {
       if (passages.some((passage) => isTypedAs(passage, term))) ids.add(id);
     }

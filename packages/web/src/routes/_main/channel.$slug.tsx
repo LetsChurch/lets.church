@@ -533,7 +533,7 @@ function RouteComponent() {
                   ) : null}
                 </div>
                 <p className="mt-1 text-sm text-zinc-400">
-                  {channel.subscriberCount.toLocaleString()}{' '}
+                  {channel.subscriberCount.toLocaleString('en-US')}{' '}
                   {channel.subscriberCount === 1 ? 'follower' : 'followers'}
                 </p>
               </div>

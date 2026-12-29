@@ -21,7 +21,9 @@ import { useAppForm } from '@/components/ui/form';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { useAutoSlug } from '@/hooks/use-auto-slug';
 import { OrganizationAutocomplete } from '@/routes/_main/dashboard/-components/organization-autocomplete';
+import { createChurchSchema } from '@/schemas/dashboard/church';
 import { trpcClient, useTRPC } from '@/trpc/react';
+import { formErrors } from '@/util/form-errors';
 import { doMultipartUpload } from '@/util/multipart-upload';
 import { tryImageUpload } from '@/util/try-image-upload';
 
@@ -51,6 +53,34 @@ export const Route = createFileRoute('/_main/dashboard/churches_/new')({
     },
   }),
 });
+
+type FormAddress = {
+  type: 'MAILING' | 'MEETING' | 'OFFICE' | 'OTHER';
+  name: string | null;
+  streetAddress: string | null;
+  locality: string | null;
+  region: string | null;
+  postalCode: string | null;
+  country: string | null;
+  postOfficeBoxNumber: string | null;
+};
+
+// The address fields use null for blank; the API's schema wants undefined.
+function toChurchInput<T extends { addresses: FormAddress[] }>(value: T) {
+  return {
+    ...value,
+    addresses: value.addresses.map((address) => ({
+      type: address.type,
+      name: address.name ?? undefined,
+      streetAddress: address.streetAddress ?? undefined,
+      locality: address.locality ?? undefined,
+      region: address.region ?? undefined,
+      postalCode: address.postalCode ?? undefined,
+      country: address.country ?? undefined,
+      postOfficeBoxNumber: address.postOfficeBoxNumber ?? undefined,
+    })),
+  };
+}
 
 function CreateChurchPage() {
   const trpc = useTRPC();
@@ -143,33 +173,18 @@ function CreateChurchPage() {
       primaryPhoneNumber: '',
       tags: [] as string[],
       associatedOrganizations: [] as string[],
-      addresses: [] as Array<{
-        type: 'MAILING' | 'MEETING' | 'OFFICE' | 'OTHER';
-        name: string | null;
-        streetAddress: string | null;
-        locality: string | null;
-        region: string | null;
-        postalCode: string | null;
-        country: string | null;
-        postOfficeBoxNumber: string | null;
-      }>,
+      addresses: [] as FormAddress[],
+    },
+    validators: {
+      onSubmit: ({ value }) =>
+        formErrors<typeof value>(createChurchSchema, toChurchInput(value)),
     },
     onSubmit: async ({ value }) => {
-      // Transform addresses to convert null to undefined for Zod schema compatibility
-      const transformedValue = {
-        ...value,
-        addresses: value.addresses.map((address) => ({
-          type: address.type,
-          name: address.name ?? undefined,
-          streetAddress: address.streetAddress ?? undefined,
-          locality: address.locality ?? undefined,
-          region: address.region ?? undefined,
-          postalCode: address.postalCode ?? undefined,
-          country: address.country ?? undefined,
-          postOfficeBoxNumber: address.postOfficeBoxNumber ?? undefined,
-        })),
-      };
-      const church = await createMutation.mutateAsync(transformedValue);
+      // A failure is already shown by the mutation's onError.
+      const church = await createMutation
+        .mutateAsync(toChurchInput(value))
+        .catch(() => null);
+      if (!church) return;
 
       if (newAvatarFile && church.id) {
         await tryImageUpload('avatar', async () => {

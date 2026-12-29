@@ -17,7 +17,9 @@ import { Dropzone } from '@/components/ui/dropzone';
 import { useAppForm } from '@/components/ui/form';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import { useAutoSlug } from '@/hooks/use-auto-slug';
+import { createChannelSchema } from '@/schemas/dashboard/channel';
 import { trpcClient, useTRPC } from '@/trpc/react';
+import { formErrors } from '@/util/form-errors';
 import { preloadImage } from '@/util/image-preload';
 import { doMultipartUpload } from '@/util/multipart-upload';
 import { tryImageUpload } from '@/util/try-image-upload';
@@ -275,8 +277,14 @@ function CreateChannelPage() {
       description: '',
       visibility: 'PUBLIC' as const,
     },
+    validators: {
+      onSubmit: ({ value }) =>
+        formErrors<typeof value>(createChannelSchema, value),
+    },
     onSubmit: async ({ value }) => {
-      const channel = await createMutation.mutateAsync(value);
+      // A failure is already shown by the mutation's onError.
+      const channel = await createMutation.mutateAsync(value).catch(() => null);
+      if (!channel) return;
       setCreatedChannelId(channel.id);
 
       if (newAvatarFile && channel.id) {

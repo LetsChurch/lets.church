@@ -63,7 +63,12 @@ export function MediaCompactCard({
             {channelName}
           </p>
           {timestamp ? (
-            <p className="text-muted text-xs whitespace-nowrap">
+            // "3 hours ago" can change between the server's render and the
+            // browser's.
+            <p
+              className="text-muted text-xs whitespace-nowrap"
+              suppressHydrationWarning
+            >
               &middot; {timestamp}
             </p>
           ) : null}

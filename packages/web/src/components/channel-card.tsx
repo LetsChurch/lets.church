@@ -20,7 +20,7 @@ export function ChannelCard({
   const subscriberText =
     subscriberCount === 1
       ? '1 subscriber'
-      : `${subscriberCount.toLocaleString()} subscribers`;
+      : `${subscriberCount.toLocaleString('en-US')} subscribers`;
 
   return (
     <div className="group border-fancy-pants relative rounded-lg bg-white p-6 transition-all hover:shadow-lg dark:bg-zinc-900">

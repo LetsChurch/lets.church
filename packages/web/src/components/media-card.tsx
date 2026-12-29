@@ -97,7 +97,12 @@ export function MediaCard({
             {timestamp ? (
               <>
                 <div className="size-[3px] shrink-0 rounded-xs bg-zinc-400 opacity-50" />
-                <p className="text-secondary text-xs whitespace-nowrap">
+                {/* "3 hours ago" can change between the server's render and
+                    the browser's. */}
+                <p
+                  className="text-secondary text-xs whitespace-nowrap"
+                  suppressHydrationWarning
+                >
                   {timestamp}
                 </p>
               </>

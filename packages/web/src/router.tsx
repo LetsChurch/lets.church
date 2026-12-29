@@ -1,9 +1,13 @@
 import { createRouter as createTanStackRouter } from '@tanstack/react-router';
 import { setupRouterSsrQueryIntegration } from '@tanstack/react-router-ssr-query';
+import posthog from 'posthog-js';
 
 import { routeTree } from './routeTree.gen';
 import { getContext, Provider as TrpcProvider } from './trpc/react';
+import { tolerateTranslatedDom } from './util/translated-dom';
 import { trackPreviousPage } from './util/visit-origin';
+
+if (typeof window !== 'undefined') tolerateTranslatedDom(Node.prototype);
 
 declare global {
   // oxlint-disable-next-line typescript/consistent-type-definitions -- global definition
@@ -46,6 +50,10 @@ export function getRouter() {
     // _main.tsx uses <main className="overflow-y-auto"> as the scroll container, not window.
     scrollToTopSelectors: ['main.overflow-y-auto'],
     context,
+    // The router's error screen catches these, so PostHog wouldn't see them.
+    defaultOnCatch: (error) => {
+      posthog.captureException(error);
+    },
     Wrap: ({ children }) => (
       <TrpcProvider queryClient={context.queryClient}>{children}</TrpcProvider>
     ),
