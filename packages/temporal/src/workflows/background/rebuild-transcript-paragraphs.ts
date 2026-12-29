@@ -40,6 +40,7 @@ export async function rebuildTranscriptParagraphsWorkflow(
   const { changed, outdated } = await storeTranscriptParagraphs(
     uploadRecordId,
     transcriptJsonKey,
+    { regrouped: true },
   );
 
   if (!changed) {

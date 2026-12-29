@@ -112,9 +112,11 @@ import {
   claimRetranscribeBatch,
   closeAbandonedRetranscriptions,
   compareTranscripts,
+  countTranscriptWords,
   countRetranscribeUploads,
   publishStoredTranscript,
   finishRetranscription,
+  isTranscriptReplaced,
   prepareRetranscription,
   restoreTranscript,
   rewordTranscript,
@@ -618,7 +620,16 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     await backUpTranscript(row, `${id}/source`, {});
     const backup = files.get(`ingest/${id}/source.whisper-transcript.json.gz`);
     expect(backup).toBeDefined();
-    await finishRetranscription(row, { status: 'done' });
+    await finishRetranscription(row, {
+      status: 'done',
+      stats: { newWords: 98 },
+    });
+    const [finished] = await db
+      .select({ stats: Retranscription.stats })
+      .from(Retranscription)
+      .where(eq(Retranscription.runId, row.runId));
+    // Beside what the backup saved.
+    expect(finished?.stats).toMatchObject({ newWords: 98, restorable: true });
     await db
       .update(UploadRecord)
       .set({ transcriptEngine: 'whisper' })
@@ -637,6 +648,191 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     expect(files.get(`ingest/${id}/source.whisper-transcript.json.gz`)).toEqual(
       backup,
     );
+  });
+
+  describe('a backup of a Whisper transcript', () => {
+    /** An upload whose first transcript was backed up by a run that then left it. */
+    const setUp = async () => {
+      const { id } = await addUpload();
+      const key = `ingest/${id}/source.whisper-transcript.json.gz`;
+      const json = `public/${id}/transcript.json`;
+      const back = async (mode: 'full' | 'touch-up' = 'full') => {
+        const row = { runId: randomUUID(), uploadRecordId: id };
+        await db
+          .insert(Retranscription)
+          .values({ ...row, mode, dryRun: false });
+        await backUpTranscript(row, `${id}/source`, {});
+        return row;
+      };
+      const setUpload = (values: Partial<typeof UploadRecord.$inferInsert>) =>
+        db.update(UploadRecord).set(values).where(eq(UploadRecord.id, id));
+      const store = async (
+        texts: string[],
+        options: Parameters<typeof storeTranscriptParagraphs>[2] = {},
+        touchedUp = true,
+      ) => {
+        const [paragraph] = await paragraphsOf(id);
+        files.set(
+          json,
+          Buffer.from(
+            transcriptFiles(
+              texts.map((text, i) => ({ ...paragraph!, words: say(text, i) })),
+              { language: 'en', engine: WHISPER, touchedUp },
+            ).json,
+          ),
+        );
+        return storeTranscriptParagraphs(id, `${id}/transcript.json`, options);
+      };
+      /** Whisper's, touched up as it's made. */
+      const transcribe = async (text: string, runId?: string) => {
+        await store([text], { runId });
+        await setUpload({ transcribingFinishedAt: new Date() });
+      };
+      const row = await back();
+      await expect(isTranscriptReplaced(row)).resolves.toBe(false);
+      await finishRetranscription(row, { status: 'held_back' });
+      return {
+        id,
+        json,
+        back,
+        store,
+        transcribe,
+        setUpload,
+        row,
+        backup: () => files.get(key),
+      };
+    };
+    /** Then a run had Whisper replace it, and failed after that. */
+    const setUpReplaced = async () => {
+      const upload = await setUp();
+      const kept = upload.backup();
+      const run = await upload.back();
+      await upload.transcribe('Once more.', run.runId);
+      await finishRetranscription(run, { status: 'failed' });
+      const setRun = (values: Partial<typeof Retranscription.$inferInsert>) =>
+        db
+          .update(Retranscription)
+          .set(values)
+          .where(eq(Retranscription.runId, run.runId));
+      return { ...upload, kept, run, setRun };
+    };
+
+    test("is made again for one that isn't a run's", async () => {
+      const { id, transcribe, back, row, backup } = await setUp();
+      const first = backup();
+      await transcribe('Again.');
+      await expect(isTranscriptReplaced(row)).resolves.toBe(true);
+      // Claimed by a touch-up run, and cancelled before its turn.
+      const touchUp = { runId: randomUUID(), uploadRecordId: id };
+      await db
+        .insert(Retranscription)
+        .values({ ...touchUp, mode: 'touch-up', dryRun: false });
+      await cancelUnfinishedRetranscriptions(touchUp.runId);
+      await back();
+      expect(backup()).not.toEqual(first);
+    });
+
+    test("is kept when the stored one is a run's", async () => {
+      const { id, json, kept, back, backup } = await setUpReplaced();
+      await back();
+      expect(backup()).toEqual(kept);
+      // It's published as it is stored, so that's left as it is.
+      const file = `${files.get(json)?.toString()} `;
+      files.set(json, Buffer.from(file));
+      await publishStoredTranscript(id, `${id}/source`, undefined, {
+        ifReplaced: true,
+      });
+      expect(files.get(json)?.toString()).toBe(file);
+    });
+
+    test("is kept when the run's words were the same", async () => {
+      const { kept, run, store, setRun, back, backup } = await setUpReplaced();
+      await setRun({ stats: null });
+      await expect(
+        store(['Once more.'], { runId: run.runId }),
+      ).resolves.toMatchObject({ changed: false });
+      await back();
+      expect(backup()).toEqual(kept);
+    });
+
+    test("is kept when the run's was divided into other paragraphs", async () => {
+      const { id, kept, store, back, backup } = await setUpReplaced();
+      const [before] = await paragraphsOf(id);
+      await store(['Once', 'more.'], { regrouped: true });
+      const after = await paragraphsOf(id);
+      expect(after.map((p) => p.id)).not.toContain(before?.id);
+      await back();
+      expect(backup()).toEqual(kept);
+    });
+
+    test("goes by the reason of a run that didn't note what it made", async () => {
+      const { kept, setRun, setUpload, back, backup } = await setUpReplaced();
+      await setRun({
+        stats: null,
+        reason: 'The transcript was replaced, but its summary failed',
+      });
+      await back();
+      expect(backup()).toEqual(kept);
+      // Not when something transcribed it after that.
+      await setUpload({
+        transcribingFinishedAt: new Date(Date.now() + 60_000),
+      });
+      await back();
+      expect(backup()).not.toEqual(kept);
+    });
+
+    test("leaves a run's transcript to be touched up if it wasn't", async () => {
+      const { id, json, run, store, back } = await setUpReplaced();
+      const published = () => JSON.parse(files.get(json)?.toString() ?? '');
+      await back('touch-up');
+      await publishStoredTranscript(id, `${id}/source`);
+      expect(published().touchedUp).toBe(true);
+      await store(['Not yet.'], { runId: run.runId }, false);
+      files.delete(json);
+      await publishStoredTranscript(id, `${id}/source`);
+      expect(published().segments[0].text).toBe('Not yet.');
+      expect(published().touchedUp).toBeUndefined();
+    });
+
+    test("isn't of a replaced one when that's divided into other paragraphs", async () => {
+      const { store, back } = await setUp();
+      const row = await back();
+      await store(['Some', 'words.'], { regrouped: true });
+      await expect(isTranscriptReplaced(row)).resolves.toBe(false);
+      await store(['Others.']);
+      await expect(isTranscriptReplaced(row)).resolves.toBe(true);
+    });
+
+    test('is made again once the upload is restored', async () => {
+      const { kept, setRun, back, backup } = await setUpReplaced();
+      await setRun({ status: 'restored' });
+      await back();
+      expect(backup()).not.toEqual(kept);
+    });
+
+    test("is made again for the pipeline's own, made since the run", async () => {
+      const { kept, transcribe, setUpload, setRun, back, backup } =
+        await setUpReplaced();
+      await transcribe('By the pipeline.');
+      // Asked for another, it failed. And the run was closed only now.
+      await setUpload({ transcribingFinishedAt: null });
+      await setRun({ finishedAt: new Date() });
+      await back();
+      expect(backup()).not.toEqual(kept);
+    });
+
+    test('is made again after a touch-up run that changed nothing', async () => {
+      const { transcribe, setUpload, back, backup } = await setUp();
+      const first = backup();
+      await transcribe('Again.');
+      const run = await back('touch-up');
+      const second = backup();
+      expect(second).not.toEqual(first);
+      await finishRetranscription(run, { status: 'failed' });
+      await setUpload({ summary: 'Better.' });
+      await back();
+      expect(backup()).not.toEqual(second);
+    });
   });
 
   test('a restored upload is left alone unless it is named', async () => {
@@ -1073,22 +1269,16 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     ]);
   });
 
-  test('a much shorter transcript is a problem', async () => {
+  test('counts the words of both transcripts', async () => {
     const { id } = await addUpload();
-    const compare = async (text: string) => {
-      files.set(
-        'ingest/words',
-        gzipSync(JSON.stringify({ words: say(text, 0) })),
-      );
-      return compareTranscripts(id, 'words');
-    };
-    await expect(compare('Turn with me')).resolves.toEqual({
+    files.set(
+      'ingest/words',
+      gzipSync(JSON.stringify({ words: say('Turn with me', 0) })),
+    );
+    await expect(compareTranscripts(id, 'words')).resolves.toEqual({
       stats: { oldWords: 22, newWords: 3 },
-      problem: expect.stringContaining('only 3 words'),
     });
-    await expect(compare(OLD.join(' '))).resolves.toMatchObject({
-      problem: null,
-    });
+    await expect(countTranscriptWords(id)).resolves.toBe(22);
   });
 
   test('annotations worked out from the old words are refused', async () => {
@@ -1246,6 +1436,42 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
     );
     await backUpTranscript(row, `${id}/source`, {});
     expect(files.get(key)).toBe(kept);
+  });
+
+  test('an upload that is given up on is as it was before', async () => {
+    const { id } = await addUpload();
+    const upload = eq(UploadRecord.id, id);
+    const read = async () =>
+      (
+        await db
+          .select({
+            started: UploadRecord.transcribingStartedAt,
+            finished: UploadRecord.transcribingFinishedAt,
+            progress: UploadRecord.transcribingProgress,
+          })
+          .from(UploadRecord)
+          .where(upload)
+      )[0];
+    const before = await read();
+    const selection = { ...select(), mode: 'full' as const };
+    await claimRetranscribeBatch(selection, 1);
+    const row = { runId: selection.runId, uploadRecordId: id };
+    await backUpTranscript(row, `${id}/source`, {});
+    const now = new Date();
+    await db
+      .update(UploadRecord)
+      .set({
+        transcribingStartedAt: now,
+        transcribingFinishedAt: now,
+        transcribingProgress: 0.15,
+      })
+      .where(upload);
+    await publishStoredTranscript(id, `${id}/source`, row);
+    await expect(read()).resolves.toEqual({
+      started: null,
+      finished: before?.finished,
+      progress: 1,
+    });
   });
 
   test('a failed full run leaves the old transcript showing', async () => {
@@ -1903,6 +2129,7 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
       );
       await storeTranscriptParagraphs(id, `${id}/transcript.json`, {
         keepParagraphLabels: true,
+        runId: row.runId,
       });
       await expect(annotationsOf(id)).resolves.toEqual([]);
       const marked = () =>

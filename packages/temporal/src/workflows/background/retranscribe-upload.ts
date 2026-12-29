@@ -6,8 +6,10 @@ import {
   executeChild,
   isCancellation,
   log,
+  patched,
   proxyActivities,
   setCurrentDetails,
+  startChild,
   WorkflowIdReusePolicy,
 } from '@temporalio/workflow';
 
@@ -15,6 +17,7 @@ import type * as backgroundActivities from '../../activities/background';
 import type { RescuedClips } from '../../activities/background/retranscribe-upload';
 import type { TranscriptionTimings } from '../../activities/background/transcription-run';
 import { BACKGROUND_QUEUE, TRANSCRIBE_QUEUE } from '../../queues';
+import { stopRetranscribingSignal } from '../../refs';
 import { UPLOAD_ID_KEY } from '../../search-attributes';
 import type { LcLink } from '../../util/dashboard-links';
 import type { Word } from '../../util/reword';
@@ -22,6 +25,7 @@ import {
   type KeepSpeakers,
   type RetranscribeMode,
   COHERE_TRANSCRIBE_2,
+  type TranscriptEngine,
   WHISPER,
 } from '../../util/transcript-engine';
 import { inheritPriority } from '../priority';
@@ -33,19 +37,18 @@ import {
   touchUpRetranscriptionFlex,
   translateTranscriptFlex,
 } from './llm-flex';
-import { processMediaWorkflow } from './process-media';
+import {
+  OUTAGE_RETRY,
+  processMediaWorkflow,
+  type RetranscribedMedia,
+  type RetranscribeRunLimits,
+} from './process-media';
 import { summarizeUploadWorkflow } from './summarize-upload';
-
-// About 15 minutes, for a database, storage or model outage to end: an upload
-// that fails isn't tried again in the same run.
-const OUTAGE_RETRY = {
-  initialInterval: '30 seconds',
-  maximumAttempts: 6,
-} as const;
 
 const {
   backUpTranscript,
   compareTranscripts,
+  countTranscriptWords,
   finishRetranscription,
   keepSpeakers: keepStoredSpeakers,
   prepareRetranscription,
@@ -182,6 +185,10 @@ export async function retranscribeUploadWorkflow(
   }
 }
 
+const whisperNote = (reason: string) => ({
+  reason: `Whisper transcribed it: ${reason}`,
+});
+
 /** The error that started it, inside Temporal's wrappers. */
 function innermost(err: unknown): Error {
   let current = err;
@@ -246,6 +253,88 @@ async function retranscribe(
     return changed;
   };
 
+  /** Run the whole pipeline on it again, once it's backed up. */
+  const reprocess = async (
+    stats: Record<string, number>,
+    engine: TranscriptEngine,
+    // Missing from a run that transcribed first, and has checked these.
+    limits?: RetranscribeRunLimits,
+    note: { reason?: string } = {},
+  ): Promise<'done' | 'held_back'> => {
+    const changed = await backUp(stats);
+    if (changed) return holdBack(changed);
+    let media: RetranscribedMedia | undefined;
+    const { cancelRequested } = CancellationScope.current();
+    setCurrentDetails('Reprocessing');
+    // Sees it through even when the run is cancelled: stopping between storing
+    // the new paragraphs and annotating them would leave the upload bare, and
+    // later runs pass over it. Deleting the upload cancels the child itself.
+    await CancellationScope.nonCancellable(async () => {
+      try {
+        const job = await startChild(processMediaWorkflow, {
+          ...child,
+          priority: inheritPriority(),
+          // The id a bulk reprocess uses for the upload, so the two can't overlap.
+          workflowId: `reprocessUpload:${uploadRecordId}`,
+          args: [
+            uploadRecordId,
+            'transcribe',
+            true,
+            links,
+            engine,
+            keepSpeakers,
+            true,
+            limits,
+          ],
+          retry: { maximumAttempts: 2 },
+        });
+        // Until there's a new transcript, there's nothing to see through.
+        if (limits) {
+          cancelRequested
+            .catch(() => job.signal(stopRetranscribingSignal))
+            // It's over already.
+            .catch(() => undefined);
+        }
+        media = await job.result();
+      } catch (err) {
+        // Another job is reprocessing the upload; the files are its to write.
+        if (
+          err instanceof Error &&
+          err.name === 'WorkflowExecutionAlreadyStartedError'
+        ) {
+          throw err;
+        }
+        await publishStoredTranscript(uploadRecordId, upload.s3UploadKey, row);
+        await refreshSearch();
+        throw err;
+      }
+      if (media?.stopped || media?.leftOut) {
+        // An attempt may have published new files before.
+        await publishStoredTranscript(uploadRecordId, upload.s3UploadKey, row, {
+          ifReplaced: true,
+        });
+      }
+      if (media?.stopped) throw new CancelledFailure('Cancelled');
+      if (media?.leftOut) {
+        await finishRetranscription(row, {
+          status: 'held_back',
+          reason: media.leftOut,
+          // Backed up, but still what the upload has.
+          stats: { restorable: false },
+        });
+        return;
+      }
+      await finishRetranscription(row, {
+        status: 'done',
+        ...(media?.whisperReason ? whisperNote(media.whisperReason) : note),
+        ...(media?.words === undefined
+          ? {}
+          : { stats: { newWords: media.words } }),
+      });
+    });
+    return media?.leftOut ? 'held_back' : 'done';
+  };
+
   if (mode === 'touch-up') {
     if (dryRun) {
       await finishRetranscription(row, { status: 'checked' });
@@ -261,7 +350,7 @@ async function retranscribe(
           ...child,
           priority: inheritPriority(),
           workflowId: `reprocessUpload:${uploadRecordId}`,
-          args: [uploadRecordId, upload.s3UploadKey],
+          args: [uploadRecordId, upload.s3UploadKey, row.runId],
         });
       } catch (err) {
         if (
@@ -278,9 +367,19 @@ async function retranscribe(
     return 'done';
   }
 
-  // Every other mode starts here. For `full` it finds out, before anything is
-  // deleted, whether Transcribe 2 can do this upload; the pipeline then reuses
-  // the words.
+  // In one job, so the original is downloaded once. Runs from before this
+  // transcribed in a job of its own first, like a dry run.
+  if (mode === 'full' && !dryRun && patched('retranscribe-full-one-job-v1')) {
+    // Only for the page to show.
+    const oldWords = await countTranscriptWords(uploadRecordId);
+    return reprocess({ oldWords }, COHERE_TRANSCRIBE_2, {
+      runId: row.runId,
+      languages,
+    });
+  }
+
+  // The rest start with just the words. A dry run of `full` counts them, and the
+  // real run uses them again.
   setCurrentDetails('Transcribing with Transcribe 2');
   const words = await retranscribe_words(
     ...source,
@@ -306,57 +405,23 @@ async function retranscribe(
     // As for a new upload, Whisper does what Transcribe 2 can't. The other
     // modes only bring in Transcribe 2's words.
     if (mode !== 'full' || !words.useWhisper) return holdBack(reason);
-    note = { reason: `Whisper transcribed it: ${reason}` };
+    note = whisperNote(reason);
   }
 
   if (mode === 'full') {
-    const { stats, problem } = words.wordsKey
+    const { stats } = words.wordsKey
       ? await compareTranscripts(uploadRecordId, words.wordsKey)
-      : { stats: {}, problem: null };
-    if (problem) return holdBack(problem);
+      : { stats: {} };
     if (dryRun) {
       await finishRetranscription(row, { status: 'checked', stats, ...note });
       return 'checked';
     }
-    const changed = await backUp(stats);
-    if (changed) return holdBack(changed);
-    setCurrentDetails('Reprocessing');
-    // Sees it through even when the run is cancelled: stopping between storing
-    // the new paragraphs and annotating them would leave the upload bare, and
-    // later runs pass over it. Deleting the upload cancels the child itself.
-    await CancellationScope.nonCancellable(async () => {
-      try {
-        await executeChild(processMediaWorkflow, {
-          ...child,
-          priority: inheritPriority(),
-          // The id a bulk reprocess uses for the upload, so the two can't overlap.
-          workflowId: `reprocessUpload:${uploadRecordId}`,
-          args: [
-            uploadRecordId,
-            'transcribe',
-            true,
-            links,
-            words.wordsKey ? COHERE_TRANSCRIBE_2 : WHISPER,
-            keepSpeakers,
-            true,
-          ],
-          retry: { maximumAttempts: 2 },
-        });
-      } catch (err) {
-        // Another job is reprocessing the upload; the files are its to write.
-        if (
-          err instanceof Error &&
-          err.name === 'WorkflowExecutionAlreadyStartedError'
-        ) {
-          throw err;
-        }
-        await publishStoredTranscript(uploadRecordId, upload.s3UploadKey, row);
-        await refreshSearch();
-        throw err;
-      }
-      await finishRetranscription(row, { status: 'done', ...note });
-    });
-    return 'done';
+    return reprocess(
+      stats,
+      words.wordsKey ? COHERE_TRANSCRIBE_2 : WHISPER,
+      undefined,
+      note,
+    );
   }
 
   setCurrentDetails('Fitting the new words to the paragraphs');
@@ -450,6 +515,7 @@ export async function annotateRetranscriptionWorkflow(
 export async function touchUpUploadWorkflow(
   uploadRecordId: string,
   s3UploadKey: string,
+  runId: string,
 ): Promise<void> {
   const transcriptJsonKey = `${uploadRecordId}/transcript.json`;
   let problem: string | undefined;
@@ -480,7 +546,10 @@ export async function touchUpUploadWorkflow(
         uploadRecordId,
         transcriptJsonKey,
         // There may have been no speakers to keep, and labels given since.
-        kept ? { keepSpeakers: true } : { keepParagraphLabels: true },
+        {
+          ...(kept ? { keepSpeakers: true } : { keepParagraphLabels: true }),
+          runId,
+        },
       ),
     );
   } catch (err) {

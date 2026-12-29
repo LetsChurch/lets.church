@@ -423,8 +423,12 @@ on 2026-12-09. With **Work them out again** chosen, the page lists the speakers 
 chosen uploads would lose and how many uploads that affects, and says so again
 before a real run starts. An upload that has one speaker now is counted as at
 risk, since the new transcript may find more. `just retranscribe` gives no such
-warning. `full` holds an upload back when the new transcript has fewer than
-half as many words as the old one.
+warning.
+
+`full` backs up the old transcript, then does everything in one GPU job, as for a
+new upload, so each original is downloaded once. The new transcript replaces the
+old one however long either is. The page shows how many words each has, for
+information only.
 
 #### Keeping speakers
 
@@ -473,9 +477,10 @@ admin dismissed back in the queue. So speech that Whisper skipped goes on the pa
 unscreened. `full` does screen an upload that never was, or whose title or
 description changed since.
 
-Cancelling a run finishes the uploads whose transcripts are already being
-replaced, so none is left without annotations. In every mode but `reconcile` that
-can take hours.
+Cancelling a run stops the uploads that are waiting for a GPU. One that's on a GPU
+may get its new transcript before it notices. The run finishes the uploads whose
+transcripts are being replaced, so none is left without annotations. In every mode
+but `reconcile` that can take hours.
 
 ### Dry runs
 
@@ -578,6 +583,9 @@ timed step by step from now on. Runs that an earlier reprocess overwrote are
 gone.
 
 ## Rollout
+
+Deploy between runs, not during one: the background workers may be new before the
+transcribe workers are, and an old one fails on arguments it doesn't know.
 
 Each step ends at a check; nothing after it starts until the check passes.
 

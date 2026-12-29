@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   Annotation,
   db,
+  Retranscription,
   SpeakerAttribution,
   SpeakerParagraphLabel,
   SpeakerTagRequest,
@@ -18,6 +19,7 @@ import {
   isNotNull,
   isNull,
   or,
+  type SQL,
   sql,
 } from 'drizzle-orm';
 import { invariant } from 'es-toolkit';
@@ -171,6 +173,7 @@ export default async function storeTranscriptParagraphs(
     { language: parsed.language, engine: parsed.engine ?? null },
     {
       ...options,
+      touchedUp: parsed.touchedUp ?? false,
       originals: new Map(rows.map((row) => [row.order, row.originals])),
     },
   );
@@ -237,6 +240,12 @@ export type ReplaceOptions = {
    * name and label still fits, whatever the speech model.
    */
   keepSpeakers?: boolean;
+  /** The retranscription run that made the new transcript. */
+  runId?: string;
+  /** Whether the run's transcript is touched up. */
+  touchedUp?: boolean;
+  /** The stored transcript, only divided into other paragraphs. */
+  regrouped?: boolean;
   /** ORIGINAL annotations for the new paragraphs, by their order. */
   originals?: ReadonlyMap<number, ReturnType<typeof originalAnnotations>>;
 };
@@ -357,6 +366,9 @@ export async function replaceTranscriptParagraphs(
     forgetSpeakerNames = false,
     keepParagraphLabels = false,
     keepSpeakers = false,
+    runId,
+    touchedUp = false,
+    regrouped = false,
     originals,
   }: ReplaceOptions = {},
 ): Promise<boolean> {
@@ -378,6 +390,37 @@ export async function replaceTranscriptParagraphs(
           .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId))
           .orderBy(TranscriptParagraph.order);
 
+        const noteMadeBy = async (newParagraphId: string | undefined) => {
+          if (!newParagraphId) return;
+          const note = (values: object, rows: SQL | undefined) =>
+            tx
+              .update(Retranscription)
+              .set({
+                stats: sql`coalesce(${Retranscription.stats}, '{}'::jsonb) || ${JSON.stringify(values)}::jsonb`,
+              })
+              .where(
+                and(eq(Retranscription.uploadRecordId, uploadRecordId), rows),
+              );
+          if (runId) {
+            // For `isWhisperByRun` and `publishStoredTranscript`.
+            await note(
+              { newParagraphId, newTouchedUp: touchedUp },
+              eq(Retranscription.runId, runId),
+            );
+          } else if (regrouped && existing.length > 0) {
+            // What a run made or backed up is now in these.
+            for (const key of ['newParagraphId', 'paragraphId']) {
+              await note(
+                { [key]: newParagraphId },
+                inArray(
+                  sql`${Retranscription.stats}->>${key}`,
+                  existing.map((p) => p.id),
+                ),
+              );
+            }
+          }
+        };
+
         if (
           fingerprintTranscriptSource(existing) ===
           fingerprintTranscriptSource(rows)
@@ -398,6 +441,8 @@ export async function replaceTranscriptParagraphs(
             const ids = new Map(existing.map((p) => [p.order, p.id]));
             await insertOriginals(tx, ids, originals);
           }
+          // The run makes its annotations again all the same.
+          if (runId) await noteMadeBy(existing[0]?.id);
           return false;
         }
 
@@ -463,6 +508,7 @@ export async function replaceTranscriptParagraphs(
             await tx.insert(SpeakerParagraphLabel).values(labels);
           }
           await insertOriginals(tx, ids, originals);
+          await noteMadeBy(inserted[0]?.id);
         }
         // Paragraph deletion cascades annotations. Clear every summary field as
         // part of the same source-version transition so a no-outline transcript

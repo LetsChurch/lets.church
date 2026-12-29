@@ -10,6 +10,7 @@ import {
   patched,
   proxyActivities,
   setCurrentDetails,
+  setHandler,
   sleep,
   startChild,
   WorkflowIdReusePolicy,
@@ -29,6 +30,7 @@ import {
   TRANSCODE_QUEUE,
   TRANSCRIBE_QUEUE,
 } from '../../queues';
+import { stopRetranscribingSignal } from '../../refs';
 import { UPLOAD_ID_KEY } from '../../search-attributes';
 import { type LcLink, staticMeta } from '../../util/dashboard-links';
 import {
@@ -66,6 +68,13 @@ import { isUploadDeletedFailure, uploadIsDeleted } from './upload-deleted';
 // a long job outlast a few deploys before this workflow fails (and is retried
 // as a whole, per its caller's retry policy).
 export const WORKER_ACTIVITY_ATTEMPTS = 4;
+
+// For retranscribing: about 15 minutes, for a database, storage or model outage to end: an upload
+// that fails isn't tried again in the same run.
+export const OUTAGE_RETRY = {
+  initialInterval: '30 seconds',
+  maximumAttempts: 6,
+} as const;
 
 const { probe } = proxyActivities<typeof probeActivities>({
   // Probe downloads the whole source first. A 4K service recording is 7-9 GB
@@ -142,26 +151,40 @@ type TranscribeActivities = {
     language?: string | null,
     // The worker chooses by language when left out.
     engine?: TranscriptEngine,
-  ): Promise<{
-    transcriptKey: string;
-    transcriptJsonKey: string;
-    additionalKeys: string[];
-    // Absent from a worker that predates them.
-    engine?: string;
-    language?: string;
-    timings?: TranscriptionTimings;
-  }>;
+    run?: RetranscribeRunLimits,
+  ): Promise<
+    | {
+        leftOut?: undefined;
+        transcriptKey: string;
+        transcriptJsonKey: string;
+        additionalKeys: string[];
+        // Absent from a worker that predates them.
+        engine?: string;
+        language?: string;
+        whisperReason?: string | null;
+        words?: number;
+        timings?: TranscriptionTimings;
+      }
+    | { leftOut: string }
+  >;
 };
 
-function transcribeFor(probeRes: Probe) {
+function transcribeFor(probeRes: Probe, inRun: boolean) {
   return proxyActivities<TranscribeActivities>({
     cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
     startToCloseTimeout: `${mediaTimeoutMinutes(probeRes)} minutes`,
     heartbeatTimeout: '10 minutes',
     taskQueue: TRANSCRIBE_QUEUE,
-    retry: { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
+    retry: inRun ? OUTAGE_RETRY : { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },
   }).transcribe;
 }
+
+// Cancelling a run depends on it, during an outage too.
+const { isTranscriptReplaced } = proxyActivities<typeof backgroundActivities>({
+  startToCloseTimeout: '1 minute',
+  taskQueue: BACKGROUND_QUEUE,
+  retry: OUTAGE_RETRY,
+});
 
 const {
   getFinalizedUploadKey,
@@ -267,6 +290,27 @@ const { sendUploadErrorNotification, triggerPagerDutyAlert } = proxyActivities<
   retry: { maximumAttempts: 3 },
 });
 
+export type RetranscribeRunLimits = {
+  runId: string;
+  /** Leave the upload as it is when its language isn't one of these. */
+  languages?: string[];
+};
+
+/** For the retranscription that started it. */
+export type RetranscribedMedia = {
+  /** Why the upload was left as it was. */
+  leftOut?: string;
+  /** It was told to stop before there was a new transcript. */
+  stopped?: boolean;
+  /** How many words the new transcript has. */
+  words?: number;
+  /** Why Whisper transcribed it instead of Transcribe 2. */
+  whisperReason?: string;
+};
+
+const STOPPED = 'stopped';
+type Transcribed = ReturnType<TranscribeActivities['transcribe']>;
+
 export async function processMediaWorkflow(
   targetId: string,
   scope: 'transcode' | 'transcribe' | 'everything' = 'everything',
@@ -289,13 +333,47 @@ export async function processMediaWorkflow(
   // An old upload done again with many others: skip the moderation screen if
   // this file has had one.
   onlyUnscreened = false,
-) {
+  // Set by a retranscription run.
+  limits?: RetranscribeRunLimits,
+): Promise<RetranscribedMedia | undefined> {
   const inheritChildPriority = patched(
     'inherit-process-media-child-priority-v1',
   );
   const storageLocationsV1 = patched('storage-locations-v1');
   const stopQuietlyWhenDeleted = patched('process-media-stop-when-deleted-v1');
   let retranscribeProblem: string | null = null;
+  const retranscribed: RetranscribedMedia = {};
+  const stoppable = new CancellationScope();
+  // An earlier attempt may have replaced the transcript, and failed after that.
+  // Then this one has to finish the job, whatever it finds.
+  const run =
+    limits &&
+    workflowInfo().attempt > 1 &&
+    (await isTranscriptReplaced({
+      runId: limits.runId,
+      uploadRecordId: targetId,
+    }))
+      ? undefined
+      : limits;
+  if (run) setHandler(stopRetranscribingSignal, () => stoppable.cancel());
+  const transcribeInRun = async (transcribe: () => Transcribed) => {
+    if (!run) return transcribe();
+    try {
+      return await stoppable.run(transcribe);
+    } catch (err) {
+      if (!isCancellation(err)) {
+        // It has been retried for as long as an outage may last. Doing this
+        // workflow again would download the original as often once more.
+        throw ApplicationFailure.create({
+          message: 'Transcribing failed',
+          nonRetryable: true,
+          cause: err instanceof Error ? err : undefined,
+        });
+      }
+      if (CancellationScope.current().consideredCancelled) throw err;
+      return STOPPED;
+    }
+  };
   const annotateFailureNonFatal = patched('process-media-annotate-nonfatal-v1');
   const storyboardInThumbnails = patched('storyboard-in-thumbnails-v1');
   const skipTranscribeWithoutAudio = patched(
@@ -397,16 +475,24 @@ export async function processMediaWorkflow(
     } else if (willTranscribe && transcribeLanguageOverride) {
       language = await getUploadLanguageOverride(targetId);
     }
+    let speech: [
+      language?: string | null,
+      engine?: TranscriptEngine,
+      run?: RetranscribeRunLimits,
+    ] = [];
+    if (engine) {
+      speech = run ? [language, engine, run] : [language, engine];
+    } else if (language) {
+      speech = [language];
+    }
     const transcribePromise = willTranscribe
-      ? transcribeFor(probeRes)(
-          targetId,
-          s3UploadKey,
-          storageLocation,
-          ...(engine
-            ? ([language, engine] as const)
-            : language
-              ? ([language] as const)
-              : []),
+      ? transcribeInRun(() =>
+          transcribeFor(probeRes, Boolean(run))(
+            targetId,
+            s3UploadKey,
+            storageLocation,
+            ...speech,
+          ),
         )
       : null;
 
@@ -513,9 +599,19 @@ export async function processMediaWorkflow(
     // Everything made from the transcript. False when there's nothing left to
     // process: the upload was deleted or its file replaced.
     const processTranscript = async (
-      transcribing: ReturnType<TranscribeActivities['transcribe']>,
+      transcribing: NonNullable<typeof transcribePromise>,
     ): Promise<boolean> => {
       const res = await transcribing;
+      if (res === STOPPED) {
+        retranscribed.stopped = true;
+        return false;
+      }
+      if (res.leftOut !== undefined) {
+        retranscribed.leftOut = res.leftOut;
+        return false;
+      }
+      if (res.whisperReason) retranscribed.whisperReason = res.whisperReason;
+      if (res.words !== undefined) retranscribed.words = res.words;
 
       // Before the touch-up, which cuts paragraphs where the speaker changes.
       const kept =
@@ -585,7 +681,14 @@ export async function processMediaWorkflow(
         targetId,
         res.transcriptJsonKey,
         ...(forcedEngine
-          ? [kept ? { keepSpeakers: true } : { forgetSpeakerNames: true }]
+          ? [
+              {
+                ...(kept
+                  ? { keepSpeakers: true }
+                  : { forgetSpeakerNames: true }),
+                ...(limits && { runId: limits.runId }),
+              },
+            ]
           : correct
             ? // Someone may have labelled paragraphs of the uncorrected one.
               [{ keepParagraphLabels: true }]
@@ -904,7 +1007,7 @@ export async function processMediaWorkflow(
       transcribePromise &&
       !(await (earlyTranscript ?? processTranscript(transcribePromise)))
     ) {
-      return;
+      return forcedEngine ? retranscribed : undefined;
     }
 
     // Final (re)index of the searchable media doc (lc_media_v1). On the
@@ -925,6 +1028,7 @@ export async function processMediaWorkflow(
     if (retranscribeProblem) {
       throw ApplicationFailure.nonRetryable(retranscribeProblem);
     }
+    return forcedEngine ? retranscribed : undefined;
   } catch (err) {
     // Let it stop writing before this fails, and a retry starts it again.
     await stopEarlyTranscript?.();
@@ -944,6 +1048,24 @@ export async function processMediaWorkflow(
     ) {
       setCurrentDetails('Upload deleted — stopped');
       return;
+    }
+    // Another attempt wouldn't know that it was told to stop. Last of what
+    // waits for something, since that can come meanwhile.
+    if (run && stoppable.consideredCancelled) {
+      let isReplaced: boolean;
+      try {
+        isReplaced = await isTranscriptReplaced({
+          runId: run.runId,
+          uploadRecordId: targetId,
+        });
+      } catch {
+        throw ApplicationFailure.create({
+          message: 'It was cancelled, but a step failed before that',
+          nonRetryable: true,
+          cause: err instanceof Error ? err : undefined,
+        });
+      }
+      if (!isReplaced) return { stopped: true };
     }
     const { attempt, retryPolicy } = workflowInfo();
     const maxAttempts = retryPolicy?.maximumAttempts ?? 1;

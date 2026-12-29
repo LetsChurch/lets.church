@@ -34,7 +34,6 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from temporalio import activity
-from temporalio.exceptions import ApplicationError
 
 from .activity_runtime import (
     attempt_work_dir,
@@ -119,11 +118,29 @@ class _Recognized(NamedTuple):
     reused_seconds: float
 
 
+class _LeftOut(NamedTuple):
+    """Why a retranscription leaves the upload as it is."""
+
+    reason: str
+
+
+class _UseWhisper(NamedTuple):
+    reason: str
+
+
 class _WhisperResult(NamedTuple):
     segments: list[dict[str, Any]]
     language: str
     recognize_seconds: float
     align_seconds: float
+
+
+def _left_out_reason(language: str) -> str:
+    return f"it is in {language}, which this run leaves out"
+
+
+def _count_words(segments: list[dict[str, Any]]) -> int:
+    return sum(len(seg.get("words") or []) for seg in segments)
 
 
 async def _recognize_with_cohere_transcribe_2(
@@ -136,9 +153,13 @@ async def _recognize_with_cohere_transcribe_2(
     *,
     language: str | None,
     engine: str | None,
-) -> _Recognized | None:
-    """Transcribe 2's segments, or None to use Whisper: switched off for this
+    languages: list[str] | None = None,
+) -> _Recognized | _UseWhisper | _LeftOut:
+    """Transcribe 2's segments, or why to use Whisper: switched off for this
     upload or its language, or a result that can't be trusted.
+
+    Forced, it's tried whatever the settings say, and a failure of the model
+    itself is raised instead: the retranscription tries again later.
 
     A language detected here isn't passed on to Whisper: it's the small model's
     guess, and the large one makes a better guess itself.
@@ -146,7 +167,7 @@ async def _recognize_with_cohere_transcribe_2(
     forced = engine == COHERE_TRANSCRIBE_2
     enabled = COHERE_TRANSCRIBE_2_SUPPORTED if forced else COHERE_TRANSCRIBE_2_LANGUAGES
     if engine == WHISPER or not enabled:
-        return None
+        return _UseWhisper("Transcribe 2 is off")
 
     detected = language is None
     try:
@@ -166,12 +187,11 @@ async def _recognize_with_cohere_transcribe_2(
             if forced:
                 raise
             activity.logger.exception("can't detect the language; using Whisper")
-            return None
+            return _UseWhisper("its language couldn't be detected")
     if language not in enabled:
-        if forced:
-            problem = f"Transcribe 2 doesn't support {language}"
-            raise ApplicationError(problem, type="CohereTranscribe2Rejected", non_retryable=True)
-        return None
+        return _UseWhisper(f"Transcribe 2 doesn't support {language}")
+    if languages is not None and language not in languages:
+        return _LeftOut(_left_out_reason(language))
     steps: dict[str, list[str]] = {}
     holes_filled = False
     if stored is not None:
@@ -186,19 +206,17 @@ async def _recognize_with_cohere_transcribe_2(
                 on_progress=lambda f: progress.update(round(0.15 + f * 0.40, 4)),
                 steps=steps,
             )
-        except CohereTranscribe2Error:
-            if forced:
+        except CohereTranscribe2Error as err:
+            if forced and not isinstance(err, UntimedWordsError):
                 raise
             # A new upload shouldn't wait on the new engine being fixed.
             activity.logger.exception("Transcribe 2 failed; using Whisper")
-            return None
+            return _UseWhisper(str(err))
         activity.logger.info(f"Transcribe 2 done: language={language} words={len(words)}")
 
     if problem := transcript_problem(words, language):
-        if forced:
-            raise ApplicationError(problem, type="CohereTranscribe2Rejected", non_retryable=True)
         activity.logger.warning(f"Transcribe 2 result rejected ({problem}); using Whisper")
-        return None
+        return _UseWhisper(problem)
 
     reused_seconds = 0.0
     if stored is not None:
@@ -335,6 +353,7 @@ async def transcribe(
     storage_location: str | None = None,
     language: str | None = None,
     engine: str | None = None,
+    run: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Transcribe + diarize + wtpsplit-segment one upload; emit VTT, JSON, plaintext.
 
@@ -344,8 +363,12 @@ async def transcribe(
     `language` (ISO 639-1) forces that language: an editor set it because
     detection got it wrong. Left out, it's detected.
     `engine` forces "whisper" (the channel opted out of Transcribe 2) or
-    "cohere-transcribe-2.0" (retranscribing). Left out, COHERE_TRANSCRIBE_2_LANGUAGES
-    decides.
+    "cohere-transcribe-2.0" (retranscribing), which still gives Whisper what
+    Transcribe 2 can't do, with `whisperReason` saying why. Left out,
+    COHERE_TRANSCRIBE_2_LANGUAGES decides.
+    `run` is for a retranscription run, which leaves an upload as it is, and returns
+    only why, as `leftOut`, when Transcribe 2 could do it but its language isn't in
+    `languages`.
     """
     location_id = storage_location or LEGACY_STORAGE_LOCATION
     started = time.monotonic()
@@ -422,14 +445,24 @@ async def transcribe(
             progress,
             language=language,
             engine=engine,
+            languages=run.get("languages") if run else None,
         )
-        if recognized is not None:
+        if isinstance(recognized, _LeftOut):
+            # It keeps its old transcript, which is complete.
+            await update_upload_record(
+                upload_record_id, {"transcribingStartedAt": None, "transcribingProgress": 1.0}
+            )
+            return {"leftOut": recognized.reason}
+        whisper_reason = None
+        if isinstance(recognized, _Recognized):
             segments = recognized.segments
             transcript_engine = COHERE_TRANSCRIBE_2
             transcript_language = recognized.language
             timings = dict(recognized.timings)
             reused_seconds = recognized.reused_seconds
         else:
+            # Not worth saying when it was asked for.
+            whisper_reason = None if engine == WHISPER else recognized.reason
             async with models.engines.whisper(swapping):
                 whisper = await _recognize_with_whisper(
                     models,
@@ -529,17 +562,19 @@ async def transcribe(
         transcript_key = f"{upload_record_id}/transcript.vtt"
         transcript_json_key = f"{upload_record_id}/transcript.json"
         transcript_txt_key = f"{upload_record_id}/transcript.txt"
-        public_s3.upload_file(
-            str(vtt_path),
-            s3_public_bucket,
-            transcript_key,
-            ExtraArgs={"ContentType": "text/vtt"},
-        )
+        # The JSON first: `publishStoredTranscript` goes by it to tell whether any of
+        # them were replaced.
         public_s3.upload_file(
             str(json_path),
             s3_public_bucket,
             transcript_json_key,
             ExtraArgs={"ContentType": "application/json"},
+        )
+        public_s3.upload_file(
+            str(vtt_path),
+            s3_public_bucket,
+            transcript_key,
+            ExtraArgs={"ContentType": "text/vtt"},
         )
         public_s3.upload_file(
             str(txt_path),
@@ -562,6 +597,8 @@ async def transcribe(
             "additionalKeys": [transcript_txt_key],
             "engine": transcript_engine,
             "language": transcript_language,
+            "whisperReason": whisper_reason,
+            "words": _count_words(segments),
             # What each engine costs in time, kept per run (transcription_run).
             "timings": {
                 **timings,
@@ -629,7 +666,7 @@ async def retranscribe_words(
                 "useWhisper": True,
             }
         if languages is not None and found not in languages:
-            return {"language": found, "skipped": f"it is in {found}, which this run leaves out"}
+            return {"language": found, "skipped": _left_out_reason(found)}
         return None
 
     if language is not None and (skipped := skip(language)):

@@ -20,7 +20,7 @@ pytest.importorskip("nemo")
 from temporalio.testing import ActivityEnvironment  # noqa: E402
 
 from src import activities, speech  # noqa: E402
-from src.cohere_transcribe_2 import CohereTranscribe2Error  # noqa: E402
+from src.cohere_transcribe_2 import CohereTranscribe2Error, UntimedWordsError  # noqa: E402
 from src.residency import EngineResidency
 
 
@@ -32,7 +32,12 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
         return None
 
     def run(
-        detected: str, *, fails: bool = False, language: str | None = None, detect: Any = None
+        detected: str,
+        *,
+        fails: bool | Exception = False,
+        language: str | None = None,
+        detect: Any = None,
+        **forced: Any,
     ) -> tuple[Any, Any]:
         async def detects(*_args: Any) -> str:
             assert language is None, "an editor's language needs no detecting"
@@ -41,7 +46,7 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
         async def cohere_transcribe_2(_models: Any, _wav: Any, spoken: str, **_kw: Any) -> Any:
             told.append(spoken)
             if fails:
-                raise CohereTranscribe2Error("broken")
+                raise fails if isinstance(fails, Exception) else CohereTranscribe2Error("broken")
             words = [
                 {"word": f" word{i}", "start": i / 2, "end": i / 2 + 0.4, "probability": 1.0}
                 for i in range(20)
@@ -59,7 +64,7 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
                 "key",
                 activities.ThrottledProgressUpdater("upload"),
                 language=language,
-                engine=None,
+                **{"engine": None, **forced},
             )
         )
         return result, told
@@ -89,7 +94,42 @@ def test_an_editors_language_skips_detection(recognize) -> None:
 @pytest.mark.parametrize(("detected", "fails"), [("sv", False), ("en", True)])
 def test_falling_back_leaves_whisper_to_detect_for_itself(recognize, detected, fails) -> None:
     result, _ = recognize(detected, fails=fails)
-    assert result is None
+    assert isinstance(result, activities._UseWhisper)
+
+
+FORCED = {"engine": activities.COHERE_TRANSCRIBE_2}
+
+
+@pytest.mark.parametrize(
+    ("detected", "fails", "reason"),
+    [
+        ("cy", False, "Transcribe 2 doesn't support cy"),
+        ("es", UntimedWordsError("30% of words have no time"), "30% of words have no time"),
+    ],
+)
+def test_retranscribing_gives_whisper_what_cohere_transcribe_2_cant_do(
+    recognize, detected, fails, reason
+) -> None:
+    result, _ = recognize(detected, fails=fails, **FORCED)
+    assert result == activities._UseWhisper(reason)
+
+
+def test_retranscribing_tries_languages_that_are_off_for_new_uploads(recognize) -> None:
+    result, told = recognize("es", **FORCED)
+    assert (result.language, told) == ("es", ["es"])
+
+
+def test_retranscribing_leaves_out_other_languages(recognize) -> None:
+    result, told = recognize("es", **FORCED, languages=["en"])
+    assert result == activities._LeftOut("it is in es, which this run leaves out")
+    assert told == []
+    assert recognize("en", **FORCED, languages=["en"])[0].language == "en"
+    assert isinstance(recognize("cy", **FORCED, languages=["en"])[0], activities._UseWhisper)
+
+
+def test_retranscribing_fails_when_the_model_does(recognize) -> None:
+    with pytest.raises(CohereTranscribe2Error):
+        recognize("en", fails=True, **FORCED)
 
 
 def test_a_broken_detector_falls_back_to_whisper(recognize) -> None:
@@ -97,7 +137,8 @@ def test_a_broken_detector_falls_back_to_whisper(recognize) -> None:
         raise RuntimeError("out of memory")
 
     result, told = recognize("en", detect=broken)
-    assert (result, told) == (None, [])
+    assert isinstance(result, activities._UseWhisper)
+    assert told == []
 
 
 def test_a_broken_punctuation_model_fails_as_cohere_transcribe_2(monkeypatch) -> None:
@@ -170,8 +211,8 @@ def test_the_words_before_each_cleanup_are_recorded(monkeypatch) -> None:
     assert not holes_filled
 
 
-@pytest.mark.parametrize("fell_back", [True, False])
-def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, fell_back) -> None:
+@pytest.mark.parametrize("outcome", ["whisper", "cohere", "left out"])
+def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, outcome) -> None:
     segment = {
         "start": 0.0,
         "end": 1.0,
@@ -181,8 +222,10 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, f
     given: list[str | None] = []
 
     async def recognize(*_args: Any, **_kw: Any) -> Any:
-        if fell_back:
-            return None
+        if outcome == "whisper":
+            return activities._UseWhisper("it looped")
+        if outcome == "left out":
+            return activities._LeftOut("it is in es")
         return activities._Recognized([segment], "en", {"recognizeSeconds": 1.0}, 100.0)
 
     async def whisper(*_args: Any, language: str | None, **_kw: Any) -> Any:
@@ -192,15 +235,18 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, f
     async def read_audio(_wav: Any) -> list[float]:
         return [0.0] * activities.SAMPLE_RATE
 
-    async def update(*_args: Any) -> None:
-        return None
+    updates: list[dict[str, Any]] = []
+    uploaded: list[str] = []
+
+    async def update(_id: str, values: dict[str, Any]) -> None:
+        updates.append(values)
 
     class S3:
         def download_file(self, _bucket: str, _key: str, path: str) -> None:
             Path(path).write_bytes(b"media")
 
-        def upload_file(self, *_args: Any, **_kw: Any) -> None:
-            return None
+        def upload_file(self, _path: str, _bucket: str, key: str, **_kw: Any) -> None:
+            uploaded.append(key)
 
     @asynccontextmanager
     async def loaded(_run: Any):
@@ -228,9 +274,15 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, f
 
     result = asyncio.run(ActivityEnvironment().run(activities.transcribe, "upload", "key", "test"))
 
-    if fell_back:
+    if outcome == "left out":
+        assert result == {"leftOut": "it is in es"}
+        assert uploaded == [], "the upload keeps its transcript"
+        assert not any(u.get("transcribingFinishedAt") for u in updates)
+        assert updates[-1] == {"transcribingStartedAt": None, "transcribingProgress": 1.0}
+    elif outcome == "whisper":
         assert given == [None], "Whisper detects the language itself"
         assert (result["engine"], result["language"]) == ("whisper", "sv")
+        assert (result["whisperReason"], result["words"]) == ("it looped", 1)
         assert result["timings"]["totalSeconds"] < 100
     else:
         assert (result["engine"], result["language"]) == ("cohere-transcribe-2.0", "en")

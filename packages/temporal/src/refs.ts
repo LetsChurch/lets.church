@@ -54,6 +54,14 @@ export const updateUploadRecordSignal = signal<
   'updateRecord'
 >('updateRecord');
 
+/**
+ * Stop retranscribing an upload, unless there's a new transcript already: from
+ * there on, the upload would be left without annotations.
+ */
+export const stopRetranscribingSignal = signal<[], 'stopRetranscribing'>(
+  'stopRetranscribing',
+);
+
 export const completeResetPasswordSignal = signal<
   [string],
   'completeResetPassword'

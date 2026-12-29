@@ -20,6 +20,7 @@ import {
   and,
   asc,
   count,
+  desc,
   eq,
   exists,
   inArray,
@@ -45,9 +46,9 @@ import {
 import {
   CANCELLED,
   eligible,
-  fellBackToWhisper,
   hasReplacedWords,
   isOfCurrentFile,
+  isWhisperByRun,
   pickOrder,
   type RetranscribeSelection,
   STOPPED,
@@ -166,14 +167,22 @@ export async function finishRetranscription(
   outcome: {
     status: 'done' | 'checked' | 'held_back' | 'failed';
     reason?: string;
+    /** Added to what the row has. */
     stats?: Record<string, unknown>;
   },
 ): Promise<void> {
   const finishedAt = new Date();
+  const { stats, ...rest } = outcome;
   await db.transaction(async (tx) => {
     const [finished] = await tx
       .update(Retranscription)
-      .set({ ...outcome, finishedAt })
+      .set({
+        ...rest,
+        ...(stats && {
+          stats: sql`coalesce(${Retranscription.stats}, '{}') || ${JSON.stringify(stats)}::jsonb`,
+        }),
+        finishedAt,
+      })
       .where(and(isRow(row), eq(Retranscription.status, 'running')))
       .returning({ mode: Retranscription.mode });
     // Its annotations are new, so a later annotation backfill can skip it, and
@@ -233,6 +242,11 @@ export async function publishStoredTranscript(
   s3UploadKey: string,
   /** The run that gave up. */
   run?: RunRow,
+  /**
+   * Only the worker has written since, if anything did. It replaces the JSON
+   * first, so that tells whether the files are as they were.
+   */
+  { ifReplaced = false }: { ifReplaced?: boolean } = {},
 ): Promise<void> {
   const [upload] = await db
     .select({
@@ -244,13 +258,13 @@ export async function publishStoredTranscript(
   if (upload?.key !== s3UploadKey) return;
   if (upload.engine !== COHERE_TRANSCRIBE_2) {
     const backup = await readOwnBackup(uploadRecordId, s3UploadKey);
-    if (backup) {
+    const isUnchanged = ifReplaced && (await isPublished(uploadRecordId));
+    if (backup && (backup.isStored || !isUnchanged)) {
       await writeTranscriptFiles(
         uploadRecordId,
         s3UploadKey,
         backup.isStored ? backup.files : {},
-        // Then a `touch-up` run corrected it since, which leaves the engine.
-        { touchedUp: !backup.isStored },
+        { touchedUp: !backup.isStored && (await isTouchedUp(uploadRecordId)) },
       );
     }
   } else if (!(await isPublished(uploadRecordId))) {
@@ -260,7 +274,12 @@ export async function publishStoredTranscript(
   if (before) {
     await db
       .update(UploadRecord)
-      .set({ transcribingFinishedAt: before })
+      // The worker had started, and isn't running any more.
+      .set({
+        transcribingStartedAt: null,
+        transcribingFinishedAt: before,
+        transcribingProgress: 1,
+      })
       .where(
         and(
           eq(UploadRecord.id, uploadRecordId),
@@ -270,6 +289,24 @@ export async function publishStoredTranscript(
   } else {
     await showTranscript(uploadRecordId, s3UploadKey);
   }
+}
+
+/** Whether the stored Whisper transcript is touched up, which a run made. */
+async function isTouchedUp(uploadRecordId: string): Promise<boolean> {
+  const [run] = await db
+    .select({
+      touchedUp: sql<string>`${Retranscription.stats}->>'newTouchedUp'`,
+    })
+    .from(Retranscription)
+    .innerJoin(
+      TranscriptParagraph,
+      sql`${TranscriptParagraph.id} = (${Retranscription.stats}->>'newParagraphId')::uuid`,
+    )
+    .where(eq(Retranscription.uploadRecordId, uploadRecordId))
+    .orderBy(desc(Retranscription.startedAt))
+    .limit(1);
+  // Nearly all that older runs made are, and they didn't note it.
+  return run?.touchedUp !== 'false';
 }
 
 /** What `backUpTranscript` found, for a run that then fails. */
@@ -296,6 +333,22 @@ async function finishTimeBefore(run: RunRow): Promise<Date | null> {
     eq(TranscriptParagraph.id, paragraphId),
   );
   return isStored ? new Date(finishedAt) : null;
+}
+
+/** Whether `full` has replaced the transcript that it backed up. */
+export async function isTranscriptReplaced(run: RunRow): Promise<boolean> {
+  const [row] = await db
+    .select({ stats: Retranscription.stats })
+    .from(Retranscription)
+    .where(isRow(run));
+  const { data } = backedUpSchema
+    .pick({ paragraphId: true })
+    .safeParse(row?.stats);
+  if (!data) return false;
+  return !(await db.$count(
+    TranscriptParagraph,
+    eq(TranscriptParagraph.id, data.paragraphId),
+  ));
 }
 
 type SpokenWords = ReadonlyArray<{
@@ -686,18 +739,15 @@ async function backUp(
     return Boolean(await ingest.headObjectIfExists(backupKey(s3UploadKey)));
   }
   const earlier = await readBackup(ingest, s3UploadKey);
-  // A `full` run replaced it already, with another of Whisper's.
-  const [replaced] = await tx
+  const [byRun] = await tx
     .select({ id: UploadRecord.id })
     .from(UploadRecord)
-    .where(and(eq(UploadRecord.id, uploadRecordId), fellBackToWhisper()));
-  if (earlier && replaced) return true;
+    .where(and(eq(UploadRecord.id, uploadRecordId), isWhisperByRun()));
+  if (earlier && byRun) return true;
   let files = await readFiles(bucket, uploadRecordId);
-  const published: { engine?: string; touchedUp?: boolean } | null = files.json
+  const published: { engine?: string } | null = files.json
     ? JSON.parse(files.json)
     : null;
-  // A `touch-up` run replaced it already, and left the engine as it was.
-  if (published?.touchedUp && earlier) return true;
   if (published?.engine === COHERE_TRANSCRIBE_2) {
     // A `full` run stopped after publishing its files and before storing their
     // paragraphs. It backed the upload up first.
@@ -827,35 +877,36 @@ async function readGzipJson(
   return JSON.parse((await decompress(body)).toString('utf-8'));
 }
 
-// A new transcript with fewer than this share of the old one's words has likely
-// stopped short. `full` has no other way to tell: it doesn't line them up.
-const MIN_WORDS_SHARE = 0.5;
-
-/** Compare the lengths of the two transcripts before `full` replaces one. */
-export async function compareTranscripts(
+/** How many words the stored transcript has. */
+export async function countTranscriptWords(
   uploadRecordId: string,
-  wordsKey: string,
-): Promise<{ stats: Record<string, number>; problem: string | null }> {
-  const { ingest } = await uploadRecordLocation(uploadRecordId);
-  const { words } = (await readGzipJson(ingest, wordsKey)) as {
-    words: Word[];
-  };
+): Promise<number> {
   const [row] = await db
     .select({
-      oldWords:
+      words:
         sql<number>`coalesce(sum(jsonb_array_length(${TranscriptParagraph.words})), 0)`.mapWith(
           Number,
         ),
     })
     .from(TranscriptParagraph)
     .where(eq(TranscriptParagraph.uploadRecordId, uploadRecordId));
-  const stats = { oldWords: row?.oldWords ?? 0, newWords: words.length };
+  return row?.words ?? 0;
+}
+
+/** The lengths of the two transcripts, for the page to show. */
+export async function compareTranscripts(
+  uploadRecordId: string,
+  wordsKey: string,
+): Promise<{ stats: Record<string, number> }> {
+  const { ingest } = await uploadRecordLocation(uploadRecordId);
+  const { words } = (await readGzipJson(ingest, wordsKey)) as {
+    words: Word[];
+  };
   return {
-    stats,
-    problem:
-      stats.newWords < stats.oldWords * MIN_WORDS_SHARE
-        ? `the new transcript has only ${stats.newWords} words; the old one has ${stats.oldWords}`
-        : null,
+    stats: {
+      oldWords: await countTranscriptWords(uploadRecordId),
+      newWords: words.length,
+    },
   };
 }
 

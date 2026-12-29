@@ -50,6 +50,8 @@ const mocks = vi.hoisted(() => ({
   cancelExternal: vi.fn(async (_id: string) => undefined),
   cancelScope: vi.fn(),
   measurePublicUsage: vi.fn(async () => undefined),
+  isTranscriptReplaced: vi.fn(async (_run: unknown) => false),
+  handlers: {} as Record<string, () => void>,
   storeTranscriptParagraphs: vi.fn(
     async (
       ..._: unknown[]
@@ -67,12 +69,15 @@ vi.mock('@temporalio/workflow', () => {
     ApplicationFailure: {
       retryable: (message: string) => new Error(message),
       nonRetryable: (message: string) => new Error(message),
+      create: ({ message, ...options }: { message: string }) =>
+        Object.assign(new Error(message), options),
     },
     CancellationScope: class {
       static running: unknown = null;
       static current() {
         return this.running ?? { consideredCancelled: mocks.workflowCancelled };
       }
+      consideredCancelled = false;
       reject!: (err: Error) => void;
       cancelRequested = new Promise<never>((_, reject) => {
         this.reject = reject;
@@ -91,6 +96,7 @@ vi.mock('@temporalio/workflow', () => {
         }
       }
       cancel() {
+        this.consideredCancelled = true;
         mocks.cancelScope();
         this.reject(new CancelledFailure('scope cancelled'));
       }
@@ -118,6 +124,9 @@ vi.mock('@temporalio/workflow', () => {
       );
     },
     setCurrentDetails: vi.fn(),
+    setHandler: ({ name }: { name: string }, handler: () => void) => {
+      mocks.handlers[name] = handler;
+    },
     sleep: vi.fn(),
     startChild: mocks.startChild,
     WorkflowIdReusePolicy: { ALLOW_DUPLICATE: 1 },
@@ -133,8 +142,12 @@ const { CancelledFailure } =
   (await import('@temporalio/workflow')) as never as {
     CancelledFailure: new (message: string) => Error;
   };
-const { processMediaWorkflow, mediaTimeoutMinutes, transcodeTimeoutMinutes } =
-  await import('./process-media');
+const {
+  OUTAGE_RETRY,
+  processMediaWorkflow,
+  mediaTimeoutMinutes,
+  transcodeTimeoutMinutes,
+} = await import('./process-media');
 
 const notFound = new Error('Upload record upload-1 not found');
 
@@ -955,6 +968,123 @@ describe('processMediaWorkflow with a chosen language or engine', () => {
     // Its speakers aren't the ones people named.
     expect(mocks.storeTranscriptParagraphs.mock.calls.at(-1)?.[2]).toEqual({
       forgetSpeakerNames: true,
+    });
+  });
+
+  describe('for a retranscription run', () => {
+    const limits = { runId: 'run', languages: ['en'] };
+    const start = () =>
+      processMediaWorkflow(
+        'upload-1',
+        'transcribe',
+        false,
+        [],
+        'cohere-transcribe-2.0',
+        undefined,
+        true,
+        limits,
+      );
+    beforeEach(() => {
+      mocks.storeTranscriptParagraphs.mockClear();
+    });
+
+    test('says when the worker left the upload alone', async () => {
+      mocks.transcribe.mockResolvedValueOnce({ leftOut: 'it is in es' });
+      await expect(start()).resolves.toEqual({ leftOut: 'it is in es' });
+      expect(mocks.transcribe.mock.calls.at(-1)).toEqual([
+        ...base,
+        null,
+        'cohere-transcribe-2.0',
+        limits,
+      ]);
+      expect(mocks.storeTranscriptParagraphs).not.toHaveBeenCalled();
+    });
+
+    test('says what Whisper did instead, and how long it is', async () => {
+      mocks.transcribe.mockResolvedValueOnce({
+        transcriptJsonKey: 'k/transcript.json',
+        engine: 'whisper',
+        language: 'la',
+        whisperReason: "Transcribe 2 doesn't support la",
+        words: 98,
+      });
+      await expect(start()).resolves.toEqual({
+        whisperReason: "Transcribe 2 doesn't support la",
+        words: 98,
+      });
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+    });
+
+    test('stops while transcribing when told to', async () => {
+      mocks.transcribe.mockReturnValueOnce(
+        new Promise((_, reject) => {
+          mocks.cancelScope.mockImplementationOnce(() =>
+            reject(new CancelledFailure('scope cancelled')),
+          );
+        }),
+      );
+      const run = start();
+      await vi.waitFor(() => expect(mocks.transcribe).toHaveBeenCalled());
+      mocks.handlers.stopRetranscribing?.();
+      await expect(run).resolves.toEqual({ stopped: true });
+      expect(mocks.storeTranscriptParagraphs).not.toHaveBeenCalled();
+    });
+
+    test('stops when it fails before transcribing, having been told to', async () => {
+      mocks.isUploadDeleted.mockResolvedValue(false);
+      mocks.getFinalizedUploadKey.mockReset().mockImplementation(async () => {
+        mocks.handlers.stopRetranscribing?.();
+        throw new Error('no such file');
+      });
+      await expect(start()).resolves.toEqual({ stopped: true });
+      // Or while it was finding out what failed.
+      mocks.getFinalizedUploadKey.mockRejectedValueOnce(new Error('no db'));
+      mocks.isUploadDeleted.mockImplementationOnce(async () => {
+        mocks.handlers.stopRetranscribing?.();
+        return false;
+      });
+      await expect(start()).resolves.toEqual({ stopped: true });
+      // Trying again would forget that.
+      mocks.isTranscriptReplaced.mockRejectedValueOnce(new Error('no db'));
+      await expect(start()).rejects.toMatchObject({ nonRetryable: true });
+    });
+
+    test('clears the transcript of a file with no sound', async () => {
+      mocks.probe.mockResolvedValueOnce({ streams: [], format: {} });
+      mocks.clearTranscriptParagraphs.mockClear();
+      await expect(start()).resolves.toEqual({});
+      expect(mocks.clearTranscriptParagraphs).toHaveBeenCalledOnce();
+    });
+
+    test('finishes what an earlier attempt replaced, whatever it finds', async () => {
+      mocks.attempt = 2;
+      mocks.isTranscriptReplaced.mockResolvedValueOnce(true);
+      mocks.handlers = {};
+      await start();
+      expect(mocks.isTranscriptReplaced).toHaveBeenCalledWith({
+        runId: 'run',
+        uploadRecordId: 'upload-1',
+      });
+      expect(mocks.handlers).toEqual({});
+      expect(mocks.transcribe.mock.calls.at(-1)).toEqual([
+        ...base,
+        null,
+        'cohere-transcribe-2.0',
+      ]);
+      expect(mocks.storeTranscriptParagraphs).toHaveBeenCalledOnce();
+    });
+
+    test("isn't tried again once transcribing has been, for as long as an outage", async () => {
+      const cause = new Error('CUDA error');
+      mocks.isUploadDeleted.mockResolvedValue(false);
+      mocks.transcribe.mockRejectedValueOnce(cause);
+      await expect(start()).rejects.toMatchObject({
+        nonRetryable: true,
+        cause,
+      });
+      expect(mocks.proxyOptions).toContainEqual(
+        expect.objectContaining({ retry: OUTAGE_RETRY }),
+      );
     });
   });
 

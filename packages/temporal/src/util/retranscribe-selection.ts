@@ -19,6 +19,7 @@ import {
   notExists,
   or,
   sql,
+  ne,
 } from 'drizzle-orm';
 
 import {
@@ -96,6 +97,64 @@ export async function hasReplacedWords(
     .limit(1);
   return runs.length > 0;
 }
+
+/**
+ * Whether a run made the stored Whisper transcript, or corrected it: it isn't
+ * the one from before the runs. A run notes the paragraphs it stores, so one
+ * that failed afterwards counts, and a transcript made since doesn't.
+ */
+export const isWhisperByRun = () =>
+  or(
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(Retranscription)
+        .innerJoin(
+          TranscriptParagraph,
+          sql`${TranscriptParagraph.id} = (${Retranscription.stats}->>'newParagraphId')::uuid`,
+        )
+        .where(
+          and(
+            eq(Retranscription.uploadRecordId, UploadRecord.id),
+            // Restoring can bring back the paragraph that it noted.
+            ne(Retranscription.status, 'restored'),
+          ),
+        ),
+    ),
+    // The runs from before they noted it: only `full` ones.
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(Retranscription)
+        .where(
+          and(
+            eq(Retranscription.uploadRecordId, UploadRecord.id),
+            sql`${Retranscription.stats}->>'newParagraphId' is null`,
+            eq(Retranscription.mode, 'full'),
+            eq(UploadRecord.transcriptEngine, WHISPER),
+            or(
+              eq(Retranscription.status, 'done'),
+              and(
+                eq(Retranscription.status, 'failed'),
+                sql`${Retranscription.reason} like 'The transcript was replaced, but%'`,
+              ),
+            ),
+            // Nothing has transcribed it since.
+            or(
+              isNull(UploadRecord.uploadFinalizedAt),
+              gte(Retranscription.startedAt, UploadRecord.uploadFinalizedAt),
+            ),
+            or(
+              isNull(UploadRecord.transcribingFinishedAt),
+              gte(
+                Retranscription.finishedAt,
+                UploadRecord.transcribingFinishedAt,
+              ),
+            ),
+          ),
+        ),
+    ),
+  );
 
 /** Not touched up by an earlier run. */
 const needsTouchUp = () =>

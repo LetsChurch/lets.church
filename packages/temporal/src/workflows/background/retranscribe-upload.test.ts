@@ -3,8 +3,11 @@ import { beforeEach, describe, expect, test, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   calls: [] as string[],
   cancelled: false,
+  cancelRequested: new Promise<never>(() => {}),
+  signal: vi.fn(async (_signal: { name: string }) => undefined),
   shielded: 0,
   results: {} as Record<string, unknown>,
+  patched: vi.fn((_id: string) => true),
 }));
 
 vi.mock('@temporalio/workflow', () => {
@@ -17,6 +20,17 @@ vi.mock('@temporalio/workflow', () => {
       return typeof result === 'function' ? result(...args) : result;
     });
   const activities: Record<string, ReturnType<typeof call>> = {};
+  const runChild = vi.fn(async (workflow, { args }) => {
+    mocks.calls.push(workflow.name);
+    if (
+      /^(annotateRetranscription|touchUpUpload)Workflow$/.test(workflow.name)
+    ) {
+      return workflow(...args);
+    }
+    const result = mocks.results[workflow.name];
+    if (result instanceof Error) throw result;
+    return result;
+  });
   return {
     ActivityCancellationType: { WAIT_CANCELLATION_COMPLETED: 2 },
     ApplicationFailure: {
@@ -32,22 +46,21 @@ vi.mock('@temporalio/workflow', () => {
           mocks.shielded -= 1;
         }
       },
-      current: () => ({ consideredCancelled: mocks.cancelled }),
+      current: () => ({
+        consideredCancelled: mocks.cancelled,
+        cancelRequested: mocks.cancelRequested,
+      }),
     },
     CancelledFailure,
-    executeChild: vi.fn(async (workflow, { args }) => {
-      mocks.calls.push(workflow.name);
-      if (
-        /^(annotateRetranscription|touchUpUpload)Workflow$/.test(workflow.name)
-      ) {
-        return workflow(...args);
-      }
-      const result = mocks.results[workflow.name];
-      if (result instanceof Error) throw result;
-      return result;
-    }),
+    executeChild: runChild,
+    startChild: async (...args: Parameters<typeof runChild>) => {
+      const result = runChild(...args);
+      result.catch(() => undefined);
+      return { result: () => result, signal: mocks.signal };
+    },
     isCancellation: (err: unknown) => err instanceof CancelledFailure,
     log: { warn: vi.fn() },
+    patched: mocks.patched,
     proxyActivities: () =>
       new Proxy(
         {},
@@ -60,6 +73,7 @@ vi.mock('@temporalio/workflow', () => {
   };
 });
 vi.mock('./process-media', () => ({
+  OUTAGE_RETRY: {},
   processMediaWorkflow: function processMediaWorkflow() {},
 }));
 vi.mock('./summarize-upload', () => ({
@@ -90,10 +104,13 @@ const finished = () =>
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.patched.mockReturnValue(true);
   mocks.calls.length = 0;
   mocks.cancelled = false;
+  mocks.cancelRequested = new Promise<never>(() => {});
   mocks.results = {
-    compareTranscripts: { stats: words, problem: null },
+    countTranscriptWords: 100,
+    compareTranscripts: { stats: words },
     prepareRetranscription: {
       ok: true,
       s3UploadKey: 'key',
@@ -155,13 +172,15 @@ describe('retranscribeUploadWorkflow', () => {
       'cohere-transcribe-2.0',
       'named',
       true,
+      { runId: 'run', languages: undefined },
     ]);
   });
 
-  test('full backs up, then runs the whole pipeline on Transcribe 2', async () => {
+  test('full backs up, then runs the whole pipeline in one job', async () => {
     await retranscribeUploadWorkflow({ ...params, mode: 'full' });
-    expect(mocks.calls.slice(3)).toEqual([
-      'compareTranscripts',
+    expect(mocks.calls).toEqual([
+      'prepareRetranscription',
+      'countTranscriptWords',
       'backUpTranscript',
       'processMediaWorkflow',
       'finishRetranscription',
@@ -176,14 +195,97 @@ describe('retranscribeUploadWorkflow', () => {
         'cohere-transcribe-2.0',
         undefined,
         true,
+        { runId: 'run', languages: undefined },
       ],
     });
+    expect(finished()).toEqual([{ status: 'done' }]);
+  });
+
+  test('full says when Whisper did it, and why', async () => {
+    mocks.results.processMediaWorkflow = { whisperReason: 'it looped' };
+    await retranscribeUploadWorkflow({ ...params, mode: 'full' });
+    expect(finished()).toEqual([
+      { status: 'done', reason: 'Whisper transcribed it: it looped' },
+    ]);
+  });
+
+  test('full holds back an upload in a language the run leaves out', async () => {
+    mocks.results.processMediaWorkflow = { leftOut: 'it is in es' };
+    await expect(
+      retranscribeUploadWorkflow({
+        ...params,
+        mode: 'full',
+        languages: ['en'],
+      }),
+    ).resolves.toEqual({ status: 'held_back' });
+    expect(executeChild.mock.calls[0]?.[1].args[7]).toEqual({
+      runId: 'run',
+      languages: ['en'],
+    });
+    expect(finished()).toEqual([
+      {
+        status: 'held_back',
+        reason: 'it is in es',
+        stats: { restorable: false },
+      },
+    ]);
+    // In case an earlier attempt published the new files.
+    expect(mocks.calls).toContain('publishStoredTranscript');
+  });
+
+  test('full says how long both transcripts are', async () => {
+    mocks.results.processMediaWorkflow = { words: 98 };
+    await retranscribeUploadWorkflow({ ...params, mode: 'full' });
     expect(activities.backUpTranscript).toHaveBeenCalledWith(
       { runId: 'run', uploadRecordId: 'upload' },
       'key',
-      words,
+      { oldWords: 100 },
     );
-    expect(finished()).toEqual([{ status: 'done' }]);
+    expect(finished()).toEqual([{ status: 'done', stats: { newWords: 98 } }]);
+  });
+
+  test('cancelling stops full while there is no new transcript', async () => {
+    let cancel = (_: Error) => {};
+    mocks.cancelRequested = new Promise((_, reject) => {
+      cancel = reject;
+    });
+    mocks.results.countTranscriptWords = 100;
+    executeChild.mockImplementationOnce(async () => {
+      mocks.cancelled = true;
+      cancel(new CancelledFailure('cancelled'));
+      await vi.waitFor(() => expect(mocks.signal).toHaveBeenCalled());
+      return { stopped: true };
+    });
+    await expect(
+      retranscribeUploadWorkflow({ ...params, mode: 'full' }),
+    ).rejects.toThrow('Cancelled');
+    expect(mocks.signal.mock.calls[0]?.[0].name).toBe('stopRetranscribing');
+    expect(mocks.calls).toContain('publishStoredTranscript');
+    expect(finished()).toEqual([{ status: 'failed', reason: 'cancelled' }]);
+  });
+
+  describe('a run from before one job did it all', () => {
+    beforeEach(() => {
+      mocks.patched.mockReturnValue(false);
+    });
+
+    test('transcribes and compares first', async () => {
+      await retranscribeUploadWorkflow({ ...params, mode: 'full' });
+      expect(mocks.calls).toEqual([
+        'prepareRetranscription',
+        'retranscribe_words',
+        'recordTranscriptionRun',
+        'compareTranscripts',
+        'backUpTranscript',
+        'processMediaWorkflow',
+        'finishRetranscription',
+      ]);
+      expect(activities.backUpTranscript).toHaveBeenCalledWith(
+        { runId: 'run', uploadRecordId: 'upload' },
+        'key',
+        words,
+      );
+    });
   });
 
   describe("what Transcribe 2 can't do", () => {
@@ -197,7 +299,8 @@ describe('retranscribeUploadWorkflow', () => {
       };
     });
 
-    test('goes through the whole pipeline with Whisper in full', async () => {
+    test('goes to Whisper in a full run from before one job did it all', async () => {
+      mocks.patched.mockReturnValue(false);
       await retranscribeUploadWorkflow({
         ...params,
         mode: 'full',
@@ -214,6 +317,7 @@ describe('retranscribeUploadWorkflow', () => {
         'whisper',
         'named',
         true,
+        undefined,
       ]);
       expect(finished()).toEqual([{ status: 'done', reason: noted }]);
     });
@@ -243,7 +347,7 @@ describe('retranscribeUploadWorkflow', () => {
         language: 'es',
         skipped: 'left out',
       };
-      await retranscribeUploadWorkflow({ ...params, mode: 'full' });
+      await retranscribeUploadWorkflow({ ...params, mode: 'whole-sermon' });
       expect(finished()).toEqual([{ status: 'held_back', reason: 'left out' }]);
     });
   });
@@ -274,7 +378,7 @@ describe('retranscribeUploadWorkflow', () => {
       expect(activities.storeTranscriptParagraphs).toHaveBeenCalledWith(
         'upload',
         'upload/transcript.json',
-        { keepSpeakers: true },
+        { keepSpeakers: true, runId: 'run' },
       );
       expect(activities.keepSpeakers).toHaveBeenCalledWith(
         'upload',
@@ -323,7 +427,7 @@ describe('retranscribeUploadWorkflow', () => {
       expect(activities.storeTranscriptParagraphs).toHaveBeenCalledWith(
         'upload',
         'upload/transcript.json',
-        { keepParagraphLabels: true },
+        { keepParagraphLabels: true, runId: 'run' },
       );
     });
 
@@ -351,12 +455,13 @@ describe('retranscribeUploadWorkflow', () => {
     });
   });
 
-  test('full leaves the upload alone when the new transcript is short', async () => {
-    mocks.results.compareTranscripts = { stats: words, problem: 'too short' };
+  test('a dry run of full only says how long both transcripts are', async () => {
+    const short = { oldWords: 100, newWords: 3 };
+    mocks.results.compareTranscripts = { stats: short };
     await expect(
-      retranscribeUploadWorkflow({ ...params, mode: 'full' }),
-    ).resolves.toEqual({ status: 'held_back' });
-    expect(mocks.calls).not.toContain('backUpTranscript');
+      retranscribeUploadWorkflow({ ...params, mode: 'full', dryRun: true }),
+    ).resolves.toEqual({ status: 'checked' });
+    expect(finished()).toEqual([{ status: 'checked', stats: short }]);
   });
 
   test('full leaves the upload alone when its file was replaced', async () => {
