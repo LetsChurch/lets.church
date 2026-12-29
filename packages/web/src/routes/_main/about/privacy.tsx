@@ -147,11 +147,11 @@ function RouteComponent() {
         search for on the Website, access times and dates, and other statistics.
       </p>
       <p>
-        Information collected automatically is used only to identify potential
-        cases of abuse and establish statistical information regarding the usage
-        and traffic of the Website and Services. This statistical information is
-        not otherwise aggregated in such a way that would identify any
-        particular User of the system.
+        Information collected automatically is used to operate, secure and
+        improve the Website and Services, and to establish statistical
+        information regarding their usage and traffic. This statistical
+        information is not otherwise aggregated in such a way that would
+        identify any particular User of the system.
       </p>
       <h2 id="collection-of-personal-information">
         Collection of personal information
@@ -313,12 +313,13 @@ function RouteComponent() {
         legal requirements. Service Providers are given the information they
         need only in order to perform their designated functions, and we do not
         authorize them to use or disclose any of the provided information for
-        their own marketing or other purposes. We will share and disclose your
-        information only with the following categories of Service Providers:
+        their own marketing or other purposes. We may share your information
+        with Service Providers that help us operate, secure and improve the
+        Website and Services, including providers of hosting, payment
+        processing, communications, analytics, security, mapping, and artificial
+        intelligence and content moderation services. We do not sell your
+        Personal Information.
       </p>
-      <ul>
-        <li>Payment processors</li>
-      </ul>
       <p>
         We may also disclose any Personal Information we collect, use or receive
         if required or permitted by law, such as to comply with a subpoena or
@@ -527,11 +528,7 @@ function RouteComponent() {
         reports on User activity such as how often Users visit our Website and
         Services, what pages they visit and for how long, etc. We use the
         information obtained from these analytics tools to monitor the
-        performance and improve our Website and Services. We do not use
-        third-party analytics tools to track or to collect any personally
-        identifiable information of our Users and we will not associate any
-        information gathered from the statistical reports with any individual
-        User.
+        performance and improve our Website and Services.
       </p>
       <h2 id="do-not-track-signals">Do Not Track signals</h2>
       <p>
@@ -620,9 +617,10 @@ function RouteComponent() {
       <p>
         We reserve the right to modify this Policy or its terms related to the
         Website and Services at any time at our discretion. When we do, we will
-        revise the updated date at the bottom of this page, send you an email to
-        notify you. We may also provide notice to you in other ways at our
-        discretion, such as through the contact information you have provided.
+        revise the updated date at the bottom of this page and, for material
+        changes, notify you by email or on the Website. We may also provide
+        notice to you in other ways at our discretion, such as through the
+        contact information you have provided.
       </p>
       <p>
         An updated version of this Policy will be effective immediately upon the
@@ -672,7 +670,7 @@ function RouteComponent() {
         applicable data protection laws.
       </p>
       <p>
-        <small>This document was last updated on May 3, 2023</small>
+        <small>This document was last updated on December 29, 2026</small>
       </p>
     </article>
   );
