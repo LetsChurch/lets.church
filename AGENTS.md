@@ -380,3 +380,27 @@ derived from `LC_WT` in `.envrc`.
 - In a worktree, `just wt-up` provisions and starts its stack and `just wt-down`
   deletes it. A worktree that only needs typecheck, lint, or tests doesn't need
   a stack.
+
+## Keep only the data regular work needs
+
+Regular work needs the primary checkout with its stack, and the worktrees that
+still have open work. Each full worktree costs about 6 GB, plus its databases,
+indices and Docker images, so don't leave finished ones behind.
+
+- **Skip LFS files you won't use.** They add about 2 GB to every worktree. For
+  one that needs no seed data or embeddings (and no `just wt-up`), run
+  `GIT_LFS_SKIP_SMUDGE=1 git worktree add …`. If you need some later, run
+  `git lfs pull --include '<path>'` there.
+- **Remove a worktree once its branch is merged:** `wt remove <branch>`, or
+  `just wt-down` in it and then `git worktree remove <path>`. Never delete the
+  directory first: its databases, indices and Temporal namespace stay behind,
+  and `wt-down` can no longer run from it.
+- **Remove its images too.** `just wt-down` leaves them. List them with
+  `docker images 'lc-<LC_WT>-*'` and delete them with `docker image rm`.
+- **After removing worktrees, prune old LFS objects:**
+  `git lfs prune --verify-remote`, which first checks that the remote has them.
+- **Check before you delete.** The worktree must have no uncommitted changes or
+  unmerged commits, and no other agent may be using it or its stack. Ask the
+  user before removing one you didn't create, and never use `--force` to get
+  past a refusal. Never run `just infra-prune` or `just reset` in the primary
+  checkout to free space: they delete every checkout's data.
