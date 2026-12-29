@@ -9,6 +9,7 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, isNull } from 'drizzle-orm';
 
 import { revokeApiKeysForUser } from '@/util/api-key';
+import { syncListmonkUser } from '@/util/listmonk-sync';
 import { sendBackchannelLogout } from '@/util/oidc/backchannel-logout';
 
 export async function deleteUserAccount({
@@ -66,5 +67,8 @@ export async function deleteUserAccount({
 
   // End the user's sessions on first-party sites (lets.bible) too; they keep
   // their own and don't re-check with us.
-  await sendBackchannelLogout(appUserId);
+  await Promise.all([
+    sendBackchannelLogout(appUserId),
+    syncListmonkUser(appUserId),
+  ]);
 }

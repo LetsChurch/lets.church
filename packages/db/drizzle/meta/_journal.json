@@ -505,6 +505,13 @@
       "when": 1798525517024,
       "tag": "0071_approval_request_creator",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1798571332491,
+      "tag": "0072_listmonk_subscriber",
+      "breakpoints": true
     }
   ]
 }

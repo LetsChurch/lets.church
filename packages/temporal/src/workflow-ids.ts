@@ -150,6 +150,10 @@ export function makePostUserRegistrationWorkflowId(userId: string) {
   return `postUserRegistration:${userId}`;
 }
 
+export function makeSyncListmonkUserWorkflowId(userId: string) {
+  return `syncListmonkUser:${userId}`;
+}
+
 // Organization workflows
 export function makeGeocodeOrganizationWorkflowId(id: string) {
   return `geocodeOrganization:${id}:${Date.now()}`;

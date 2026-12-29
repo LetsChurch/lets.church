@@ -50,6 +50,7 @@ import {
   makeStorageMoveWorkflowId,
   makeStorageRebalanceWorkflowId,
   makeSummarizeUploadWorkflowId,
+  makeSyncListmonkUserWorkflowId,
   makeUpdateUploadRecordWorkflowId,
   makeVerificationEmailWorkflowId,
   type ReprocessScope,
@@ -762,6 +763,21 @@ export async function postUserRegistration(
       { key: USER_ID_KEY, value: userId },
       { key: USERNAME_KEY, value: username },
     ],
+  });
+}
+
+// Bring the listmonk Users list in line with an account. A sync already running
+// is signalled to run once more, so the last pass reads the latest data.
+export async function signalSyncListmonkUser(userId: string) {
+  return signalWithStartBackground('syncListmonkUserWorkflow', {
+    taskQueue: BACKGROUND_QUEUE,
+    priority: { priorityKey: PRIORITY_USER },
+    ...staticMeta({ summary: 'Sync account to the listmonk Users list' }),
+    workflowId: makeSyncListmonkUserWorkflowId(userId),
+    args: [userId],
+    signal: emptySignal,
+    signalArgs: [],
+    typedSearchAttributes: [{ key: USER_ID_KEY, value: userId }],
   });
 }
 

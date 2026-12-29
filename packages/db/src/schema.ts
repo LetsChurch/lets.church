@@ -423,6 +423,21 @@ export const AppUserEmail = pgTable(
   }),
 );
 
+// The listmonk subscriber that stands for an account on the Users list
+// (docs/listmonk.md). It lets an email change move the same subscriber, with
+// its newsletter subscription and opt-outs. Kept here, not as an attribute in
+// listmonk, because updating a subscriber there re-sends the confirmation email
+// for any newsletter sign-up they never confirmed.
+export const AppUserListmonkSubscriber = pgTable(
+  'app_user_listmonk_subscriber',
+  {
+    appUserId: uuid('app_user_id')
+      .primaryKey()
+      .references(() => AppUser.id, { onDelete: 'cascade' }),
+    subscriberId: integer('subscriber_id').notNull().unique(),
+  },
+);
+
 // An email change the user asked for but hasn't confirmed yet. It lives apart
 // from AppUserEmail so the account's verified address keeps working (sign-in,
 // recovery, donations) until the new inbox confirms, and so a typo'd or

@@ -14,6 +14,7 @@ vi.mock('@/temporal', () => ({
 }));
 vi.mock('@/util/hcaptcha', () => ({ validateHCaptcha: async () => true }));
 const passwordReset = vi.hoisted(() => ({ sendPasswordResetEmail: vi.fn() }));
+vi.mock('@/util/listmonk-sync', () => ({ syncListmonkUser: vi.fn() }));
 vi.mock('@/util/password-reset', () => passwordReset);
 vi.mock('@/util/oidc/backchannel-logout', () => ({
   sendBackchannelLogout: vi.fn(),

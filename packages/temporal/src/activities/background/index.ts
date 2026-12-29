@@ -227,6 +227,10 @@ export { default as storeTranscriptParagraphs } from './store-transcript-paragra
 export { default as clearTranscriptParagraphs } from './clear-transcript-paragraphs';
 export { default as subscribeNewsletter } from './subscribe-newsletter';
 export { default as summarizeUpload } from './summarize-upload';
+export {
+  reconcileListmonkUsers,
+  syncListmonkUser,
+} from './sync-listmonk-users';
 export { default as translateTranscript } from './translate-transcript';
 export { default as translateUploadMetadata } from './translate-upload-metadata';
 export {

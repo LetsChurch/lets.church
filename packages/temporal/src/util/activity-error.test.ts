@@ -34,6 +34,7 @@ describe('compactActivityError', () => {
 
     expect(out).toBe(err);
     expect(err.name).toBe('DrizzleQueryError');
+    expect(err.params).toEqual([]);
     expect(err.message).toBe(
       'Failed query: insert into "transcript_paragraph" ("id", "words") values (default, $1)',
     );

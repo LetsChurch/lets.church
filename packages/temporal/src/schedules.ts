@@ -40,6 +40,12 @@ export const SCHEDULES: ScheduleDefinition[] = [
     spec: { cronExpressions: ['@daily'] },
   },
   {
+    // 3:00 Eastern: whatever the per-account listmonk syncs missed.
+    scheduleId: 'reconcile-listmonk-users',
+    workflowType: 'reconcileListmonkUsersWorkflow',
+    spec: { cronExpressions: ['0 3 * * *'], timezone: 'America/New_York' },
+  },
+  {
     // Uploads from the public API / mirror extension whose file was never
     // finished, and expired API idempotency records.
     scheduleId: 'sweep-abandoned-uploads',

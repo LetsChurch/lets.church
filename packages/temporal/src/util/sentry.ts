@@ -25,7 +25,8 @@ export function initSentry(dsn: string) {
       cookies: false,
       httpHeaders: { request: DENY_IDENTIFYING, response: DENY_IDENTIFYING },
       httpBodies: [],
-      urlQueryParams: DENY_IDENTIFYING,
+      // listmonk lookups carry an email address in `query`.
+      urlQueryParams: { deny: [...DENY_IDENTIFYING.deny, 'query'] },
       genAI: { inputs: false, outputs: false },
       databaseQueryData: false,
       queues: false,

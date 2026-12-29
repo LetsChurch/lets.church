@@ -144,6 +144,10 @@ export {
   deleteSearchDocumentWorkflow,
   syncChannelDocumentsWorkflow,
 } from './sync-channel-documents';
+export {
+  reconcileListmonkUsersWorkflow,
+  syncListmonkUserWorkflow,
+} from './sync-listmonk-users';
 export { updateCommentScoresWorkflow } from './update-comment-scores';
 export { updateDailySaltWorkflow } from './update-daily-salt';
 export {

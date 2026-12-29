@@ -29,6 +29,9 @@ vi.mock('@/util/oidc/backchannel-logout', () => ({
   sendBackchannelLogout: vi.fn(async () => {}),
 }));
 
+const syncListmonkUser = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock('@/util/listmonk-sync', () => ({ syncListmonkUser }));
+
 vi.mock('@letschurch/db', async () => {
   // The hoisted mock needs the real schema objects without importing the
   // connection-bearing package entry before DATABASE_URL can be replaced.
@@ -96,6 +99,7 @@ describe('deleteUserAccount', () => {
     expect(sessionUpdate).toEqual({ deletedAt: userUpdate.deletedAt });
     expect(refreshUpdate).toEqual({ revokedAt: userUpdate.deletedAt });
     expect(apiKeyUpdate).toEqual({ revokedAt: userUpdate.deletedAt });
+    expect(syncListmonkUser).toHaveBeenCalledExactlyOnceWith(appUserId);
   });
 
   it('rejects self-deletion before opening a transaction', async () => {

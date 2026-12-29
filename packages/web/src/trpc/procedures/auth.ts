@@ -34,6 +34,7 @@ import {
 } from '@/util/auth-token';
 import { validateHCaptcha } from '@/util/hcaptcha';
 import { createSessionJwt } from '@/util/jwt';
+import { syncListmonkUser } from '@/util/listmonk-sync';
 import logger from '@/util/logger';
 import {
   gateLoginAttempt,
@@ -524,6 +525,8 @@ export const authProcedures = {
         );
       }
 
+      await syncListmonkUser(result.appUserId);
+
       if (result.registration.subscribeNewsletter) {
         try {
           await postUserRegistration(result.appUserId, {
@@ -642,6 +645,8 @@ export const authProcedures = {
           where: (table, { eq }) => eq(table.email, tokenRecord.email),
         });
         const existingAppUserId = emailRecord?.appUserId;
+        // The account gained a verified address, by being created or here.
+        let addressVerified = false;
         let user = existingAppUserId
           ? await tx.query.AppUser.findFirst({
               where: (table, { eq }) => eq(table.id, existingAppUserId),
@@ -680,6 +685,7 @@ export const authProcedures = {
           }
           user = newUser;
           emailRecord = newEmail;
+          addressVerified = true;
         }
 
         if (!user || user.deletedAt) {
@@ -703,6 +709,7 @@ export const authProcedures = {
             twoFactorRequired: true as const,
             appUserId: user.id,
             returnTo: tokenRecord.returnTo,
+            addressVerified,
           };
         }
         if (!emailRecord.verifiedAt) {
@@ -724,6 +731,7 @@ export const authProcedures = {
             .update(AppUserEmail)
             .set({ verifiedAt: new Date() })
             .where(eq(AppUserEmail.id, emailRecord.id));
+          addressVerified = true;
           passwordCleared = user.password !== null;
           credentialsRevoked = true;
         }
@@ -741,6 +749,7 @@ export const authProcedures = {
           appUserId: user.id,
           sessionId: session.id,
           returnTo: tokenRecord.returnTo,
+          addressVerified,
           passwordCleared,
           credentialsRevoked,
         };
@@ -767,6 +776,7 @@ export const authProcedures = {
           'Signed in, but donation history could not be linked',
         );
       }
+      if (result.addressVerified) await syncListmonkUser(result.appUserId);
 
       if (result.twoFactorRequired) {
         await setPendingTwoFactor(result.appUserId);
@@ -1035,7 +1045,10 @@ export const authProcedures = {
               'This address isn’t verified on its account, which uses two-factor authentication. Reset the password from the account’s verified address instead.',
           };
         }
-        await sendBackchannelLogout(reset.appUserId);
+        await Promise.all([
+          sendBackchannelLogout(reset.appUserId),
+          syncListmonkUser(reset.appUserId),
+        ]);
 
         moduleLogger.info('Password reset completed');
 

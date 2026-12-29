@@ -49,6 +49,8 @@ export function compactActivityError(err: unknown): unknown {
       // The driver's error (its cause) says what went wrong; the params are
       // the bulk. Name it so it's recognizable once Temporal serializes it.
       current.name = 'DrizzleQueryError';
+      // Loggers copy an error's own fields too, and these can be personal data.
+      current.params = [];
       setMessage(
         current,
         `Failed query: ${truncate(current.query, MAX_QUERY_CHARS)}`,

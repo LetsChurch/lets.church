@@ -133,6 +133,7 @@ import { revokeApiKeysForUser } from '@/util/api-key';
 import { normalizeAuthEmail } from '@/util/auth-token';
 import { mantineAvatarSm2x } from '@/util/avatar-sizes';
 import { clearByPrefix } from '@/util/cache';
+import { syncListmonkUser } from '@/util/listmonk-sync';
 import logger from '@/util/logger';
 import {
   getMaintenanceSettings,
@@ -1940,6 +1941,7 @@ export const adminRouter = router({
 
           return { ...newUser, emails };
         });
+        await syncListmonkUser(user.id);
 
         moduleLogger.info(
           {
@@ -2040,6 +2042,7 @@ export const adminRouter = router({
                 .set({ email })
                 .where(eq(AppUserEmail.id, targetEmail.id));
             });
+            await syncListmonkUser(input.appUserId);
           }
         }
 
@@ -2216,7 +2219,10 @@ export const adminRouter = router({
             );
         });
         // lets.bible keeps its own session and never re-checks the ban.
-        await sendBackchannelLogout(input.appUserId);
+        await Promise.all([
+          sendBackchannelLogout(input.appUserId),
+          syncListmonkUser(input.appUserId),
+        ]);
 
         moduleLogger.info(
           {
@@ -2280,6 +2286,7 @@ export const adminRouter = router({
         if (!updatedUser) {
           throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
         }
+        await syncListmonkUser(input.appUserId);
 
         moduleLogger.info(
           {

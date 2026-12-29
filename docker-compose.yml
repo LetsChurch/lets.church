@@ -255,6 +255,11 @@ services:
       DATABASE_URL: postgres://letschurch:password@postgres:5432/${LC_PG_DATABASE:-letschurch}
       OPENSEARCH_URL: http://opensearch:9200
       LISTMONK_INTERNAL_URL: http://listmonk:9000
+      # Keeps the Users list in line with accounts (docs/listmonk.md); without
+      # a list id it doesn't.
+      LISTMONK_API_USER: ${LISTMONK_API_USER}
+      LISTMONK_API_TOKEN: ${LISTMONK_API_TOKEN}
+      LISTMONK_USERS_LIST_ID: ${LISTMONK_USERS_LIST_ID:-}
       MAPBOX_GEOCODING_TOKEN: ${MAPBOX_GEOCODING_TOKEN}
       SMTP_URL: smtp://mailpit:1025?pool=true
       ADMIN_EMAIL: ${ADMIN_EMAIL}

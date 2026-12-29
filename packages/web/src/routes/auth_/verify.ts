@@ -5,6 +5,7 @@ import { z } from 'zod';
 
 import { getSession } from '@/util/auth';
 import { sendEmailChangeNotice } from '@/util/email-change-notice';
+import { syncListmonkUser } from '@/util/listmonk-sync';
 import logger from '@/util/logger';
 import { loginPath } from '@/util/oidc/config';
 import { isPendingEmailExpired } from '@/util/pending-email';
@@ -222,6 +223,7 @@ export const Route = createFileRoute('/auth_/verify')({
 
         if (result.length > 0) {
           await linkDonations(userIdFull);
+          await syncListmonkUser(userIdFull);
           return redirectTo('/');
         }
 
@@ -246,6 +248,7 @@ export const Route = createFileRoute('/auth_/verify')({
         if (change?.replaced) {
           await linkDonations(userIdFull);
           await notifyReplacedAddresses(userIdFull, change.replaced);
+          await syncListmonkUser(userIdFull);
         }
         if (change) return profileRedirect(change.result);
 
