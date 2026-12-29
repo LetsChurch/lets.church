@@ -3,6 +3,7 @@ import {
   Channel,
   CommentModeration,
   db,
+  ImageModeration,
   UploadModeration,
   UploadRecord,
   UploadUserComment,
@@ -13,15 +14,17 @@ import {
   staticMeta,
   uploadDashboardLinks,
 } from '@letschurch/temporal/util/dashboard-links';
+import { IMAGE_POLICY_AREAS } from '@letschurch/temporal/util/image-moderation-policy';
 import { POLICY_AREAS } from '@letschurch/temporal/util/moderation-policy';
 import { TRPCError } from '@trpc/server';
-import { and, count, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, count, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 
 import {
   moderationChannelsInputSchema,
   moderationCommentListInputSchema,
+  moderationKindSchema,
   moderationListInputSchema,
 } from '@/schemas/dashboard/moderation';
 import {
@@ -35,8 +38,18 @@ import {
   wakeAnnouncers,
 } from '@/util/notification-wake';
 import { reindexUploads } from '@/util/search-sync';
+import { getPublicMediaUrl, imageUrl } from '@/util/server-env';
 
 import { authProcedure, router } from '../../trpc';
+import {
+  countImages,
+  deleteImageCopies,
+  deleteLiveImage,
+  imageModerationFilters,
+  selectImageChannels,
+  selectImages,
+  takeDownImage,
+} from './image-moderation';
 import {
   commentModerationFilters,
   moderationOrderBy,
@@ -64,19 +77,62 @@ const adminProcedure = authProcedure.use(async ({ ctx, next }) => {
 const areaLabels: Record<string, string> = Object.fromEntries(
   POLICY_AREAS.map((a) => [a.id, a.label]),
 );
+const imageAreaLabels: Record<string, string> = Object.fromEntries(
+  IMAGE_POLICY_AREAS.map((a) => [a.id, a.label]),
+);
 
 const PAGE_SIZE = 25;
 
 const Reviewer = alias(AppUser, 'reviewer');
 
-function labelScreenAreas(screenAreas: Record<string, number>) {
+function labelScreenAreas(
+  screenAreas: Record<string, number>,
+  labels = areaLabels,
+) {
   return Object.entries(screenAreas)
     .map(([id, probability]) => ({
       id,
-      label: areaLabels[id] ?? id,
+      label: labels[id] ?? id,
       probability,
     }))
     .sort((a, b) => b.probability - a.probability);
+}
+
+/** Delete a flagged image from the site, or say that nothing was changed. */
+async function deleteFlaggedImage(image: { path: string; location: string }) {
+  try {
+    await deleteLiveImage(image);
+  } catch (error) {
+    moduleLogger.error(
+      {
+        targetId: image.path,
+        err: error instanceof Error ? error : new Error(String(error)),
+      },
+      'Could not delete a flagged image from storage',
+    );
+    throw new TRPCError({
+      code: 'INTERNAL_SERVER_ERROR',
+      message:
+        'The image could not be deleted from storage, so nothing was changed. Try again.',
+      cause: error,
+    });
+  }
+}
+
+/** Delete a removed image's other copies; returns the locations that failed. */
+async function deleteLeftoverCopies(image: { path: string; location: string }) {
+  const failures = await deleteImageCopies(image);
+  for (const { location, error } of failures) {
+    moduleLogger.error(
+      {
+        targetId: image.path,
+        context: { location },
+        err: error instanceof Error ? error : new Error(String(error)),
+      },
+      'Could not delete a copy of a removed image',
+    );
+  }
+  return failures.map((f) => f.location);
 }
 
 function labelLlmAreas(llmAreas: string[] | null) {
@@ -88,9 +144,13 @@ const liveComment = isNull(UploadRecord.deletedAt);
 
 export const adminModerationRouter = router({
   /** Policy area labels, so the page can show names for the stored ids. */
-  areas: adminProcedure.query(() =>
-    POLICY_AREAS.map((a) => ({ id: a.id, label: a.label })),
-  ),
+  areas: adminProcedure
+    .input(z.object({ kind: moderationKindSchema }))
+    .query(({ input }) =>
+      (input.kind === 'images' ? IMAGE_POLICY_AREAS : POLICY_AREAS).map(
+        (a) => ({ id: a.id as string, label: a.label as string }),
+      ),
+    ),
 
   /**
    * Channels to filter a queue by, those with the most in the given status
@@ -100,6 +160,7 @@ export const adminModerationRouter = router({
   channels: adminProcedure
     .input(moderationChannelsInputSchema)
     .query(({ input }) => {
+      if (input.kind === 'images') return selectImageChannels(db, input.status);
       const table =
         input.kind === 'comments' ? CommentModeration : UploadModeration;
       const matching = count(
@@ -326,7 +387,25 @@ export const adminModerationRouter = router({
             ),
           )
           .returning({ id: UploadModeration.uploadRecordId });
-        return { dequeued: dequeued.length };
+        const images = await tx
+          .delete(ImageModeration)
+          .where(
+            and(
+              eq(ImageModeration.status, 'PENDING'),
+              or(
+                eq(ImageModeration.channelId, input.channelId),
+                inArray(
+                  ImageModeration.uploadRecordId,
+                  tx
+                    .select({ id: UploadRecord.id })
+                    .from(UploadRecord)
+                    .where(eq(UploadRecord.channelId, input.channelId)),
+                ),
+              ),
+            ),
+          )
+          .returning({ path: ImageModeration.path });
+        return { dequeued: dequeued.length + images.length };
       });
       if (!result) {
         throw new TRPCError({
@@ -610,5 +689,134 @@ export const adminModerationRouter = router({
         'Started comment moderation re-screen',
       );
       return { success: true };
+    }),
+
+  // --------------------------------------------------------------- images
+
+  /** Flagged images still in use, for the admin index card. */
+  pendingImageCount: adminProcedure.query(() =>
+    countImages(
+      db,
+      and(
+        eq(ImageModeration.status, 'PENDING'),
+        imageModerationFilters({ status: 'PENDING', page: 1 }),
+      ),
+    ).then((r) => r[0]?.count ?? 0),
+  ),
+
+  imageList: adminProcedure
+    .input(moderationCommentListInputSchema)
+    .query(async ({ input }) => {
+      const [rows, totals] = await Promise.all([
+        selectImages(db, input, {
+          limit: PAGE_SIZE,
+          offset: (input.page - 1) * PAGE_SIZE,
+        }),
+        countImages(db, imageModerationFilters(input)),
+      ]);
+      const counts = { PENDING: 0, DISMISSED: 0, ACTIONED: 0, CLEAR: 0 };
+      for (const t of totals) counts[t.status] = t.count;
+      return {
+        items: rows.map(({ location, ...r }) => ({
+          ...r,
+          // Null once the file is gone.
+          imageUrl: imageUrl(location, r.path, {
+            resize: { width: 640, height: 640 },
+          }),
+          // The file itself: the preview is small and shows only the first
+          // frame of an animation.
+          originalUrl: location ? getPublicMediaUrl(location, r.path) : null,
+          screenAreas: labelScreenAreas(r.screenAreas, imageAreaLabels),
+        })),
+        counts,
+        page: input.page,
+        pageSize: PAGE_SIZE,
+        totalPages: Math.max(1, Math.ceil(counts[input.status] / PAGE_SIZE)),
+      };
+    }),
+
+  /**
+   * Record an admin's decision on a flagged image. `remove`, only with a
+   * confirmed violation, takes it off the site and deletes the public file,
+   * which can't be undone here: its owner has to upload one again.
+   */
+  resolveImage: adminProcedure
+    .input(
+      z.object({
+        path: z.string().min(1).max(500),
+        status: z.enum(['DISMISSED', 'ACTIONED', 'PENDING']),
+        note: z.string().trim().max(2000).optional(),
+        remove: z.boolean().default(false),
+        /** To reopen: when the decision to undo was made. */
+        reviewedAt: z.date().optional(),
+      }),
+    )
+    .mutation(async ({ ctx, input }) => {
+      if (input.remove && input.status !== 'ACTIONED') {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Only a confirmed violation can remove the image',
+        });
+      }
+      const reopening = input.status === 'PENDING';
+      if (reopening && !input.reviewedAt) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Say which decision to undo',
+        });
+      }
+      const now = new Date();
+      const result = await db.transaction(async (tx) => {
+        const rows = await tx
+          .update(ImageModeration)
+          .set({
+            status: input.status,
+            reviewedById: reopening ? null : ctx.session.appUserId,
+            reviewedAt: reopening ? null : now,
+            reviewNote: reopening ? null : input.note || null,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(ImageModeration.path, input.path),
+              // Only what the admin was looking at: a stale page must not
+              // undo another admin's decision, or delete an image they kept.
+              input.reviewedAt && reopening
+                ? eq(ImageModeration.reviewedAt, input.reviewedAt)
+                : eq(ImageModeration.status, 'PENDING'),
+            ),
+          )
+          .returning({ path: ImageModeration.path });
+        if (rows.length === 0) return null;
+        const removed = input.remove
+          ? await takeDownImage(tx, input.path)
+          : null;
+        // Before the commit, so that when storage fails nothing changed and
+        // the admin can try again. Deleting a file twice is harmless.
+        if (removed) await deleteFlaggedImage(removed);
+        return { removed };
+      });
+      if (!result) {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message:
+            'Another admin has already changed this image’s review. The list has been refreshed.',
+        });
+      }
+      const { removed } = result;
+      // After the commit: another location's outage must not hold up or undo
+      // the removal.
+      const leftoverLocations = removed
+        ? await deleteLeftoverCopies(removed)
+        : [];
+      moduleLogger.info(
+        {
+          appUserId: ctx.session.appUserId,
+          targetId: input.path,
+          context: { status: input.status, removed: removed !== null },
+        },
+        'Resolved image moderation screen',
+      );
+      return { success: true, removed: removed !== null, leftoverLocations };
     }),
 });

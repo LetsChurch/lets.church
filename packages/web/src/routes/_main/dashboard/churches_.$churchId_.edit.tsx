@@ -25,6 +25,7 @@ import { trpcClient, useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { preloadImage } from '@/util/image-preload';
 import { doMultipartUpload } from '@/util/multipart-upload';
+import { tryImageUpload } from '@/util/try-image-upload';
 
 export const Route = createFileRoute(
   '/_main/dashboard/churches_/$churchId_/edit',
@@ -170,12 +171,14 @@ function ChurchEditPage() {
             title: 'Success',
             message: 'Church updated successfully!',
           });
-          resetDroppedAvatar();
         }
 
         await queryClient.invalidateQueries(
           trpc.dashboard.churches.pathFilter(),
         );
+
+        // The avatar wasn't uploaded: stay, so they can save it again.
+        if (newAvatarFile && !isProcessingAvatar) return;
 
         await router.navigate({
           to: '/dashboard/churches/$churchId',
@@ -214,30 +217,32 @@ function ChurchEditPage() {
     },
     onSubmit: async ({ value }) => {
       if (newAvatarFile) {
-        setAvatarUrlBeforeUpload(church?.avatarUrl || null);
+        await tryImageUpload('avatar', async () => {
+          setAvatarUrlBeforeUpload(church?.avatarUrl || null);
 
-        const mpu =
-          await trpcClient.dashboard.churches.createMultipartUpload.mutate({
+          const mpu =
+            await trpcClient.dashboard.churches.createMultipartUpload.mutate({
+              churchId,
+              targetId: churchId,
+              uploadMimeType: newAvatarFile.type,
+              bytes: newAvatarFile.size,
+            });
+
+          const uploadPromise = doMultipartUpload(
+            newAvatarFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.dashboard.churches.finalizeMultipartUpload.mutate({
             churchId,
-            targetId: churchId,
-            uploadMimeType: newAvatarFile.type,
-            bytes: newAvatarFile.size,
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
           });
 
-        const uploadPromise = doMultipartUpload(
-          newAvatarFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.dashboard.churches.finalizeMultipartUpload.mutate({
-          churchId,
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
+          setIsProcessingAvatar(true);
         });
-
-        setIsProcessingAvatar(true);
       }
 
       // Transform addresses to convert null to undefined for Zod schema compatibility

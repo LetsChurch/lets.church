@@ -85,6 +85,7 @@ import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
 import { doMultipartUpload } from '@/util/multipart-upload';
 import { stopMediaElement } from '@/util/stop-media-element';
+import { tryImageUpload } from '@/util/try-image-upload';
 
 import { MoveStorageModal } from './-components/move-storage-modal';
 import { SpeakerLabelingModal } from './-components/speaker-labeling-modal';
@@ -484,8 +485,6 @@ function ChannelUploadPage() {
           });
         }
 
-        resetDroppedThumbnail();
-
         await queryClient.invalidateQueries({
           queryKey: trpc.dashboard.channels.getUploadRecord.queryKey({
             channelId,
@@ -781,35 +780,40 @@ function ChannelUploadPage() {
     },
     onSubmit: async ({ value }) => {
       try {
+        let thumbnailSaved = true;
         if (newThumbnailFile) {
-          setOverrideThumbnailUrlBeforeUpload(upload.overrideThumbnailUrl);
-          setThumbnailChosenAtBeforeUpload(toTime(upload.thumbnailChosenAt));
+          thumbnailSaved = await tryImageUpload('thumbnail', async () => {
+            setOverrideThumbnailUrlBeforeUpload(upload.overrideThumbnailUrl);
+            setThumbnailChosenAtBeforeUpload(toTime(upload.thumbnailChosenAt));
 
-          const mpu =
-            await trpcClient.dashboard.channels.createMultipartUpload.mutate({
-              channelId,
-              targetId: uploadId,
-              uploadMimeType: newThumbnailFile.type,
-              postProcess: 'thumbnail',
-              bytes: newThumbnailFile.size,
-            });
+            const mpu =
+              await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+                channelId,
+                targetId: uploadId,
+                uploadMimeType: newThumbnailFile.type,
+                postProcess: 'thumbnail',
+                bytes: newThumbnailFile.size,
+              });
 
-          const uploadPromise = doMultipartUpload(
-            newThumbnailFile,
-            mpu.urls,
-            mpu.partSize,
-          );
+            const uploadPromise = doMultipartUpload(
+              newThumbnailFile,
+              mpu.urls,
+              mpu.partSize,
+            );
 
-          const { requestedAt } =
-            await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
-              channelId,
-              s3UploadKey: mpu.s3UploadKey,
-              s3UploadId: mpu.s3UploadId,
-              s3PartETags: await uploadPromise,
-            });
+            const { requestedAt } =
+              await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate(
+                {
+                  channelId,
+                  s3UploadKey: mpu.s3UploadKey,
+                  s3UploadId: mpu.s3UploadId,
+                  s3PartETags: await uploadPromise,
+                },
+              );
 
-          setThumbnailRequestedAt(toTime(requestedAt));
-          setIsProcessingThumbnail(true);
+            setThumbnailRequestedAt(toTime(requestedAt));
+            setIsProcessingThumbnail(true);
+          });
         } else if (selectedGeneratedThumbnailIndex !== null) {
           await setGeneratedThumbnailMutation.mutateAsync({
             channelId,
@@ -830,6 +834,7 @@ function ChannelUploadPage() {
           uploadId,
           ...value,
         });
+        if (thumbnailSaved) resetDroppedThumbnail();
 
         // Handle series change
         const newSeriesId = value.seriesId ?? null;

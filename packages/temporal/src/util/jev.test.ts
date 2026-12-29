@@ -147,3 +147,50 @@ describe('decideWithJev', () => {
     );
   });
 });
+
+describe('decideImagesWithJev', () => {
+  const ask = async (count: number) => {
+    const jev = await loadJev('secret-key');
+    const fetchMock = vi.fn(async () => jsonResponse(200, okBody));
+    await jev.decideImagesWithJev(
+      Array.from({ length: count }, (_, i) => new Uint8Array([i, 1, 2])),
+      { area_obscene: { type: 'noul', instructions: 'q' } },
+      { model: 'jev-x', fetch: fetchMock as unknown as typeof fetch },
+    );
+    const [, init] = fetchMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    const form = init.body as FormData;
+    const request = JSON.parse(await (form.get('request') as File).text()) as {
+      model: string;
+      state: { image: string | string[] };
+      assets: Record<string, { part: string }>;
+    };
+    return { headers: new Headers(init.headers), form, request };
+  };
+
+  test('sends the image as a part the state refers to', async () => {
+    const { headers, form, request } = await ask(1);
+    expect(headers.get('Authorization')).toBe('Bearer secret-key');
+    expect(headers.get('TypeSafe-Danger-Zone-Images')).toBe('true');
+    // fetch has to set this itself, with the multipart boundary.
+    expect(headers.has('Content-Type')).toBe(false);
+    expect(request.model).toBe('jev-x');
+    // The API wants the JSON first.
+    expect([...form.keys()][0]).toBe('request');
+    const part = request.assets[request.state.image as string]?.part;
+    const file = form.get(part ?? '') as File;
+    expect(file.type).toBe('image/jpeg');
+    expect([...new Uint8Array(await file.arrayBuffer())]).toEqual([0, 1, 2]);
+  });
+
+  test('refers to every one of several images', async () => {
+    const { form, request } = await ask(3);
+    expect(request.state.image).toEqual(Object.keys(request.assets));
+    expect(request.state.image).toHaveLength(3);
+    for (const { part } of Object.values(request.assets)) {
+      expect(form.has(part)).toBe(true);
+    }
+  });
+});

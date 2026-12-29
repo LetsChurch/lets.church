@@ -54,6 +54,7 @@ import {
   mantineAvatarXl2x,
 } from '@/util/avatar-sizes';
 import { creatorEmailLabel } from '@/util/creator-email';
+import { enforceImageUploadLimit } from '@/util/image-upload-rate-limit';
 import logger from '@/util/logger';
 import { multipartKeyTargetId } from '@/util/media-multipart';
 import { reindexOrganizations } from '@/util/search-sync';
@@ -1638,7 +1639,9 @@ export const churchRouter = router({
 
   createMultipartUpload: churchAdminProcedure
     .input(multipartUploadSchema)
-    .mutation(async ({ input: { churchId, uploadMimeType, bytes } }) => {
+    .mutation(async ({ ctx, input: { churchId, uploadMimeType, bytes } }) => {
+      await enforceImageUploadLimit(ctx.session.appUserId);
+
       // The organization avatar always belongs to the authorized church. Ignore
       // any client-supplied targetId: trusting it would let a church admin
       // overwrite another organization's avatar by passing its id.

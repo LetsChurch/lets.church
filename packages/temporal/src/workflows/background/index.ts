@@ -84,6 +84,7 @@ export {
   type ModerateCommentOptions,
   moderateCommentWorkflow,
 } from './moderate-comment';
+export { moderateImageWorkflow } from './moderate-image';
 export { indexDocumentWorkflow } from './index-document';
 export { suggestUploadSeriesWorkflow } from './suggest-upload-series';
 export {

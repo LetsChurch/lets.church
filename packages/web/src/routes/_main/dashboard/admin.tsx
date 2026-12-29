@@ -111,6 +111,8 @@ function AdminPage() {
     useQuery(
       trpc.dashboard.admin.moderation.pendingCommentCount.queryOptions(),
     );
+  const { data: imagesPendingCount, isLoading: isLoadingImageModeration } =
+    useQuery(trpc.dashboard.admin.moderation.pendingImageCount.queryOptions());
 
   const { data: deletingUploadsCount, isLoading: isLoadingDeleting } = useQuery(
     trpc.dashboard.admin.getDeletingUploadsCount.queryOptions(),
@@ -245,6 +247,30 @@ function AdminPage() {
             </div>
             <Text size="sm" c="dimmed">
               Comments the policy screen flagged, with a second opinion
+            </Text>
+          </div>
+        </Link>
+        <Link
+          to="/dashboard/admin/moderation"
+          search={{ kind: 'images' }}
+          className="block"
+        >
+          <div className="dashboard-card" data-interactive="true">
+            <div className="mb-2.5 flex flex-wrap items-center justify-between gap-4">
+              <Text fw={500}>Image moderation</Text>
+              {isLoadingImageModeration ? (
+                <Loader size="xs" />
+              ) : (
+                <Badge
+                  color={imagesPendingCount ? 'orange' : 'green'}
+                  size="sm"
+                >
+                  {imagesPendingCount ? imagesPendingCount : 'None'}
+                </Badge>
+              )}
+            </div>
+            <Text size="sm" c="dimmed">
+              Avatars, covers and thumbnails the policy screen flagged
             </Text>
           </div>
         </Link>

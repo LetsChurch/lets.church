@@ -192,8 +192,10 @@ export {
   judgeCommentModeration,
   default as screenCommentModeration,
 } from './moderate-comment';
+export { default as screenImageModeration } from './moderate-image';
 export {
   buildCommentModerationAlertEmail,
+  buildImageModerationAlertEmail,
   buildModerationAlertEmail,
 } from './moderation-alert';
 export { suggestUploadSeries } from './suggest-upload-series';

@@ -2587,6 +2587,91 @@ export const CommentModeration = pgTable(
   }),
 );
 
+// One automated moderation screen per uploaded image (avatar, cover or custom
+// thumbnail), keyed by the image's path in the public bucket, which is unique
+// to each upload of it. Exactly one owner is set, by `imageType`. The owner's
+// own path column says whether the image is still in use. A replaced avatar or
+// cover leaves the queue; a replaced thumbnail stays, since its file does too.
+// Images go live before they are screened; an admin's removal clears the
+// owner's path.
+export const ImageModeration = pgTable(
+  'image_moderation',
+  {
+    path: text('path').primaryKey(),
+    imageType: UploadStateType('image_type').notNull(),
+    uploadRecordId: uuid('upload_record_id'),
+    channelId: uuid('channel_id'),
+    organizationId: uuid('organization_id'),
+    appUserId: uuid('app_user_id'),
+    status: UploadModerationStatus('status').notNull(),
+    policyVersion: text('policy_version').notNull(),
+    screenModel: text('screen_model').notNull(),
+    // 'allow' | 'review' | 'reject'
+    screenDecision: text('screen_decision').notNull(),
+    screenDecisionProbabilities: jsonb('screen_decision_probabilities')
+      .$type<Record<string, number>>()
+      .notNull(),
+    // Image policy area id -> probability of a violation.
+    screenAreas: jsonb('screen_areas')
+      .$type<Record<string, number>>()
+      .notNull(),
+    screenedAt: timestamp('screened_at', { precision: 3 }).notNull(),
+    reviewedById: uuid('reviewed_by_id'),
+    reviewedAt: timestamp('reviewed_at', { precision: 3 }),
+    reviewNote: text('review_note'),
+    // When the site admin was emailed about this image.
+    alertedAt: timestamp('alerted_at', { precision: 3 }),
+    createdAt: timestamp('created_at', { precision: 3 }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { precision: 3 }).notNull(),
+  },
+  (ImageModeration) => ({
+    image_moderation_uploadRecord_fkey: foreignKey({
+      name: 'image_moderation_uploadRecord_fkey',
+      columns: [ImageModeration.uploadRecordId],
+      foreignColumns: [UploadRecord.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    image_moderation_channel_fkey: foreignKey({
+      name: 'image_moderation_channel_fkey',
+      columns: [ImageModeration.channelId],
+      foreignColumns: [Channel.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    image_moderation_organization_fkey: foreignKey({
+      name: 'image_moderation_organization_fkey',
+      columns: [ImageModeration.organizationId],
+      foreignColumns: [Organization.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    image_moderation_appUser_fkey: foreignKey({
+      name: 'image_moderation_appUser_fkey',
+      columns: [ImageModeration.appUserId],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('cascade')
+      .onUpdate('cascade'),
+    image_moderation_reviewedBy_fkey: foreignKey({
+      name: 'image_moderation_reviewedBy_fkey',
+      columns: [ImageModeration.reviewedById],
+      foreignColumns: [AppUser.id],
+    })
+      .onDelete('set null')
+      .onUpdate('cascade'),
+    image_moderation_status_screened_at_idx: index(
+      'image_moderation_status_screened_at_idx',
+    ).on(ImageModeration.status, ImageModeration.screenedAt),
+    image_moderation_upload_record_id_idx: index(
+      'image_moderation_upload_record_id_idx',
+    ).on(ImageModeration.uploadRecordId),
+    image_moderation_channel_id_idx: index(
+      'image_moderation_channel_id_idx',
+    ).on(ImageModeration.channelId),
+  }),
+);
+
 // A printable study guide for one upload, generated on first request by
 // `generateStudyGuideWorkflow` and rendered to PDF on each download. `content`
 // is the validated `StudyGuideContent` from @letschurch/temporal's

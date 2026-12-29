@@ -10,3 +10,5 @@ export const uploadPostProcessValues = [
 ] as const;
 
 export type UploadPostProcessValue = (typeof uploadPostProcessValues)[number];
+/** The uploads that are images. */
+export type ImagePostProcessValue = Exclude<UploadPostProcessValue, 'media'>;

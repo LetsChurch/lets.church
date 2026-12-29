@@ -48,8 +48,11 @@ export const moderationListInputSchema =
   });
 export type ModerationListInput = z.infer<typeof moderationListInputSchema>;
 
+export const moderationKindSchema = z.enum(['uploads', 'comments', 'images']);
+export type ModerationKind = z.infer<typeof moderationKindSchema>;
+
 export const moderationChannelsInputSchema = z.object({
-  kind: z.enum(['uploads', 'comments']),
+  kind: moderationKindSchema,
   status: moderationStatusSchema,
 });
 
@@ -59,7 +62,7 @@ function lenient<T extends z.ZodType>(schema: T) {
 }
 
 export const moderationSearchSchema = z.object({
-  kind: lenient(z.enum(['uploads', 'comments'])),
+  kind: lenient(moderationKindSchema),
   status: lenient(moderationStatusSchema),
   page: lenient(pageSchema),
   // The router parses a hand-typed `?q=2026` as a number.

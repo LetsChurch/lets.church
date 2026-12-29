@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+
 import { z } from 'zod';
 
 import { JEV_SCREEN_MODEL } from './moderation-policy';
@@ -25,7 +27,10 @@ const env = z
 /** Pinned in moderation-policy.ts, where it counts toward POLICY_VERSION. */
 export const JEV_MODEL = JEV_SCREEN_MODEL;
 /** Canonical id for `llm_call` and the pricing table. */
-export const JEV_MODEL_ID = `typesafe/${JEV_MODEL}`;
+export function jevModelId(model: string) {
+  return `typesafe/${model}`;
+}
+export const JEV_MODEL_ID = jevModelId(JEV_MODEL);
 /** Jev's per-request input ceiling, measured at ~32k tokens. */
 export const JEV_MAX_INPUT_TOKENS = 32_000;
 
@@ -122,10 +127,81 @@ export class JevAuthError extends Error {
   override name = 'JevAuthError';
 }
 
-export async function decideWithJev(
+/**
+ * The request for a question set about images: the JSON body, then each JPEG
+ * as its own part. The state names an image by its reference, a UUID so no
+ * other text in the request can match it. One image is `image` itself;
+ * several are a list.
+ */
+function imageForm(
+  model: string,
+  images: ReadonlyArray<Uint8Array>,
+  questions: Record<string, JevQuestion>,
+): FormData {
+  const refs = images.map(() => randomUUID());
+  const form = new FormData();
+  form.append(
+    'request',
+    new Blob(
+      [
+        JSON.stringify({
+          model,
+          state: { image: refs.length === 1 ? refs[0] : refs },
+          assets: Object.fromEntries(
+            refs.map((ref, i) => [ref, { type: 'image', part: `image-${i}` }]),
+          ),
+          questions,
+        }),
+      ],
+      { type: 'application/json' },
+    ),
+  );
+  images.forEach((image, i) => {
+    form.append(
+      `image-${i}`,
+      new Blob([new Uint8Array(image)], { type: 'image/jpeg' }),
+      `image-${i}.jpg`,
+    );
+  });
+  return form;
+}
+
+type JevOptions = {
+  model?: string;
+  signal?: AbortSignal;
+  fetch?: typeof fetch;
+};
+
+export function decideWithJev(
   state: unknown,
   questions: Record<string, JevQuestion>,
-  options: { signal?: AbortSignal; fetch?: typeof fetch } = {},
+  { model = JEV_MODEL, ...options }: JevOptions = {},
+): Promise<JevResponse> {
+  return postToJev(
+    { 'Content-Type': 'application/json' },
+    JSON.stringify({ model, state, questions }),
+    options,
+  );
+}
+
+/** Ask Jev about JPEGs (see moderationImages), as `image` in the state. */
+export function decideImagesWithJev(
+  images: ReadonlyArray<Uint8Array>,
+  questions: Record<string, JevQuestion>,
+  { model = JEV_MODEL, ...options }: JevOptions = {},
+): Promise<JevResponse> {
+  return postToJev(
+    // TypeSafe's opt-in for image input, which they still call experimental.
+    { 'TypeSafe-Danger-Zone-Images': 'true' },
+    imageForm(model, images, questions),
+    options,
+  );
+}
+
+async function postToJev(
+  headers: Record<string, string>,
+  body: string | FormData,
+  options: Omit<JevOptions, 'model'>,
 ): Promise<JevResponse> {
   const apiKey = env.TYPESAFE_AI_API_KEY;
   if (!apiKey) throw new Error('TYPESAFE_AI_API_KEY is not set');
@@ -138,20 +214,20 @@ export async function decideWithJev(
     {
       method: 'POST',
       headers: {
+        ...headers,
         Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ model: JEV_MODEL, state, questions }),
+      body,
       signal,
     },
   );
   if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    if (body.includes('max_tokens_exceeded')) {
+    const text = await response.text().catch(() => '');
+    if (text.includes('max_tokens_exceeded')) {
       throw new JevInputTooLargeError('Jev input exceeded its token limit');
     }
     // Keep provider error bodies out of messages beyond a short excerpt.
-    const detail = `Jev request failed: HTTP ${response.status} ${body.slice(0, 200)}`;
+    const detail = `Jev request failed: HTTP ${response.status} ${text.slice(0, 200)}`;
     if (response.status === 401 || response.status === 403) {
       throw new JevAuthError(detail);
     }

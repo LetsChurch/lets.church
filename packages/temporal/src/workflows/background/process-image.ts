@@ -1,8 +1,14 @@
-import { proxyActivities } from '@temporalio/workflow';
+import {
+  ParentClosePolicy,
+  patched,
+  proxyActivities,
+  startChild,
+} from '@temporalio/workflow';
 
 import type * as processUploadActivities from '../../activities/background';
-import { BACKGROUND_QUEUE } from '../../queues';
+import { BACKGROUND_QUEUE, PRIORITY_SYSTEM } from '../../queues';
 import type { UploadPostProcessValue } from '../../util/types';
+import { moderateImageWorkflow } from './moderate-image';
 
 const {
   setUploadThumbnail,
@@ -52,5 +58,19 @@ export async function processImageWorkflow(
     await setOrganizationAvatar(targetId, path, blurhash, storageLocation);
   } else if (postProcess === 'organizationCover') {
     await setOrganizationCover(targetId, path, blurhash, storageLocation);
+  }
+
+  // The image is live; screen it on its own time, so a Jev outage never holds
+  // up or fails an upload. A superseded thumbnail goes too: its file is public
+  // all the same.
+  if (postProcess !== 'media' && patched('moderate-image-v1')) {
+    await startChild(moderateImageWorkflow, {
+      args: [{ path, imageType: postProcess, targetId }],
+      workflowId: `moderateImage:${path}`,
+      taskQueue: BACKGROUND_QUEUE,
+      priority: { priorityKey: PRIORITY_SYSTEM },
+      parentClosePolicy: ParentClosePolicy.ABANDON,
+      staticSummary: `Moderate image (${postProcess})`,
+    });
   }
 }

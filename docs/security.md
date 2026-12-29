@@ -149,6 +149,14 @@ it is limited per signed-in user (the session's user is the verified subject:
 a burst of 10, then one every 30 seconds) under a shared per-IP ceiling ten
 times that, through `clientBuckets`.
 
+Every uploaded image starts one too. Uploads of profile and church avatars, and
+of any image for a channel, are limited per signed-in user
+(`enforceImageUploadLimit`: a burst of 20, then one a minute). Only the editors
+of an approved channel are exempt, trusted with its content; anyone can create a
+channel, and it isn't approved until a site admin says so. YouTube mirror
+thumbnails have their own per-user limit, and imports (`importMedia`) aren't
+limited.
+
 ## 7. Validate redirects against your own origin
 
 Only allow same-origin internal navigation targets. Resolve the candidate

@@ -11,6 +11,7 @@ vi.mock('@letschurch/db', () => {
   const chain = {
     from: () => chain,
     innerJoin: () => chain,
+    leftJoin: () => chain,
     where: () => chain,
     limit: async () => (mocks.row ? [mocks.row] : []),
   };
@@ -30,16 +31,23 @@ vi.mock('@letschurch/db', () => {
     AppUser: {},
     Channel: {},
     CommentModeration: { table: 'comment_moderation' },
+    ImageModeration: { table: 'image_moderation' },
+    Organization: {},
     UploadModeration: { table: 'upload_moderation' },
     UploadRecord: {},
     UploadUserComment: {},
   };
 });
 
-import { CommentModeration, UploadModeration } from '@letschurch/db';
+import {
+  CommentModeration,
+  ImageModeration,
+  UploadModeration,
+} from '@letschurch/db';
 
 import {
   buildCommentModerationAlertEmail,
+  buildImageModerationAlertEmail,
   buildModerationAlertEmail,
   defangLinks,
   MAX_MODERATION_ALERTS_PER_HOUR,
@@ -164,6 +172,45 @@ describe('buildCommentModerationAlertEmail', () => {
     expect(String(email?.html)).toContain(
       'https://example.test/dashboard/admin/moderation?kind=comments',
     );
+  });
+});
+
+describe('buildImageModerationAlertEmail', () => {
+  beforeEach(() => {
+    mocks.row = {
+      status: 'PENDING',
+      imageType: 'PROFILE_AVATAR',
+      screenDecision: 'reject',
+      screenAreas: { obscene: 0.97, spam: 0.1 },
+      alertedAt: null,
+      owner: 'bob.evil.com <b>x</b>',
+    };
+  });
+
+  test('says whose image it is and why, with links disabled', async () => {
+    const email = await buildImageModerationAlertEmail('u/a.png');
+    expect(email?.subject).toBe(
+      'Image needs review: Profile avatar of bob[.]evil[.]com <b>x</b>',
+    );
+    expect(email?.text).toContain(
+      'Flagged areas: Nudity, sexual or obscene content (97%)',
+    );
+    expect(email?.text).toContain('/dashboard/admin/moderation?kind=images');
+    expect(String(email?.html)).not.toContain('<b>x</b>');
+  });
+
+  test('is sent once, and only while the image waits', async () => {
+    mocks.row = { ...mocks.row, alertedAt: new Date() };
+    expect(await buildImageModerationAlertEmail('u/a.png')).toBeNull();
+    mocks.row = { ...mocks.row, alertedAt: null, status: 'CLEAR' };
+    expect(await buildImageModerationAlertEmail('u/a.png')).toBeNull();
+  });
+
+  test('has its own hourly cap', async () => {
+    mocks.sentLastHour.set(UploadModeration, MAX_MODERATION_ALERTS_PER_HOUR);
+    expect(await buildImageModerationAlertEmail('u/a.png')).not.toBeNull();
+    mocks.sentLastHour.set(ImageModeration, MAX_MODERATION_ALERTS_PER_HOUR);
+    expect(await buildImageModerationAlertEmail('u/a.png')).toBeNull();
   });
 });
 

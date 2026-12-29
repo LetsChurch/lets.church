@@ -29,6 +29,7 @@ import {
   isSpokenLanguage,
   spokenLanguageOptions,
 } from '@/util/spoken-languages';
+import { tryImageUpload } from '@/util/try-image-upload';
 
 // The select's value for no default language.
 const NO_LANGUAGE = 'none';
@@ -418,87 +419,93 @@ function ChannelEditPage() {
     },
     onSubmit: async ({ value }) => {
       if (newAvatarFile) {
-        setAvatarUrlBeforeUpload(channel.avatarUrl);
+        await tryImageUpload('avatar', async () => {
+          setAvatarUrlBeforeUpload(channel.avatarUrl);
 
-        const mpu =
-          await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+          const mpu =
+            await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+              channelId,
+              targetId: channelId,
+              uploadMimeType: newAvatarFile.type,
+              bytes: newAvatarFile.size,
+              postProcess: 'channelAvatar',
+            });
+
+          const uploadPromise = doMultipartUpload(
+            newAvatarFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
             channelId,
-            targetId: channelId,
-            uploadMimeType: newAvatarFile.type,
-            bytes: newAvatarFile.size,
-            postProcess: 'channelAvatar',
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
           });
 
-        const uploadPromise = doMultipartUpload(
-          newAvatarFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
-          channelId,
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
+          setIsProcessingAvatar(true);
         });
-
-        setIsProcessingAvatar(true);
       }
 
       if (newThumbnailFile) {
-        setThumbnailUrlBeforeUpload(channel.defaultThumbnailUrl);
+        await tryImageUpload('default thumbnail', async () => {
+          setThumbnailUrlBeforeUpload(channel.defaultThumbnailUrl);
 
-        const mpu =
-          await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+          const mpu =
+            await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+              channelId,
+              targetId: channelId,
+              uploadMimeType: newThumbnailFile.type,
+              bytes: newThumbnailFile.size,
+              postProcess: 'channelDefaultThumbnail',
+            });
+
+          const uploadPromise = doMultipartUpload(
+            newThumbnailFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
             channelId,
-            targetId: channelId,
-            uploadMimeType: newThumbnailFile.type,
-            bytes: newThumbnailFile.size,
-            postProcess: 'channelDefaultThumbnail',
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
           });
 
-        const uploadPromise = doMultipartUpload(
-          newThumbnailFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
-          channelId,
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
+          setIsProcessingThumbnail(true);
         });
-
-        setIsProcessingThumbnail(true);
       }
 
       if (newCoverFile) {
-        setCoverUrlBeforeUpload(channel.coverUrl);
+        await tryImageUpload('cover image', async () => {
+          setCoverUrlBeforeUpload(channel.coverUrl);
 
-        const mpu =
-          await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+          const mpu =
+            await trpcClient.dashboard.channels.createMultipartUpload.mutate({
+              channelId,
+              targetId: channelId,
+              uploadMimeType: newCoverFile.type,
+              bytes: newCoverFile.size,
+              postProcess: 'channelCover',
+            });
+
+          const uploadPromise = doMultipartUpload(
+            newCoverFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
             channelId,
-            targetId: channelId,
-            uploadMimeType: newCoverFile.type,
-            bytes: newCoverFile.size,
-            postProcess: 'channelCover',
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
           });
 
-        const uploadPromise = doMultipartUpload(
-          newCoverFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.dashboard.channels.finalizeMultipartUpload.mutate({
-          channelId,
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
+          setIsProcessingCover(true);
         });
-
-        setIsProcessingCover(true);
       }
 
       updateMutation.mutate({

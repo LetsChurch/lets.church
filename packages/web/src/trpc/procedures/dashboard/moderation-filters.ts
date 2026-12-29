@@ -2,6 +2,7 @@ import {
   AppUser,
   Channel,
   CommentModeration,
+  type ImageModeration,
   UploadModeration,
   UploadRecord,
   UploadUserComment,
@@ -53,7 +54,7 @@ function channelFilter({ channel }: ModerationCommentListInput) {
   return channel ? eq(UploadRecord.channelId, channel) : undefined;
 }
 
-function searchFilter(q: string | undefined, columns: AnyColumn[]) {
+export function searchFilter(q: string | undefined, columns: AnyColumn[]) {
   // The page shows usernames and channel slugs with an @.
   const term = q?.replace(/^@/, '');
   if (!term) return undefined;
@@ -96,12 +97,23 @@ export function commentModerationFilters(input: ModerationCommentListInput) {
 /** Ends with the primary key, so rows that tie don't move between pages. */
 export function moderationOrderBy(
   table: ModerationTable,
-  { status, sort, dir }: ModerationCommentListInput,
+  input: ModerationCommentListInput,
 ): SQL[] {
-  const id =
-    'commentId' in table
-      ? CommentModeration.commentId
-      : UploadModeration.uploadRecordId;
+  return moderationSort(table, input, {
+    id:
+      'commentId' in table
+        ? CommentModeration.commentId
+        : UploadModeration.uploadRecordId,
+    title: sql`${UploadRecord.title}`,
+  });
+}
+
+/** `moderationOrderBy` for any queue, given its primary key and title. */
+export function moderationSort(
+  table: ModerationTable | typeof ImageModeration,
+  { status, sort, dir }: ModerationCommentListInput,
+  { id, title }: { id: AnyColumn; title: SQL },
+): SQL[] {
   if (!sort) {
     // Pending: oldest first, so the queue is worked in order. Others: most
     // recent first.
@@ -111,7 +123,7 @@ export function moderationOrderBy(
     ];
   }
   const key = {
-    title: sql`lower(${UploadRecord.title})`,
+    title: sql`lower(${title})`,
     channel: sql`lower(${Channel.name})`,
     // How far the screen is from clearing it.
     screen: sql`1 - coalesce((${table.screenDecisionProbabilities} ->> 'allow')::float8, 0)`,

@@ -139,6 +139,7 @@ import {
 } from '@/util/avatar-sizes';
 import { creatorEmailLabel } from '@/util/creator-email';
 import { coverImageFull, thumbnailMedium } from '@/util/image-sizes';
+import { enforceImageUploadLimit } from '@/util/image-upload-rate-limit';
 import logger from '@/util/logger';
 import {
   multipartKeyTargetId,
@@ -768,6 +769,14 @@ function canUploadMediaTo(
 // Generous for a church uploading a week's sermons; it only stops a script.
 // Each upload spends two tokens: one for its record, one for its file.
 const MEDIA_UPLOAD_BUCKET = { capacity: 60, refillTokensPerSecond: 1 / 60 };
+
+async function isChannelApproved(channelId: string) {
+  const channel = await db.query.Channel.findFirst({
+    columns: { approvedAt: true },
+    where: (t, { eq }) => eq(t.id, channelId),
+  });
+  return channel?.approvedAt != null;
+}
 
 async function enforceMediaUploadLimit(appUserId: string) {
   const limit = await consumeTokenBucketWithFallback({
@@ -4076,6 +4085,15 @@ export const channelRouter = router({
           // the authorized channel itself; ignore any client-supplied targetId.
           assertMultipartPermission(ctx, ctx.canAdmin, postProcess);
           resolvedTargetId = channelId;
+        }
+        // Each image starts a paid screen. Only the editors of an approved
+        // channel are trusted with that: anyone can create a channel and be
+        // its admin, and an uploader can set their own uploads' thumbnails.
+        if (
+          postProcess !== 'media' &&
+          !(ctx.canEdit && (await isChannelApproved(channelId)))
+        ) {
+          await enforceImageUploadLimit(ctx.session.appUserId);
         }
 
         const location =

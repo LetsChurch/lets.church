@@ -30,7 +30,7 @@ export type CreateUploadStateParams = {
 /**
  * Map from UploadPostProcessValue to UploadStateType enum
  */
-function mapUploadTypeToStateType(
+export function mapUploadTypeToStateType(
   uploadType: UploadPostProcessValue,
 ): UploadStateTypeValue {
   switch (uploadType) {

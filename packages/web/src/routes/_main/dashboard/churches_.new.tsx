@@ -23,6 +23,7 @@ import { useAutoSlug } from '@/hooks/use-auto-slug';
 import { OrganizationAutocomplete } from '@/routes/_main/dashboard/-components/organization-autocomplete';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { doMultipartUpload } from '@/util/multipart-upload';
+import { tryImageUpload } from '@/util/try-image-upload';
 
 export const Route = createFileRoute('/_main/dashboard/churches_/new')({
   component: CreateChurchPage,
@@ -171,25 +172,27 @@ function CreateChurchPage() {
       const church = await createMutation.mutateAsync(transformedValue);
 
       if (newAvatarFile && church.id) {
-        const mpu =
-          await trpcClient.dashboard.churches.createMultipartUpload.mutate({
+        await tryImageUpload('avatar', async () => {
+          const mpu =
+            await trpcClient.dashboard.churches.createMultipartUpload.mutate({
+              churchId: church.id,
+              targetId: church.id,
+              uploadMimeType: newAvatarFile.type,
+              bytes: newAvatarFile.size,
+            });
+
+          const uploadPromise = doMultipartUpload(
+            newAvatarFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.dashboard.churches.finalizeMultipartUpload.mutate({
             churchId: church.id,
-            targetId: church.id,
-            uploadMimeType: newAvatarFile.type,
-            bytes: newAvatarFile.size,
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
           });
-
-        const uploadPromise = doMultipartUpload(
-          newAvatarFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.dashboard.churches.finalizeMultipartUpload.mutate({
-          churchId: church.id,
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
         });
       }
     },

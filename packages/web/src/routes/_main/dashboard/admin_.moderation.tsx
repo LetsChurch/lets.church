@@ -9,6 +9,7 @@ import {
   IconRefresh,
   IconRotate,
   IconSearch,
+  IconTrash,
   IconX,
 } from '@tabler/icons-react';
 import {
@@ -56,6 +57,7 @@ import { controlClasses } from '@/components/ui/input';
 import { showFailure, showSuccess } from '@/components/ui/notifications';
 import {
   AREA_PROBABILITY_THRESHOLD,
+  type ModerationKind,
   type ModerationSearch,
   moderationSearchSchema,
   type ModerationStatus,
@@ -72,8 +74,6 @@ const STATUSES: ReadonlyArray<{ value: ModerationStatus; label: string }> = [
   { value: 'DISMISSED', label: 'Dismissed' },
   { value: 'CLEAR', label: 'Clear' },
 ];
-
-type Kind = NonNullable<ModerationSearch['kind']>;
 
 /** What the list procedures take, from the page's URL. */
 function listInput(search: ModerationSearch) {
@@ -118,7 +118,9 @@ export const Route = createFileRoute('/_main/dashboard/admin_/moderation')({
   loader: async ({ context: { queryClient, trpc }, deps }) => {
     const { moderation } = trpc.dashboard.admin;
     await Promise.all([
-      queryClient.ensureQueryData(moderation.areas.queryOptions()),
+      queryClient.ensureQueryData(
+        moderation.areas.queryOptions({ kind: deps.kind ?? 'uploads' }),
+      ),
       queryClient.ensureQueryData(
         moderation.channels.queryOptions(channelsInput(deps)),
       ),
@@ -126,9 +128,13 @@ export const Route = createFileRoute('/_main/dashboard/admin_/moderation')({
         ? queryClient.ensureQueryData(
             moderation.commentList.queryOptions(listInput(deps)),
           )
-        : queryClient.ensureQueryData(
-            moderation.list.queryOptions(uploadListInput(deps)),
-          ),
+        : deps.kind === 'images'
+          ? queryClient.ensureQueryData(
+              moderation.imageList.queryOptions(listInput(deps)),
+            )
+          : queryClient.ensureQueryData(
+              moderation.list.queryOptions(uploadListInput(deps)),
+            ),
     ]);
     return {
       backNavigation: { label: 'Admin', to: '/dashboard/admin' },
@@ -140,6 +146,7 @@ type ModerationOutputs =
   inferRouterOutputs<AppRouter>['dashboard']['admin']['moderation'];
 type Item = ModerationOutputs['list']['items'][number];
 type CommentItem = ModerationOutputs['commentList']['items'][number];
+type ImageItem = ModerationOutputs['imageList']['items'][number];
 type ListData<TItem> = {
   items: TItem[];
   counts: Record<ModerationStatus, number>;
@@ -170,27 +177,35 @@ function ModerationPage() {
   const trpc = useTRPC();
   const navigate = Route.useNavigate();
   const { kind = 'uploads' } = Route.useSearch();
-  // Waiting counts for both queues, so the other one's backlog shows too.
+  // Waiting counts for every queue, so the others' backlogs show too.
   const pendingUploads = useQuery(
     trpc.dashboard.admin.moderation.pendingCount.queryOptions(),
   );
   const pendingComments = useQuery(
     trpc.dashboard.admin.moderation.pendingCommentCount.queryOptions(),
   );
-  const kinds: ReadonlyArray<{ value: Kind; label: string; pending?: number }> =
-    [
-      { value: 'uploads', label: 'Uploads', pending: pendingUploads.data },
-      { value: 'comments', label: 'Comments', pending: pendingComments.data },
-    ];
+  const pendingImages = useQuery(
+    trpc.dashboard.admin.moderation.pendingImageCount.queryOptions(),
+  );
+  const kinds: ReadonlyArray<{
+    value: ModerationKind;
+    label: string;
+    pending?: number;
+  }> = [
+    { value: 'uploads', label: 'Uploads', pending: pendingUploads.data },
+    { value: 'comments', label: 'Comments', pending: pendingComments.data },
+    { value: 'images', label: 'Images', pending: pendingImages.data },
+  ];
 
   return (
     <div className="flex flex-col gap-5">
       <div>
         <Title order={1}>Moderation</Title>
         <Text c="dimmed">
-          Uploads and comments are screened against the Terms and the Statement
-          of Theology. Flagged ones wait here with a second opinion from an LLM.
-          Nothing is hidden until an admin acts.
+          Uploads, comments and images are screened against the Terms and the
+          Statement of Theology. Flagged ones wait here, uploads and comments
+          with a second opinion from an LLM. Nothing is hidden until an admin
+          acts.
         </Text>
       </div>
 
@@ -198,7 +213,10 @@ function ModerationPage() {
         value={kind}
         onChange={(value) =>
           navigate({
-            search: { kind: value === 'comments' ? 'comments' : undefined },
+            search: {
+              kind:
+                value === 'comments' || value === 'images' ? value : undefined,
+            },
           })
         }
       >
@@ -221,7 +239,13 @@ function ModerationPage() {
         </Tabs.List>
       </Tabs>
 
-      {kind === 'comments' ? <CommentQueue /> : <UploadQueue />}
+      {kind === 'comments' ? (
+        <CommentQueue />
+      ) : kind === 'images' ? (
+        <ImageQueue />
+      ) : (
+        <UploadQueue />
+      )}
     </div>
   );
 }
@@ -322,11 +346,12 @@ const VISIBILITY_OPTIONS = [
 
 /** A queue's columns, with every policy area to filter by. */
 function useQueueColumns<TItem>(
+  kind: ModerationKind,
   build: (areas: PolicyAreas) => ColumnDef<TItem>[],
 ) {
   const trpc = useTRPC();
   const { data: areas } = useSuspenseQuery(
-    trpc.dashboard.admin.moderation.areas.queryOptions(),
+    trpc.dashboard.admin.moderation.areas.queryOptions({ kind }),
   );
   return useMemo(() => build(areas), [build, areas]);
 }
@@ -521,7 +546,7 @@ function ModerationTable<TItem>({
 }: {
   data: ListData<TItem>;
   columns: ColumnDef<TItem>[];
-  noun: 'upload' | 'comment';
+  noun: 'upload' | 'comment' | 'image';
   searchPlaceholder: string;
   getRowId: (item: TItem) => string;
   renderDetail: (item: TItem, note: NoteDraft) => ReactNode;
@@ -723,22 +748,14 @@ function expandColumn<TItem>(
 
 type PolicyAreas = ModerationOutputs['areas'];
 
-/** The columns on the screen and second opinion, the same in both queues. */
+type ScreenedItem = Pick<Item, 'screenDecision' | 'screenAreas' | 'screenedAt'>;
+
+/** The columns on the screen and second opinion of uploads and comments. */
 function verdictColumns<TItem extends Item | CommentItem>(
   areas: PolicyAreas,
 ): ColumnDef<TItem>[] {
   return [
-    {
-      id: 'screen',
-      header: 'Screen',
-      // Most likely violations first.
-      sortDescFirst: true,
-      accessorFn: (item) => item.screenDecision,
-      meta: { filter: { label: 'Screen', options: DECISION_OPTIONS } },
-      cell: ({ row }) => (
-        <DecisionBadge decision={row.original.screenDecision} />
-      ),
-    },
+    screenColumn(),
     {
       id: 'llm',
       header: 'Second opinion',
@@ -761,52 +778,76 @@ function verdictColumns<TItem extends Item | CommentItem>(
           </Text>
         ),
     },
-    {
-      id: 'area',
-      header: 'Policy areas',
-      accessorFn: (item) => item.llmAreas,
-      enableSorting: false,
-      meta: {
-        filter: {
-          label: 'Policy area',
-          options: areas.map((area) => ({ value: area.id, label: area.label })),
-        },
-      },
-      cell: ({ row: { original: item } }) => {
-        const labels = new Map(
-          [...item.llmAreas, ...shownAreas(item.screenAreas)].map((area) => [
-            area.id,
-            area.label,
-          ]),
-        );
-        if (labels.size === 0) {
-          return (
-            <Text size="xs" c="dimmed">
-              None
-            </Text>
-          );
-        }
-        return (
-          <ul className="flex max-w-64 flex-col gap-0.5 text-xs">
-            {[...labels].map(([id, label]) => (
-              <li key={id}>{label}</li>
-            ))}
-          </ul>
-        );
-      },
-    },
-    {
-      id: 'screenedAt',
-      header: 'Screened',
-      accessorFn: (item) => item.screenedAt,
-      sortDescFirst: false,
-      cell: ({ row }) => (
-        <Text size="sm" c="dimmed" className="whitespace-nowrap">
-          {formatDate(row.original.screenedAt, 'short')}
-        </Text>
-      ),
-    },
+    areaColumn(areas, (item) => item.llmAreas),
+    screenedAtColumn(),
   ];
+}
+
+function screenColumn<TItem extends ScreenedItem>(): ColumnDef<TItem> {
+  return {
+    id: 'screen',
+    header: 'Screen',
+    // Most likely violations first.
+    sortDescFirst: true,
+    accessorFn: (item) => item.screenDecision,
+    meta: { filter: { label: 'Screen', options: DECISION_OPTIONS } },
+    cell: ({ row }) => <DecisionBadge decision={row.original.screenDecision} />,
+  };
+}
+
+/** The flagged areas, with any `others` flagged besides the screen's. */
+function areaColumn<TItem extends ScreenedItem>(
+  areas: PolicyAreas,
+  others: (item: TItem) => PolicyAreas = () => [],
+): ColumnDef<TItem> {
+  return {
+    id: 'area',
+    header: 'Policy areas',
+    accessorFn: (item) => item.screenAreas,
+    enableSorting: false,
+    meta: {
+      filter: {
+        label: 'Policy area',
+        options: areas.map((area) => ({ value: area.id, label: area.label })),
+      },
+    },
+    cell: ({ row: { original: item } }) => {
+      const labels = new Map(
+        [...others(item), ...shownAreas(item.screenAreas)].map((area) => [
+          area.id,
+          area.label,
+        ]),
+      );
+      if (labels.size === 0) {
+        return (
+          <Text size="xs" c="dimmed">
+            None
+          </Text>
+        );
+      }
+      return (
+        <ul className="flex max-w-64 flex-col gap-0.5 text-xs">
+          {[...labels].map(([id, label]) => (
+            <li key={id}>{label}</li>
+          ))}
+        </ul>
+      );
+    },
+  };
+}
+
+function screenedAtColumn<TItem extends ScreenedItem>(): ColumnDef<TItem> {
+  return {
+    id: 'screenedAt',
+    header: 'Screened',
+    accessorFn: (item) => item.screenedAt,
+    sortDescFirst: false,
+    cell: ({ row }) => (
+      <Text size="sm" c="dimmed" className="whitespace-nowrap">
+        {formatDate(row.original.screenedAt, 'short')}
+      </Text>
+    ),
+  };
 }
 
 const uploadColumns = (areas: PolicyAreas): ColumnDef<Item>[] => [
@@ -911,9 +952,103 @@ const commentColumns = (areas: PolicyAreas): ColumnDef<CommentItem>[] => [
   ...verdictColumns<CommentItem>(areas),
 ];
 
+const IMAGE_TYPES: Record<ImageItem['imageType'], string> = {
+  MEDIA: 'Media',
+  THUMBNAIL: 'Upload thumbnail',
+  PROFILE_AVATAR: 'Profile avatar',
+  CHANNEL_AVATAR: 'Channel avatar',
+  CHANNEL_COVER: 'Channel cover',
+  CHANNEL_DEFAULT_THUMBNAIL: 'Channel default thumbnail',
+  ORGANIZATION_AVATAR: 'Church avatar',
+  ORGANIZATION_COVER: 'Church cover',
+};
+
+/** Whose image it is, linked to where it's managed. */
+function ImageOwner({ item }: { item: ImageItem }) {
+  const name = item.ownerName || 'Untitled';
+  const className = 'font-medium break-words hover:underline';
+  if (item.uploadRecordId && item.channelId) {
+    return (
+      <Link
+        to="/dashboard/channels/$channelId/uploads/$uploadId"
+        params={{ channelId: item.channelId, uploadId: item.uploadRecordId }}
+        className={className}
+      >
+        {name}
+      </Link>
+    );
+  }
+  if (item.channelId) {
+    return (
+      <Link
+        to="/dashboard/channels/$channelId"
+        params={{ channelId: item.channelId }}
+        className={className}
+      >
+        {name}
+      </Link>
+    );
+  }
+  if (item.organizationId) {
+    return (
+      <Link
+        to="/dashboard/churches/$churchId"
+        params={{ churchId: item.organizationId }}
+        className={className}
+      >
+        {name}
+      </Link>
+    );
+  }
+  return <Text fw={500}>@{name}</Text>;
+}
+
+const imageColumns = (areas: PolicyAreas): ColumnDef<ImageItem>[] => [
+  expandColumn(
+    (item) =>
+      `the ${IMAGE_TYPES[item.imageType].toLowerCase()} of ${item.ownerName || 'Untitled'}`,
+  ),
+  {
+    id: 'title',
+    header: 'Image of',
+    accessorFn: (item) => item.ownerName ?? '',
+    sortDescFirst: false,
+    cell: ({ row: { original: item } }) => (
+      <div className="max-w-96 min-w-48">
+        <ImageOwner item={item} />
+        <Text size="xs" c="dimmed">
+          {IMAGE_TYPES[item.imageType]}
+        </Text>
+      </div>
+    ),
+  },
+  {
+    id: 'channel',
+    header: 'Channel',
+    accessorFn: (item) => item.channelName ?? '',
+    sortDescFirst: false,
+    cell: ({ row: { original: item } }) =>
+      item.channelName ? (
+        <div className="max-w-56">
+          <Text size="sm">{item.channelName}</Text>
+          <Text size="xs" c="dimmed">
+            @{item.channelSlug}
+          </Text>
+        </div>
+      ) : (
+        <Text size="xs" c="dimmed">
+          None
+        </Text>
+      ),
+  },
+  screenColumn(),
+  areaColumn(areas),
+  screenedAtColumn(),
+];
+
 function UploadQueue() {
   const trpc = useTRPC();
-  const columns = useQueueColumns(uploadColumns);
+  const columns = useQueueColumns('uploads', uploadColumns);
   const { data } = useSuspenseQuery({
     ...trpc.dashboard.admin.moderation.list.queryOptions(
       uploadListInput(Route.useSearch()),
@@ -935,7 +1070,7 @@ function UploadQueue() {
 
 function CommentQueue() {
   const trpc = useTRPC();
-  const columns = useQueueColumns(commentColumns);
+  const columns = useQueueColumns('comments', commentColumns);
   const { data } = useSuspenseQuery({
     ...trpc.dashboard.admin.moderation.commentList.queryOptions(
       listInput(Route.useSearch()),
@@ -950,6 +1085,27 @@ function CommentQueue() {
       searchPlaceholder="Text, author, upload or channel"
       getRowId={(item) => item.commentId}
       renderDetail={(item, note) => <CommentReview item={item} {...note} />}
+    />
+  );
+}
+
+function ImageQueue() {
+  const trpc = useTRPC();
+  const columns = useQueueColumns('images', imageColumns);
+  const { data } = useSuspenseQuery({
+    ...trpc.dashboard.admin.moderation.imageList.queryOptions(
+      listInput(Route.useSearch()),
+    ),
+    refetchInterval: 30_000,
+  });
+  return (
+    <ModerationTable
+      data={data}
+      columns={columns}
+      noun="image"
+      searchPlaceholder="Upload, channel, church or user"
+      getRowId={(item) => item.path}
+      renderDetail={(item, note) => <ImageReview item={item} {...note} />}
     />
   );
 }
@@ -1472,6 +1628,184 @@ function CommentReview({
           >
             Show it again
           </Button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ImageReview({ item, note, setNote }: { item: ImageItem } & NoteDraft) {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  const kind = IMAGE_TYPES[item.imageType];
+  const name = item.ownerName || 'Untitled';
+
+  const resolve = useMutation(
+    trpc.dashboard.admin.moderation.resolveImage.mutationOptions({
+      onSuccess: (data, vars) => {
+        showSuccess({
+          message:
+            vars.status === 'PENDING'
+              ? 'Moved back to review'
+              : vars.status === 'DISMISSED'
+                ? 'Dismissed'
+                : data.removed
+                  ? 'Confirmed and removed'
+                  : vars.remove
+                    ? 'Confirmed; the image was already replaced'
+                    : 'Confirmed; the image stays up',
+        });
+        if (data.leftoverLocations.length > 0) {
+          showFailure({
+            title: 'A copy is left in storage',
+            message: `The image is off the site, but a copy couldn’t be deleted from ${data.leftoverLocations.join(', ')}. Delete ${item.path} there by hand.`,
+          });
+        }
+        setNote('');
+      },
+      onError: (error) => showFailure({ message: error.message }),
+      // After a refusal too: another admin may have got there first.
+      onSettled: () =>
+        queryClient.invalidateQueries({
+          queryKey: trpc.dashboard.admin.moderation.pathKey(),
+        }),
+    }),
+  );
+
+  const submit = (
+    status: 'DISMISSED' | 'ACTIONED' | 'PENDING',
+    remove = false,
+  ) =>
+    resolve.mutate({
+      path: item.path,
+      status,
+      remove,
+      note: note || undefined,
+      reviewedAt: item.reviewedAt ?? undefined,
+    });
+
+  const confirmRemove = () =>
+    modals.openConfirmModal({
+      title: 'Remove this image?',
+      children: (
+        <Text size="sm">
+          The {kind.toLowerCase()} of “{name}” will be taken off the site and
+          its public file deleted. This can’t be undone, and the owner isn’t
+          told.
+        </Text>
+      ),
+      labels: { confirm: 'Remove image', cancel: 'Cancel' },
+      confirmProps: { color: 'red' },
+      onConfirm: () => submit('ACTIONED', true),
+    });
+
+  const busy = resolve.isPending;
+
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+        {item.imageUrl && item.originalUrl ? (
+          <div className="flex flex-col items-start gap-2">
+            <img
+              src={item.imageUrl}
+              alt={`${kind} of ${name}, under review`}
+              className="max-h-80 max-w-full rounded-lg bg-gray-200 object-contain dark:bg-zinc-800"
+            />
+            <Text size="xs" c="dimmed">
+              <a
+                href={item.originalUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="underline"
+              >
+                Open the original
+              </a>{' '}
+              for full size, and to play an animation: only its first frame
+              shows here.
+            </Text>
+            {item.replaced ? (
+              <Text size="xs" c="dimmed">
+                The upload has another thumbnail now, but anyone with the link
+                can still open this one.
+              </Text>
+            ) : null}
+          </div>
+        ) : (
+          <Text size="sm" c="dimmed">
+            This image was replaced or removed, so it’s no longer shown.
+          </Text>
+        )}
+        <ScreenSection
+          decision={item.screenDecision}
+          model={item.screenModel}
+          areas={item.screenAreas}
+          probabilities={item.screenDecisionProbabilities}
+        />
+      </div>
+
+      {item.status === 'PENDING' ? (
+        <div className="flex flex-col gap-3 border-t border-gray-200 pt-3 dark:border-zinc-800">
+          <Textarea
+            label="Note (optional)"
+            placeholder="Why you decided this, for other admins"
+            value={note}
+            onChange={(e) => setNote(e.currentTarget.value)}
+            maxLength={2000}
+            minRows={1}
+            autosize
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              variant="light"
+              color="green"
+              leftSection={<IconCheck size={16} />}
+              onClick={() => submit('DISMISSED')}
+              disabled={busy}
+            >
+              Compliant: dismiss
+            </Button>
+            <Button
+              variant="light"
+              color="red"
+              leftSection={<IconTrash size={16} />}
+              onClick={confirmRemove}
+              disabled={busy}
+            >
+              Confirm and remove
+            </Button>
+            <Button
+              variant="subtle"
+              color="orange"
+              leftSection={<IconFlag size={16} />}
+              onClick={() => submit('ACTIONED')}
+              disabled={busy}
+            >
+              Confirm, keep it up
+            </Button>
+          </div>
+        </div>
+      ) : item.status !== 'CLEAR' ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-3 dark:border-zinc-800">
+          <Text size="sm" c="dimmed">
+            {item.status === 'ACTIONED' ? 'Confirmed' : 'Dismissed'}
+            {item.reviewerUsername ? ` by @${item.reviewerUsername}` : ''}
+            {item.reviewedAt
+              ? ` on ${formatDate(item.reviewedAt, 'short')}`
+              : ''}
+            {item.reviewNote ? `: ${item.reviewNote}` : ''}
+          </Text>
+          {/* Nothing left to review once the image is gone. */}
+          {item.imageUrl ? (
+            <Button
+              variant="subtle"
+              size="xs"
+              leftSection={<IconRotate size={14} />}
+              onClick={() => submit('PENDING')}
+              disabled={busy}
+            >
+              Reopen
+            </Button>
+          ) : null}
         </div>
       ) : null}
     </div>

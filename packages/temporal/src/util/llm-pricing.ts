@@ -123,6 +123,23 @@ export const MODEL_PRICING: ModelPricing[] = [
     ],
   },
   {
+    // The Jev version that screens images (util/image-moderation-policy.ts).
+    // Half price until its launch offer ends.
+    model: 'typesafe/jev-1.16.0',
+    windows: [
+      {
+        effectiveFrom: '2026-12-16',
+        inputPerMTokens: 0.021,
+        outputPerMTokens: 0,
+      },
+      {
+        effectiveFrom: '2027-01-01',
+        inputPerMTokens: 0.042,
+        outputPerMTokens: 0,
+      },
+    ],
+  },
+  {
     // Production embedding model (hardcoded in util/llm.ts).
     model: 'openai/text-embedding-3-small',
     windows: [

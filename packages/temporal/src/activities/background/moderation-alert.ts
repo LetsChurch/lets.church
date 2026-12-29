@@ -3,16 +3,19 @@ import {
   Channel,
   CommentModeration,
   db,
+  ImageModeration,
+  Organization,
   UploadModeration,
   UploadRecord,
   UploadUserComment,
 } from '@letschurch/db';
-import { and, eq, gte, isNull } from 'drizzle-orm';
+import { and, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { SendMailOptions } from 'nodemailer';
 import { stripIndent } from 'proper-tags';
 import { z } from 'zod';
 
 import { emailHtml, sanitizeForHtml } from '../../util/email';
+import { IMAGE_POLICY_AREAS } from '../../util/image-moderation-policy';
 import {
   AREA_FLAG_THRESHOLD,
   POLICY_AREAS,
@@ -22,7 +25,7 @@ const MODERATION_ALERT_FROM = 'hello@lets.church';
 
 /**
  * At most this many alerts an hour for uploads, and as many again for
- * comments. A reprocess of the library, a bulk retry or a wave of spam can
+ * comments and for images. A reprocess of the library, a bulk retry or a wave of spam can
  * queue hundreds of items at once; past the cap the queue page has them, and
  * the last alert before it says so. Separate caps, so a burst of comment spam
  * can't silence the alerts for an abusive upload.
@@ -34,6 +37,19 @@ const envSchema = z.object({ ADMIN_EMAIL: z.email(), WEB_URL: z.string() });
 const AREA_LABELS = new Map<string, string>(
   POLICY_AREAS.map((a) => [a.id, a.label]),
 );
+const IMAGE_AREA_LABELS = new Map<string, string>(
+  IMAGE_POLICY_AREAS.map((a) => [a.id, a.label]),
+);
+
+const IMAGE_TYPE_LABELS: Record<string, string> = {
+  THUMBNAIL: 'Upload thumbnail',
+  PROFILE_AVATAR: 'Profile avatar',
+  CHANNEL_AVATAR: 'Channel avatar',
+  CHANNEL_COVER: 'Channel cover',
+  CHANNEL_DEFAULT_THUMBNAIL: 'Channel default thumbnail',
+  ORGANIZATION_AVATAR: 'Church avatar',
+  ORGANIZATION_COVER: 'Church cover',
+};
 
 /** One line, so an upload's title can't add headers or fake lines. */
 function oneLine(value: string, max: number): string {
@@ -56,9 +72,12 @@ function percent(value: number): string {
   return `${Math.round(value * 100)}%`;
 }
 
-/** Alerts sent in the last hour for uploads, or for comments. */
+/** Alerts sent in the last hour for uploads, comments or images. */
 function alertsSentLastHour(
-  table: typeof UploadModeration | typeof CommentModeration,
+  table:
+    | typeof UploadModeration
+    | typeof CommentModeration
+    | typeof ImageModeration,
 ): Promise<number> {
   const since = new Date(Date.now() - 60 * 60 * 1000);
   return db.$count(table, gte(table.alertedAt, since));
@@ -70,11 +89,14 @@ function pausingLine(sentLastHour: number): string | null {
     : null;
 }
 
-function flaggedAreas(screenAreas: Record<string, number> | null): string[] {
+function flaggedAreas(
+  screenAreas: Record<string, number> | null,
+  labels = AREA_LABELS,
+): string[] {
   return Object.entries(screenAreas ?? {})
     .filter(([, p]) => p >= AREA_FLAG_THRESHOLD)
     .sort(([, a], [, b]) => b - a)
-    .map(([id, p]) => `${AREA_LABELS.get(id) ?? id} (${percent(p)})`);
+    .map(([id, p]) => `${labels.get(id) ?? id} (${percent(p)})`);
 }
 
 function secondOpinionLine(
@@ -314,6 +336,89 @@ export async function buildCommentModerationAlertEmail(
     from: MODERATION_ALERT_FROM,
     to: ADMIN_EMAIL,
     subject: `Comment needs review: ${author} on ${title}`,
+    text,
+    html,
+  };
+}
+
+/**
+ * The email telling the site admin that an image is waiting in the moderation
+ * queue, or null when it no longer is or was already announced. Same rules and
+ * hourly cap as the others. It says whose image it is but doesn't include the
+ * picture, which may be something nobody should open in their inbox.
+ */
+export async function buildImageModerationAlertEmail(
+  path: string,
+): Promise<SendMailOptions | null> {
+  const { ADMIN_EMAIL, WEB_URL } = envSchema.parse(process.env);
+  const [row] = await db
+    .select({
+      status: ImageModeration.status,
+      imageType: ImageModeration.imageType,
+      screenDecision: ImageModeration.screenDecision,
+      screenAreas: ImageModeration.screenAreas,
+      alertedAt: ImageModeration.alertedAt,
+      owner: sql<
+        string | null
+      >`coalesce(${UploadRecord.title}, ${Channel.name}, ${Organization.name}, ${AppUser.username}::text)`,
+    })
+    .from(ImageModeration)
+    .leftJoin(UploadRecord, eq(UploadRecord.id, ImageModeration.uploadRecordId))
+    .leftJoin(Channel, eq(Channel.id, ImageModeration.channelId))
+    .leftJoin(Organization, eq(Organization.id, ImageModeration.organizationId))
+    .leftJoin(AppUser, eq(AppUser.id, ImageModeration.appUserId))
+    .where(eq(ImageModeration.path, path))
+    .limit(1);
+  if (!row || row.status !== 'PENDING' || row.alertedAt) return null;
+  const sentLastHour = await alertsSentLastHour(ImageModeration);
+  if (sentLastHour >= MAX_MODERATION_ALERTS_PER_HOUR) return null;
+  const claimed = await db
+    .update(ImageModeration)
+    .set({ alertedAt: new Date() })
+    .where(
+      and(eq(ImageModeration.path, path), isNull(ImageModeration.alertedAt)),
+    )
+    .returning({ path: ImageModeration.path });
+  if (claimed.length === 0) return null;
+  const pausing = pausingLine(sentLastHour);
+
+  const kind = IMAGE_TYPE_LABELS[row.imageType] ?? 'Image';
+  const owner = defangLinks(oneLine(row.owner || 'Untitled upload', 120));
+  const areas = flaggedAreas(row.screenAreas, IMAGE_AREA_LABELS);
+  const queueUrl = `${WEB_URL}/dashboard/admin/moderation?kind=images`;
+
+  const text = [
+    'An uploaded image needs a moderation review. It is public now.',
+    '',
+    `Image: ${kind}`,
+    `Of: ${owner}`,
+    `Screen: ${row.screenDecision}`,
+    areas.length > 0 ? `Flagged areas: ${areas.join('; ')}` : null,
+    pausing,
+    '',
+    `Review it at ${queueUrl}`,
+  ]
+    .filter((line) => line !== null)
+    .join('\n');
+  const html = emailHtml(
+    'An image needs review',
+    stripIndent`
+      An uploaded image needs a moderation review. It is public now.
+
+      <b>Image:</b> ${sanitizeForHtml(kind)}<br>
+      <b>Of:</b> ${sanitizeForHtml(owner)}<br>
+      <b>Screen:</b> ${sanitizeForHtml(row.screenDecision)}<br>
+      ${areas.length > 0 ? `<b>Flagged areas:</b> ${sanitizeForHtml(areas.join('; '))}<br>` : ''}
+      ${pausing ? `<b>${sanitizeForHtml(pausing)}</b><br>` : ''}
+
+      <a href="${sanitizeForHtml(queueUrl)}">Review it in the moderation queue</a>.
+    `,
+  ).html;
+
+  return {
+    from: MODERATION_ALERT_FROM,
+    to: ADMIN_EMAIL,
+    subject: `Image needs review: ${kind} of ${owner}`,
     text,
     html,
   };

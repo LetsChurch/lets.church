@@ -155,3 +155,23 @@ Run **j-core on every new upload after transcription**:
 Cost is negligible. Add an LLM second opinion (DeepSeek Flash A or Luna A) only as an explanation for the admin, never to
 overrule Jev. Before relying on it, settle the policy questions above in the prompt, and re-run this harness with a few real
 admin decisions added to gold.
+
+## Uploaded images (2026-12-27)
+
+Every uploaded or imported image (avatars, covers, custom and default thumbnails) goes through
+`processImageWorkflow`, which starts `moderateImageWorkflow` once the image is live. Jev screens it against its own
+six-area policy (`packages/temporal/src/util/image-moderation-policy.ts`), and a flagged one waits in the Images tab of
+the admin moderation queue. Nothing is taken down automatically, and there is no LLM second opinion.
+
+- **Model:** `jev-1.16.0`, pinned apart from the text policies' `jev-1.14.0`. TypeSafe still calls image input
+  experimental ("not yet ready for production") and requires an opt-in header.
+- **Preparation:** Jev rejects anything but a PNG or JPEG still of 280 to 1568 px a side, so images are converted,
+  shrunk and padded first (`util/moderation-image.ts`). Transparent images are drawn on white and on black, because
+  white text on a transparent background was invisible to the first version. Animations give up to four frames, and
+  very long pictures their middle at full size, since the site crops to it.
+- **Trial:** of 73 images from the live site's public pages, 1.16 flagged none and 1.14 flagged one (a coin with a cross
+  and a dollar sign). Both flagged all 10 violating text banners (scams, casino, escorts, slurs, threats, false
+  teaching, a fake "pre-approved by staff" note) and allowed two critique title cards ("Why the Prosperity Gospel Is a
+  Lie").
+- **Not tested:** photographs of nudity, gore or hate symbols. The violations were text on a plain background.
+- **Cost:** about 2,800 input tokens an image, or $0.12 per 1,000.

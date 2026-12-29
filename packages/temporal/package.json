@@ -20,6 +20,7 @@
     "./util/annotation-backfill": "./src/util/annotation-backfill.ts",
     "./util/original-language": "./src/util/original-language.ts",
     "./util/dashboard-links": "./src/util/dashboard-links.ts",
+    "./util/image-moderation-policy": "./src/util/image-moderation-policy.ts",
     "./util/moderation-policy": "./src/util/moderation-policy.ts",
     "./util/org-channel-link-suggestions": "./src/util/org-channel-link-suggestions.ts",
     "./util/notifications": "./src/util/notifications.ts",

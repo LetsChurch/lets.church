@@ -11,13 +11,16 @@ import { and, asc, eq, isNull, lt, or } from 'drizzle-orm';
 
 import { whileHeartbeating } from '../../util/heartbeat';
 import {
+  decideImagesWithJev,
   decideWithJev,
   isJevConfigured,
   JEV_MAX_INPUT_TOKENS,
+  JEV_MODEL,
   JEV_MODEL_ID,
   JevAuthError,
   JevBadResponseError,
   JevInputTooLargeError,
+  jevModelId,
   type JevQuestion,
   JevRequestRejectedError,
   type JevResponse,
@@ -173,7 +176,10 @@ export function chunkParagraphs(
   return chunks.length > 0 ? chunks : [''];
 }
 
-function toScreenResult(response: JevResponse): ScreenResult {
+function toScreenResult(
+  response: JevResponse,
+  areaIds: ReadonlyArray<string>,
+): ScreenResult {
   const decisionAnswer = response.answers.decision;
   if (decisionAnswer?.type !== 'choice') {
     throw new JevBadResponseError(
@@ -181,7 +187,7 @@ function toScreenResult(response: JevResponse): ScreenResult {
     );
   }
   const areas: Record<string, number> = {};
-  for (const id of POLICY_AREA_IDS) {
+  for (const id of areaIds) {
     const answer = response.answers[`area_${id}`];
     if (answer?.type !== 'noul') {
       throw new JevBadResponseError(`Jev response is missing the ${id} answer`);
@@ -209,30 +215,38 @@ function activitySignal(): AbortSignal | undefined {
   }
 }
 
+type JevRequest = {
+  activity: string;
+  uploadRecordId: string | null;
+  questions: Record<string, JevQuestion>;
+  model?: string;
+} & (
+  | { state: Record<string, unknown> }
+  /** JPEGs, asked about as `image`. */
+  | { images: ReadonlyArray<Uint8Array> }
+);
+
 /**
  * One Jev request, audited in llm_call like every model call.
  */
 export async function askJev({
   activity,
   uploadRecordId,
-  state,
   questions,
-}: {
-  activity: string;
-  uploadRecordId: string | null;
-  state: Record<string, unknown>;
-  questions: Record<string, JevQuestion>;
-}): Promise<JevResponse> {
+  model = JEV_MODEL,
+  ...subject
+}: JevRequest): Promise<JevResponse> {
   const started = await startLlmCall({
-    model: JEV_MODEL_ID,
+    model: jevModelId(model),
     activity,
     uploadRecordId,
   });
   const t0 = Date.now();
   try {
-    const response = await decideWithJev(state, questions, {
-      signal: activitySignal(),
-    });
+    const options = { model, signal: activitySignal() };
+    const response = await ('images' in subject
+      ? decideImagesWithJev(subject.images, questions, options)
+      : decideWithJev(subject.state, questions, options));
     await completeLlmCall(started, {
       promptTokens: response.usage.input_tokens,
       completionTokens: response.usage.output_tokens,
@@ -257,13 +271,15 @@ export async function askJev({
 }
 
 /**
- * One Jev screen. Shared by the upload and comment screens; the state holds
- * the item under the key the questions name.
+ * One Jev screen. Shared by the upload, comment and image screens; the state
+ * holds the item under the key the questions name. `areaIds` are the policy
+ * areas those questions cover.
  */
 export async function screenWithJev(
-  request: Parameters<typeof askJev>[0],
+  request: JevRequest,
+  areaIds: ReadonlyArray<string> = POLICY_AREA_IDS,
 ): Promise<ScreenResult> {
-  return toScreenResult(await askJev(request));
+  return toScreenResult(await askJev(request), areaIds);
 }
 
 function screenChunk(

@@ -25,6 +25,7 @@ import { profileUpdateSchema } from '@/schemas/account';
 import { trpcClient, useTRPC } from '@/trpc/react';
 import { preloadImage } from '@/util/image-preload';
 import { doMultipartUpload } from '@/util/multipart-upload';
+import { tryImageUpload } from '@/util/try-image-upload';
 
 const EMAIL_CHANGE_RESULTS = [
   'confirmed',
@@ -201,13 +202,11 @@ function ProfilePage() {
             title: 'Check your new inbox',
             message: `We sent a confirmation link to ${data.pendingEmail}. Your email address stays the same until you click it.`,
           });
-          if (!isProcessingAvatar) resetDroppedAvatar();
         } else if (!isProcessingAvatar) {
           showSuccess({
             title: 'Success',
             message: 'Profile updated successfully!',
           });
-          resetDroppedAvatar();
         }
 
         // A pending change leaves the account's address as it was, so show
@@ -259,27 +258,29 @@ function ProfilePage() {
     },
     onSubmit: async ({ value }) => {
       if (newAvatarFile) {
-        setAvatarUrlBeforeUpload(profileQuery.data.avatarUrl);
+        await tryImageUpload('avatar', async () => {
+          setAvatarUrlBeforeUpload(profileQuery.data.avatarUrl);
 
-        const mpu = await trpcClient.account.createMultipartUpload.mutate({
-          targetId: profileQuery.data.id,
-          uploadMimeType: newAvatarFile.type,
-          bytes: newAvatarFile.size,
+          const mpu = await trpcClient.account.createMultipartUpload.mutate({
+            targetId: profileQuery.data.id,
+            uploadMimeType: newAvatarFile.type,
+            bytes: newAvatarFile.size,
+          });
+
+          const uploadPromise = doMultipartUpload(
+            newAvatarFile,
+            mpu.urls,
+            mpu.partSize,
+          );
+
+          await trpcClient.account.finalizeMultipartUpload.mutate({
+            s3UploadKey: mpu.s3UploadKey,
+            s3UploadId: mpu.s3UploadId,
+            s3PartETags: await uploadPromise,
+          });
+
+          setIsProcessingAvatar(true);
         });
-
-        const uploadPromise = doMultipartUpload(
-          newAvatarFile,
-          mpu.urls,
-          mpu.partSize,
-        );
-
-        await trpcClient.account.finalizeMultipartUpload.mutate({
-          s3UploadKey: mpu.s3UploadKey,
-          s3UploadId: mpu.s3UploadId,
-          s3PartETags: await uploadPromise,
-        });
-
-        setIsProcessingAvatar(true);
       }
 
       updateProfileMutation.mutate(value);

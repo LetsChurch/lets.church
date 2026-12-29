@@ -24,6 +24,7 @@ import {
 import { normalizeAuthEmail } from '@/util/auth-token';
 import { mantineAvatarLg2x } from '@/util/avatar-sizes';
 import { sendEmailChangeNotice } from '@/util/email-change-notice';
+import { enforceImageUploadLimit } from '@/util/image-upload-rate-limit';
 import logger from '@/util/logger';
 import { multipartKeyTargetId } from '@/util/media-multipart';
 import { hasAcceptedParticipationAgreements } from '@/util/participation';
@@ -484,6 +485,7 @@ export const accountProcedures = {
       // values). Derive the target from the session instead.
       const targetId = ctx.session?.appUserId;
       invariant(targetId, 'No user found');
+      await enforceImageUploadLimit(targetId);
 
       const location = await placeImageUpload(bytes);
 
