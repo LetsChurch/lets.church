@@ -588,10 +588,9 @@ async def transcribe(
         cleanup_attempt_work_dir(work_dir)
 
 
-def _clients(location_id: str) -> tuple[tuple[Any, str], tuple[Any, str]]:
-    ingest = read_bucket_config(location_id, "INGEST")
-    public = read_bucket_config(location_id, "PUBLIC")
-    return (get_s3_client(ingest), ingest.bucket), (get_s3_client(public), public.bucket)
+def _ingest(location_id: str) -> tuple[Any, str]:
+    config = read_bucket_config(location_id, "INGEST")
+    return get_s3_client(config), config.bucket
 
 
 def _retranscribe_dir(upload_record_id: str) -> Path:
@@ -619,7 +618,7 @@ async def retranscribe_words(
     it out. Words from an earlier run (a dry run) are reused.
     """
     started = time.monotonic()
-    ingest, public = _clients(storage_location)
+    ingest = _ingest(storage_location)
     models = get_model_manager()
 
     def skip(found: str) -> dict[str, Any] | None:
@@ -639,7 +638,7 @@ async def retranscribe_words(
     if record is None:
         work_dir = _retranscribe_dir(upload_record_id)
         try:
-            wav_path = await fetch_wav(upload_record_id, s3_upload_key, ingest, public, work_dir)
+            wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
             audio = await read_audio(wav_path)
             spoken = language or await detect_language(models, audio)
             if skipped := skip(spoken):
@@ -688,10 +687,10 @@ async def retranscribe_clips(
     a phrase in a long pass that it hears in a short clip. A clip that can't be
     trusted comes back empty, which keeps the long pass's words.
     """
-    ingest, public = _clients(storage_location)
+    ingest = _ingest(storage_location)
     work_dir = _retranscribe_dir(upload_record_id)
     try:
-        wav_path = await fetch_wav(upload_record_id, s3_upload_key, ingest, public, work_dir)
+        wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
         results, _, _ = await run_cohere_transcribe_2(
             get_model_manager(), wav_path, language, [(start, end) for start, end in clips]
         )

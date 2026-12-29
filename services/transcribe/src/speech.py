@@ -6,9 +6,8 @@ import asyncio
 import gzip
 import json
 import logging
-import subprocess
 from collections.abc import Awaitable, Callable, Coroutine
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 
 import torch
@@ -21,8 +20,6 @@ from .audio import (
     SAMPLE_RATE,
     convert_to_wav,
     load_audio,
-    playlist_files,
-    unversion_playlist,
 )
 from .citations import LANGUAGE as CITATIONS_LANGUAGE
 from .citations import join_citations
@@ -232,59 +229,20 @@ async def store_words_record(
     return record
 
 
-async def fetch_wav(
-    upload_record_id: str,
-    s3_upload_key: str,
-    ingest: tuple[Any, str],
-    public: tuple[Any, str],
-    work_dir: Path,
-) -> Path:
-    """The upload's audio as a 16 kHz WAV, from its audio-only HLS rendition
-    when it has one: a tiny fraction of a video original's size."""
+async def fetch_wav(s3_upload_key: str, ingest: tuple[Any, str], work_dir: Path) -> Path:
+    """The original's audio as a 16 kHz WAV."""
     work_dir.mkdir(parents=True, exist_ok=True)
     wav_path = work_dir / "audio.wav"
 
     def fetch() -> None:
-        s3, bucket = public
-        hls_dir = work_dir / "hls"
-        hls_dir.mkdir(exist_ok=True)
-        names: set[str] = set()
-        pages = s3.get_paginator("list_objects_v2").paginate(
-            Bucket=bucket, Prefix=f"{upload_record_id}/AUDIO"
-        )
-        for page in pages:
-            for item in page.get("Contents", []):
-                name = PurePosixPath(item["Key"]).name
-                if is_audio_rendition(name):
-                    s3.download_file(bucket, item["Key"], str(hls_dir / name))
-                    names.add(name)
-        if "AUDIO.m3u8" in names:
-            playlist = hls_dir / "AUDIO.m3u8"
-            playlist.write_text(unversion_playlist(playlist.read_text()))
-            # ffmpeg skips a missing segment without an error, which would time
-            # every word after it too early.
-            if missing := playlist_files(playlist.read_text()) - names:
-                problem = f"{len(missing)} files are missing"
-            else:
-                try:
-                    convert_to_wav(playlist, wav_path)
-                    return
-                except subprocess.CalledProcessError as err:
-                    problem = repr(err.stderr[-500:])
-            activity.logger.warning(f"can't use the HLS audio, so using the source: {problem}")
+        s3, bucket = ingest
         source = work_dir / "download"
-        ingest_s3, ingest_bucket = ingest
-        ingest_s3.download_file(ingest_bucket, s3_upload_key, str(source))
+        s3.download_file(bucket, s3_upload_key, str(source))
         convert_to_wav(source, wav_path)
         source.unlink(missing_ok=True)
 
     await blocking(fetch, "fetching audio")
     return wav_path
-
-
-def is_audio_rendition(name: str) -> bool:
-    """AUDIO.m3u8 and its segments, but not AUDIO_DOWNLOAD's file."""
-    return name.startswith(("AUDIO.", "AUDIO_")) and not name.startswith("AUDIO_DOWNLOAD")
 
 
 async def read_audio(wav_path: Path) -> Any:

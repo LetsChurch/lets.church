@@ -1,6 +1,5 @@
 """Audio loading and ffmpeg conversion."""
 
-import re
 import subprocess
 from pathlib import Path
 
@@ -26,20 +25,6 @@ def convert_to_wav(input_path: Path, output_path: Path, sample_rate: int = SAMPL
         ],
         check=True,
         capture_output=True,
-    )
-
-
-def unversion_playlist(playlist: str) -> str:
-    """An HLS playlist without the `?v=…` on the files it names: ffmpeg won't
-    open a local file by a name with a query string."""
-    playlist = re.sub(r'(URI="[^"?#]*)[?#][^"]*"', r'\1"', playlist)
-    return re.sub(r"^([^#\s][^?#\n]*)[?#].*$", r"\1", playlist, flags=re.MULTILINE)
-
-
-def playlist_files(playlist: str) -> set[str]:
-    """The files an unversioned playlist names."""
-    return set(re.findall(r'URI="([^"]*)"', playlist)) | set(
-        re.findall(r"^[^#\s].*$", playlist, flags=re.MULTILINE)
     )
 
 

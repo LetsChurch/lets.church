@@ -56,8 +56,8 @@ of its own (`cohere_transcribe_2/`), which images built with `COHERE_TRANSCRIBE_
 run it outside Docker: `uv sync --project cohere_transcribe_2`.
 
 Two more activities replace existing transcripts. `retranscribe_words` gets
-Transcribe 2's words for an upload, from its HLS audio when it has some, and
-`retranscribe_clips` listens again to short passages of it.
+Transcribe 2's words for an upload, and `retranscribe_clips` listens again to
+short passages of it.
 
 ## Activity lifecycle
 
