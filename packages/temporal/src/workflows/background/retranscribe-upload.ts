@@ -45,23 +45,37 @@ import {
 } from './process-media';
 import { summarizeUploadWorkflow } from './summarize-upload';
 
-const {
-  backUpTranscript,
-  compareTranscripts,
-  countTranscriptWords,
-  finishRetranscription,
-  keepSpeakers: keepStoredSpeakers,
-  prepareRetranscription,
-  recordTranscriptionRun,
-  restoreTranscript,
-  rewordTranscript,
-} = proxyActivities<typeof backgroundActivities>({
+const STEP_OPTIONS = {
   // On cancellation, let a write finish and hear about it: what it changed has
   // to be followed up. (Left out, the SDK doesn't wait.)
   cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-  startToCloseTimeout: '15 minutes',
   taskQueue: BACKGROUND_QUEUE,
   retry: OUTAGE_RETRY,
+} as const;
+
+// A few queries each. One lost with its worker is soon tried again.
+const {
+  countTranscriptWords,
+  finishRetranscription,
+  prepareRetranscription,
+  recordTranscriptionRun,
+} = proxyActivities<typeof backgroundActivities>({
+  ...STEP_OPTIONS,
+  startToCloseTimeout: '2 minutes',
+});
+
+// These copy or write files, or work through the whole transcript.
+const {
+  backUpTranscript,
+  compareTranscripts,
+  keepSpeakers: keepStoredSpeakers,
+  // It can put the transcript's files back.
+  prepareRetranscription: prepareTouchUp,
+  restoreTranscript,
+  rewordTranscript,
+} = proxyActivities<typeof backgroundActivities>({
+  ...STEP_OPTIONS,
+  startToCloseTimeout: '15 minutes',
 });
 
 // These have to happen, so they outlast a storage outage.
@@ -220,7 +234,8 @@ async function retranscribe(
     typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: uploadRecordId }],
   };
 
-  const upload = await prepareRetranscription(row, mode);
+  const prepare = mode === 'touch-up' ? prepareTouchUp : prepareRetranscription;
+  const upload = await prepare(row, mode);
   if (!upload.ok) return holdBack(upload.reason);
   const source = [
     uploadRecordId,

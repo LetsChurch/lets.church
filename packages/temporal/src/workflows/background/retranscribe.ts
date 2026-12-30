@@ -31,22 +31,29 @@ import {
 
 export { getRetranscribeProgressQuery };
 
-// Without a limit on attempts: a database or search outage should delay a run
-// that lasts weeks, not end it.
+const STEP_OPTIONS = {
+  // A claim that lands after the run is cancelled must still be closed.
+  cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+  taskQueue: BACKGROUND_QUEUE,
+  // Without a limit on attempts: a database or search outage should delay a run
+  // that lasts weeks, not end it.
+  retry: { maximumInterval: '5 minutes' },
+} as const;
+
 const {
   claimRetranscribeBatch,
   cancelUnfinishedRetranscriptions,
   closeAbandonedRetranscriptions,
   countRetranscribeUploads,
-  finishRetranscription,
-  getSearchDiskUsedPercent,
 } = proxyActivities<typeof activities>({
-  // A claim that lands after the run is cancelled must still be closed.
-  cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+  ...STEP_OPTIONS,
+  // They go through the whole archive.
   startToCloseTimeout: '10 minutes',
-  taskQueue: BACKGROUND_QUEUE,
-  retry: { maximumInterval: '5 minutes' },
 });
+
+const { finishRetranscription, getSearchDiskUsedPercent } = proxyActivities<
+  typeof activities
+>({ ...STEP_OPTIONS, startToCloseTimeout: '2 minutes' });
 
 export type RetranscribeParams = {
   mode: RetranscribeMode;
