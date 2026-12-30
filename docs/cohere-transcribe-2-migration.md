@@ -512,7 +512,9 @@ is in the `retranscription` table and on the page. A database, storage or model 
 to about 15 minutes is waited out; when 20 uploads in a row fail, the run stops
 with an error instead of going through the rest. Only one run goes at a time.
 
-`full` works on 24 uploads at once, and `whole-sermon` and `touch-up` on 6. Each can
+`full` works on 24 uploads at once, and `whole-sermon` and `touch-up` on 6. A finished
+one is replaced while slower ones go on. After every 2,000 uploads the run
+starts a new workflow history, and only then waits for all that are in progress. Each can
 hold a background worker slot for up to an hour while it waits on the LLM, and prod
 has 32 slots (8 workers of 4) for everything. An upload in `full` is on a GPU for
 about a quarter of its time, so 24 should keep all five GPUs busy. To go faster, add

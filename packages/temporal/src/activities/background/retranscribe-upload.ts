@@ -111,12 +111,13 @@ export type RetranscribeItem = { id: string; channelId: string };
 
 /**
  * Pick the run's next uploads (see `pickOrder`) and record them as running.
- * Ones picked earlier and never finished come first, so a retried activity
- * hands back what its lost attempt picked. Only call it with nothing running.
+ * Ones picked earlier that are neither finished nor `inProgress` come first, so
+ * a retried activity hands back what its lost attempt picked.
  */
-export async function claimRetranscribeBatch(
+export async function claimMoreRetranscriptions(
   selection: RetranscribeSelection,
   size: number,
+  inProgress: string[],
 ): Promise<RetranscribeItem[]> {
   const { runId, mode, dryRun } = selection;
   const columns = { id: UploadRecord.id, channelId: UploadRecord.channelId };
@@ -131,6 +132,9 @@ export async function claimRetranscribeBatch(
       and(
         eq(Retranscription.runId, runId),
         eq(Retranscription.status, 'running'),
+        inProgress.length > 0
+          ? notInArray(Retranscription.uploadRecordId, inProgress)
+          : undefined,
       ),
     );
   if (unfinished.length > 0) return unfinished;
@@ -151,6 +155,18 @@ export async function claimRetranscribeBatch(
       .onConflictDoNothing();
   }
   return items;
+}
+
+/**
+ * For runs from before `claimMoreRetranscriptions`, which claim with nothing
+ * running. The new one has its own name so that a worker from before it can't
+ * take the call and hand back what's in progress.
+ */
+export async function claimRetranscribeBatch(
+  selection: RetranscribeSelection,
+  size: number,
+): Promise<RetranscribeItem[]> {
+  return claimMoreRetranscriptions(selection, size, []);
 }
 
 type RunRow = { runId: string; uploadRecordId: string };

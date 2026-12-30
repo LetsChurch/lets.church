@@ -6,6 +6,7 @@ import {
   continueAsNew,
   executeChild,
   isCancellation,
+  patched,
   proxyActivities,
   setHandler,
   sleep,
@@ -13,6 +14,7 @@ import {
 } from '@temporalio/workflow';
 
 import type * as activities from '../../activities/background';
+import type { RetranscribeItem } from '../../activities/background/retranscribe-upload';
 import { BACKGROUND_QUEUE, PRIORITY_REPROCESS } from '../../queues';
 import { getRetranscribeProgressQuery } from '../../refs';
 import { UPLOAD_ID_KEY } from '../../search-attributes';
@@ -41,6 +43,7 @@ const STEP_OPTIONS = {
 } as const;
 
 const {
+  claimMoreRetranscriptions,
   claimRetranscribeBatch,
   cancelUnfinishedRetranscriptions,
   closeAbandonedRetranscriptions,
@@ -95,16 +98,22 @@ const DEFAULT_CONCURRENCY: Record<RetranscribeMode, number> = {
   'touch-up': 6,
 };
 const MAX_CONCURRENCY = 100;
-// Each claim is worked through before the next, so the last few uploads of a
-// batch run with idle slots beside them. A large batch makes that rare.
-const BATCHES_PER_SLOT = 10;
 // See backfill-scripture-refs.ts: every reindex leaves a ~2.4 MB dead copy.
 const DEFAULT_MAX_DISK_PERCENT = 80;
 const DISK_RECHECK_INTERVAL = '5 minutes';
 // Something they share is broken, such as storage or the model. Failed uploads
 // aren't tried again in the same run, so don't go through the rest of them.
 const MAX_FAILURES_IN_A_ROW = 20;
-const MAX_STEPS_BEFORE_CONTINUE_AS_NEW = 500;
+// Uploads in one history, at about 10 events each, of the 51,200 that Temporal
+// allows. Continuing as new first waits for everything in progress, with slots
+// idle meanwhile, so do it seldom.
+const MAX_STEPS_BEFORE_CONTINUE_AS_NEW = 2_000;
+// Of the 50 MB it allows. Every claim repeats the ids of named uploads.
+const MAX_HISTORY_BYTES = 20_000_000;
+// For runs from before `retranscribe-top-up-v1`, which work through each claim
+// before the next.
+const OLD_BATCHES_PER_SLOT = 10;
+const OLD_MAX_STEPS = 500;
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -222,90 +231,25 @@ export async function retranscribeWorkflow(
   }
 
   async function run() {
+    const topsUp = patched('retranscribe-top-up-v1');
+    const batchSize = topsUp ? concurrency : concurrency * OLD_BATCHES_PER_SLOT;
+    const maxSteps = topsUp ? MAX_STEPS_BEFORE_CONTINUE_AS_NEW : OLD_MAX_STEPS;
     let steps = 0;
     let failuresInARow = 0;
     // Stays set when one that was already going then succeeds.
     let stopped = false;
-    while (limit === undefined || picked < limit) {
-      if (steps >= MAX_STEPS_BEFORE_CONTINUE_AS_NEW) {
-        await continueAsNew<typeof retranscribeWorkflow>({
-          ...params,
-          runId,
-          picked,
-          total: total ?? undefined,
-        });
-      }
-      if (!dryRun) {
-        diskPercent = await getSearchDiskUsedPercent();
-        paused = diskPercent >= maxDiskPercent;
-        if (paused) {
-          await sleep(DISK_RECHECK_INTERVAL);
-          steps += 1;
-          continue;
-        }
-      }
+    let noneLeft = false;
+    /** Claimed and not started. */
+    const queue: RetranscribeItem[] = [];
+    const inProgress = new Set<string>();
+    let claiming: Promise<boolean> | null = null;
 
-      const items = await claimRetranscribeBatch(
-        selection,
-        Math.min(
-          concurrency * BATCHES_PER_SLOT,
-          limit === undefined ? Number.MAX_SAFE_INTEGER : limit - picked,
-        ),
-      );
-      if (items.length === 0) break;
-      const queue = [...items];
+    for (;;) {
+      if (!topsUp && !(await claimMore())) break;
       // Every slot, even after one fails: cancelled uploads take a moment to
       // stop, and returning before then would terminate them halfway.
       const slots = await Promise.allSettled(
-        Array.from({ length: concurrency }, async () => {
-          for (let item = queue.shift(); item; item = queue.shift()) {
-            let status: RetranscribeUploadStatus = 'failed';
-            const links = webUrl
-              ? uploadDashboardLinks(item.channelId, item.id, webUrl)
-              : [];
-            try {
-              ({ status } = await executeChild(retranscribeUploadWorkflow, {
-                workflowId: `retranscribeUpload:${item.id}`,
-                args: [
-                  {
-                    runId,
-                    uploadRecordId: item.id,
-                    mode,
-                    dryRun,
-                    ...(mode === 'full' && keepSpeakers !== 'none'
-                      ? { keepSpeakers }
-                      : {}),
-                    // Named uploads are done whatever their language.
-                    ...(scope.kind === 'uploads' ? {} : { languages }),
-                    links,
-                  },
-                ],
-                taskQueue: BACKGROUND_QUEUE,
-                priority: { priorityKey: PRIORITY_REPROCESS },
-                typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: item.id }],
-                ...staticMeta({ summary: `Retranscribe (${mode})`, links }),
-              }));
-            } catch (err) {
-              // Deleting an upload cancels only that one.
-              if (CancellationScope.current().consideredCancelled) throw err;
-              // The child records its own failures. What's left is one that was
-              // terminated, or never started because another run has the upload.
-              // Close its row, or the next claim would hand it back forever.
-              await finishRetranscription(
-                { runId, uploadRecordId: item.id },
-                {
-                  status: 'failed',
-                  reason: err instanceof Error ? err.message : String(err),
-                },
-              );
-            }
-            failuresInARow = status === 'failed' ? failuresInARow + 1 : 0;
-            if (failuresInARow >= MAX_FAILURES_IN_A_ROW) {
-              stopped = true;
-              queue.length = 0;
-            }
-          }
-        }),
+        Array.from({ length: concurrency }, workThroughQueue),
       );
       const failed = slots.find((s) => s.status === 'rejected');
       if (failed) throw failed.reason;
@@ -316,9 +260,130 @@ export async function retranscribeWorkflow(
           `Stopped: ${MAX_FAILURES_IN_A_ROW} uploads in a row failed. Fix the cause and start another run.`,
         );
       }
-      picked += items.length;
-      steps += items.length;
+      if (topsUp) break;
     }
-    return { picked };
+    if (noneLeft || picked >= (limit ?? Number.POSITIVE_INFINITY)) {
+      return { picked };
+    }
+    // The next execution wouldn't know.
+    if (topsUp && CancellationScope.current().consideredCancelled) {
+      throw new CancelledFailure('Cancelled');
+    }
+    return continueAsNew<typeof retranscribeWorkflow>({
+      ...params,
+      runId,
+      picked,
+      total: total ?? undefined,
+    });
+
+    /** Fill the queue; false when this execution is to start no more. */
+    async function claimMore(): Promise<boolean> {
+      while (
+        !stopped &&
+        !noneLeft &&
+        steps < maxSteps &&
+        !(topsUp && workflowInfo().historySize > MAX_HISTORY_BYTES) &&
+        (limit === undefined || picked < limit)
+      ) {
+        if (!dryRun) {
+          diskPercent = await getSearchDiskUsedPercent();
+          paused = diskPercent >= maxDiskPercent;
+          if (paused) {
+            await sleep(DISK_RECHECK_INTERVAL);
+            steps += 1;
+            continue;
+          }
+        }
+        const size = Math.min(
+          batchSize,
+          limit === undefined ? Number.MAX_SAFE_INTEGER : limit - picked,
+        );
+        const items = topsUp
+          ? await claimMoreRetranscriptions(selection, size, [...inProgress])
+          : await claimRetranscribeBatch(selection, size);
+        noneLeft = items.length === 0;
+        // It may have been told to stop meanwhile, which closes these.
+        if (noneLeft || stopped) return false;
+        queue.push(...items);
+        picked += items.length;
+        steps += items.length;
+        return true;
+      }
+      return false;
+    }
+
+    /** At once, or a claim could still miss that it's in progress. */
+    function takeFromQueue(): RetranscribeItem | undefined {
+      const item = queue.shift();
+      if (item) inProgress.add(item.id);
+      return item;
+    }
+
+    /** The next upload, claiming more once for every slot that waits. */
+    async function claimNext(): Promise<RetranscribeItem | undefined> {
+      while (queue.length === 0) {
+        claiming ??= claimMore().finally(() => {
+          claiming = null;
+        });
+        if (!(await claiming)) return undefined;
+      }
+      return takeFromQueue();
+    }
+
+    // One function, without helpers that would settle a moment later: replaying a
+    // run from before them could then start its next steps in another order.
+    async function workThroughQueue(): Promise<void> {
+      for (;;) {
+        const item =
+          takeFromQueue() ?? (topsUp ? await claimNext() : undefined);
+        if (!item) return;
+        let status: RetranscribeUploadStatus = 'failed';
+        const links = webUrl
+          ? uploadDashboardLinks(item.channelId, item.id, webUrl)
+          : [];
+        try {
+          ({ status } = await executeChild(retranscribeUploadWorkflow, {
+            workflowId: `retranscribeUpload:${item.id}`,
+            args: [
+              {
+                runId,
+                uploadRecordId: item.id,
+                mode,
+                dryRun,
+                ...(mode === 'full' && keepSpeakers !== 'none'
+                  ? { keepSpeakers }
+                  : {}),
+                // Named uploads are done whatever their language.
+                ...(scope.kind === 'uploads' ? {} : { languages }),
+                links,
+              },
+            ],
+            taskQueue: BACKGROUND_QUEUE,
+            priority: { priorityKey: PRIORITY_REPROCESS },
+            typedSearchAttributes: [{ key: UPLOAD_ID_KEY, value: item.id }],
+            ...staticMeta({ summary: `Retranscribe (${mode})`, links }),
+          }));
+        } catch (err) {
+          // Deleting an upload cancels only that one.
+          if (CancellationScope.current().consideredCancelled) throw err;
+          // The child records its own failures. What's left is one that was
+          // terminated, or never started because another run has the upload.
+          // Close its row, or the next claim would hand it back forever.
+          await finishRetranscription(
+            { runId, uploadRecordId: item.id },
+            {
+              status: 'failed',
+              reason: err instanceof Error ? err.message : String(err),
+            },
+          );
+        }
+        inProgress.delete(item.id);
+        failuresInARow = status === 'failed' ? failuresInARow + 1 : 0;
+        if (failuresInARow >= MAX_FAILURES_IN_A_ROW) {
+          stopped = true;
+          queue.length = 0;
+        }
+      }
+    }
   }
 }

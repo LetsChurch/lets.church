@@ -207,6 +207,7 @@ export { suggestUploadSeries } from './suggest-upload-series';
 export {
   backUpTranscript,
   cancelUnfinishedRetranscriptions,
+  claimMoreRetranscriptions,
   claimRetranscribeBatch,
   closeAbandonedRetranscriptions,
   compareTranscripts,

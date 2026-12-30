@@ -109,6 +109,7 @@ import recordTranscriptPipelineVersion from './record-transcript-pipeline-versio
 import {
   backUpTranscript,
   cancelUnfinishedRetranscriptions,
+  claimMoreRetranscriptions,
   claimRetranscribeBatch,
   closeAbandonedRetranscriptions,
   compareTranscripts,
@@ -1921,6 +1922,28 @@ describe.skipIf(!databaseUrl)('retranscribing an upload', () => {
       })
       .where(eq(UploadRecord.id, id));
     await expect(countRetranscribeUploads(select())).resolves.toBe(1);
+  });
+
+  test('claims more while others are in progress', async () => {
+    for (let i = 0; i < 4; i++) await addUpload();
+    const selection = select();
+    const claim = async (size: number, inProgress: string[]) =>
+      (await claimMoreRetranscriptions(selection, size, inProgress)).map(
+        (u) => u.id,
+      );
+    const [done, slow] = await claim(2, []);
+    await finishRetranscription(
+      { runId: selection.runId, uploadRecordId: done! },
+      { status: 'done' },
+    );
+    const more = await claim(1, [slow!]);
+    expect(more).toHaveLength(1);
+    expect([done, slow]).not.toContain(more[0]);
+    // A lost attempt's are handed back, without the one in progress.
+    await expect(claim(1, [slow!])).resolves.toEqual(more);
+    const last = await claim(9, [slow!, ...more]);
+    expect(last).toHaveLength(1);
+    await expect(claim(9, [slow!, ...more, ...last])).resolves.toEqual([]);
   });
 
   test('picks English uploads on Whisper, most popular first, once per run', async () => {
