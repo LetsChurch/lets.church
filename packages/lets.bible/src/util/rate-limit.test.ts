@@ -9,7 +9,9 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   answerRateLimitResponse,
   enforceAnswerClientLimit,
+  enforceAnswerClientUpgrade,
   enforceAnswerGenerationLimit,
+  enforceAnswerQuestionUpgrade,
 } from './rate-limit';
 
 const allowedResult: TokenBucketResult = {
@@ -129,6 +131,62 @@ describe('lets.bible answer rate limits', () => {
     );
 
     expect(consume.mock.calls.map(([options]) => options.cost)).toEqual([4, 4]);
+  });
+
+  describe('when the server chooses the verse-finder', () => {
+    const headers = new Headers({ 'X-Real-IP': '198.51.100.7' });
+    const question = { query: 'grace', translation: 'BSB' };
+    const ordinary = { ...question, deepen: false };
+
+    it('charges the difference to the same two buckets', async () => {
+      const consume = vi.fn(
+        async (_options: TokenBucketOptions) => allowedResult,
+      );
+      await enforceAnswerClientLimit({ headers, deepen: false }, consume);
+      await enforceAnswerGenerationLimit(ordinary, consume);
+      await enforceAnswerClientUpgrade({ headers }, consume);
+      await enforceAnswerGenerationLimit(
+        { ...ordinary, verseFinder: true },
+        consume,
+      );
+      await enforceAnswerQuestionUpgrade(question, consume);
+      const [client, shared, clientRest, atOnce, sharedRest] =
+        consume.mock.calls.map(([options]) => options);
+      // An ordinary answer costs 2 and a deep one 4, so the rest is 2 again.
+      expect(clientRest).toEqual(client);
+      expect(atOnce).toEqual({ ...shared, cost: 4 });
+      expect(sharedRest).toEqual(shared);
+    });
+
+    it('returns the first charge before trying the full price', async () => {
+      const consume = vi.fn(async ({ cost }: TokenBucketOptions) => ({
+        allowed: cost < 0,
+        remainingTokens: 0,
+        retryAfterSeconds: 20,
+      }));
+      expect(await enforceAnswerQuestionUpgrade(question, consume)).toEqual({
+        allowed: false,
+        limitedBy: 'resource',
+        retryAfterSeconds: 20,
+      });
+      const charges = consume.mock.calls.map(([options]) => options);
+      expect(charges.map(({ cost }) => cost)).toEqual([2, -2, 4]);
+      expect(new Set(charges.map(({ key }) => key)).size).toBe(1);
+    });
+
+    it('asks a refused client to wait for the whole price', async () => {
+      const refuse = async () => ({
+        allowed: false,
+        remainingTokens: 0,
+        retryAfterSeconds: 5,
+      });
+      // Plus 2 credits at one per 8 seconds.
+      expect(await enforceAnswerClientUpgrade({ headers }, refuse)).toEqual({
+        allowed: false,
+        limitedBy: 'ip',
+        retryAfterSeconds: 21,
+      });
+    });
   });
 
   it('uses bounded process memory when Valkey is absent', async () => {

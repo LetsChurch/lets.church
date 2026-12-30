@@ -10,7 +10,10 @@ import { TRANSLATION_IDS } from '@/lib/translations';
 import {
   answerRateLimitResponse,
   enforceAnswerClientLimit,
+  enforceAnswerClientUpgrade,
   enforceAnswerGenerationLimit,
+  enforceAnswerQuestionUpgrade,
+  returnAnswerCharge,
 } from '@/util/rate-limit';
 
 const bodySchema = z.object({
@@ -306,27 +309,47 @@ export const Route = createFileRoute('/api/answer')({
           }
         }
 
+        // --- Decide whether to run the verse-finder detective loop. ---
+        // A manual "find the verse" (deepen) always digs, and paid for it up
+        // front. The deterministic gate digs outright on a reference+wording
+        // phrase; otherwise the nano classifier tie-breaks the ambiguous case.
+        // When the server chooses it, the request has only paid for an ordinary
+        // answer and owes the difference.
+        const deepen = parsed.deepen === true;
+        const question = { query: parsed.q, translation: parsed.translation };
+        const decision = deepen ? 'dig' : recollectionGate(parsed.q);
+        const serverDigs = !deepen && decision === 'dig';
+        if (serverDigs) {
+          const upgrade = await enforceAnswerClientUpgrade(request);
+          if (!upgrade.allowed) return answerRateLimitResponse(upgrade);
+        }
+
         // Not cached, so this request pays for a new answer: charge the
         // question's shared budget before the first model call.
         const generationLimit = await enforceAnswerGenerationLimit({
-          query: parsed.q,
-          translation: parsed.translation,
-          deepen: parsed.deepen === true,
+          ...question,
+          deepen,
+          verseFinder: serverDigs,
         });
         if (!generationLimit.allowed) {
           return answerRateLimitResponse(generationLimit);
         }
 
-        // --- Decide whether to run the verse-finder detective loop. ---
-        // The deterministic gate digs outright on a reference+wording phrase;
-        // otherwise the nano classifier tie-breaks the ambiguous case. A manual
-        // "find the verse" (deepen) always digs.
-        let wantDig = false;
-        const decision = recollectionGate(parsed.q);
-        if (decision === 'dig' || parsed.deepen === true) {
+        let wantDig = decision === 'dig';
+        if (
+          decision === 'ambiguous' &&
+          (await classifyVerseRecollection(parsed.q, telemetryContext))
+        ) {
+          const clientUpgrade = await enforceAnswerClientUpgrade(request);
+          if (!clientUpgrade.allowed) {
+            await returnAnswerCharge(question);
+            return answerRateLimitResponse(clientUpgrade);
+          }
+          const questionUpgrade = await enforceAnswerQuestionUpgrade(question);
+          if (!questionUpgrade.allowed) {
+            return answerRateLimitResponse(questionUpgrade);
+          }
           wantDig = true;
-        } else if (decision === 'ambiguous') {
-          wantDig = await classifyVerseRecollection(parsed.q, telemetryContext);
         }
 
         // ================= DIG PATH (verse-finder) =================

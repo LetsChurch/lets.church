@@ -86,3 +86,32 @@ test('LB-AC autocomplete mixes entry kinds', async ({ page }) => {
       .first(),
   ).toBeVisible();
 });
+
+test('LB-AI-25 a rate-limited AI answer can be tried again', async ({
+  page,
+}) => {
+  // Not the first request only: in development React sends that one twice.
+  let limited = true;
+  await page.route('**/api/answer', (route) =>
+    limited
+      ? route.fulfill({
+          status: 429,
+          headers: { 'Retry-After': '3' },
+          body: 'Too many answer requests. Please try again in 3 seconds.',
+        })
+      : route.fulfill({ contentType: 'text/plain', body: 'A gentle answer.' }),
+  );
+  await page.goto('/search?q=a soft answer turns away wrath');
+  const card = page.getByRole('region', { name: 'AI answer' });
+  await expect(card).toContainText('Wait a minute, then try again.');
+  await expect(card).not.toContainText("couldn't generate");
+  // The search results are still there.
+  await expect(page.locator('ul a').first()).toBeVisible();
+  // It can't be pressed until the server's wait is over.
+  const tryAgain = card.getByRole('button', { name: 'Try again' });
+  await expect(tryAgain).toBeDisabled();
+  limited = false;
+  await expect(tryAgain).toBeEnabled();
+  await tryAgain.click();
+  await expect(card).toContainText('A gentle answer.');
+});

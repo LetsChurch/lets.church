@@ -20,6 +20,9 @@ vi.mock('@/util/rate-limit', () => ({
   answerRateLimitResponse: vi.fn(),
   enforceAnswerClientLimit: async () => ({ allowed: true }),
   enforceAnswerGenerationLimit: limit,
+  enforceAnswerClientUpgrade: async () => ({ allowed: true }),
+  enforceAnswerQuestionUpgrade: async () => ({ allowed: true }),
+  returnAnswerCharge: async () => {},
 }));
 vi.mock('@/ai/model', () => ({
   ANSWER_MODEL: 'test',

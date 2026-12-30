@@ -33,6 +33,9 @@ vi.mock('@/util/rate-limit', () => ({
     }),
   enforceAnswerClientLimit,
   enforceAnswerGenerationLimit,
+  enforceAnswerClientUpgrade: async () => ({ allowed: true }),
+  enforceAnswerQuestionUpgrade: async () => ({ allowed: true }),
+  returnAnswerCharge: async () => {},
 }));
 vi.mock('@/ai/model', () => {
   expensiveModelImport();

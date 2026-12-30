@@ -169,6 +169,16 @@ and `enforceAnswerGenerationLimit`. A visitor who leaves mid-answer gets no
 refund, or starting and dropping answers would be free; lets.bible finishes and
 caches the answer instead, so the spend isn't wasted.
 
+Charge for what the server decides to do, not only for what the client asked. If
+the server upgrades a request to costlier work, charge the difference before
+that work starts. If that is refused, keep the client's first charge, or deciding
+would be free, and make its `Retry-After` cover the whole price. Give a shared
+budget's first charge back, since nothing was made for it, and if the shared
+budget was what refused, try the full price once: requests that all paid the
+first charge at once could otherwise leave none of them the rest. lets.bible does
+this for its verse-finder (`enforceAnswerClientUpgrade`,
+`enforceAnswerQuestionUpgrade`, `returnAnswerCharge`).
+
 Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
 (`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6
 address for its /64, which one host usually holds whole and could otherwise

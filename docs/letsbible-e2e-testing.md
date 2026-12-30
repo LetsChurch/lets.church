@@ -255,7 +255,9 @@ In scope (everything implemented to date):
   client (IPv4 address or IPv6 /64) and new answers per question; cached answers
   don't count against the question (LB-AI-17 to LB-AI-19). An answer is
   finished and cached even if the visitor leaves, and only a complete one is
-  cached (LB-AI-22, LB-AI-23). A spend cap is a documented follow-up — see
+  cached (LB-AI-22, LB-AI-23). A verse-finder answer costs the same whether
+  the visitor or the server chose it (LB-AI-24). A spend cap is a documented
+  follow-up — see
   `docs/search-answer-abuse-mitigation.md`.
 - Compare translations: side-by-side verse-aligned view (`/compare/$book/$chapter`),
   launched from the **version picker** (a Compare button on each non-current
@@ -1163,6 +1165,8 @@ non-empty `<Results>` branch, so a truly empty result set shows no AI card
 | LB-AI-21 [Unit: `src/routes/api/-answer.test.ts`] | POST `{"q":"16 mean?","translation":"BSB:What does John 3"}`, then ask `What does John 3:16 mean?` in BSB. Then ask `deepen:love is patient`, and click **"Find the verse"** on `love is patient` | Each question gets its own answer: no request can fill another one's cache entry (`letsbible-answer:v3:…:["BSB","auto","…"]`). |
 | LB-AI-22 [Unit: `src/routes/api/-answer-disconnect.test.ts`] | Ask a question with **no cached answer** and leave (close the tab, or search for something else) while the answer streams. Wait for it to finish, then ask it again. Do this for a topical question and a verse-finder one | The server finishes the answer anyway and caches the whole of it, so the second visit shows it at once with no new model call. The first request still counts against the question's budget. |
 | LB-AI-23 [Unit: `src/routes/api/-answer-disconnect.test.ts`] | An answer that stops early: the provider fails or drops the connection, or the answer hits a token limit, the verse-finder's 10 steps or its 2-minute deadline | The visitor sees what arrived, but it is **not cached**: asking again generates a new answer. |
+| LB-AI-24 [Unit: `src/routes/api/-answer-limits.test.ts`, `src/util/rate-limit.test.ts`] | From one client, ask different half-remembered verses with no cached answer (e.g. `a soft answer turns away wrath`), so the server picks the verse-finder itself. Do the same from another client with **"Find the verse"** | Both cost the same: 5 one after another, then **429**. For one question, 4 new answers, then **429**. Reading a cached one costs what any cached answer does. If the client can pay for an ordinary answer but not the verse-finder, it's refused before the search starts, the client's ordinary charge stays spent (the question's goes back), and `Retry-After` covers the whole price. Eight people asking the same uncached verse at once get 4 answers, and people asking it every 20 seconds get one in the end: if the question's budget can't cover the rest once a model has chosen the verse-finder, it gets its first charge back. Eight people asking an ordinary question at once all get answers. |
+| LB-AI-25 [E2E: search] | `/api/answer` returns **429** | The card says "There are too many AI answer requests right now. Wait a minute, then try again." **Try again** is disabled until `Retry-After` has passed, then sends the same request again. The search results still show. |
 
 ---
 
