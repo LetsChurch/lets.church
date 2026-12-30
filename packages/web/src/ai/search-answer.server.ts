@@ -283,13 +283,12 @@ export async function runSearchAnswer(
 
   // Stable signature of the scope, so a channel- (or date-/speaker-)scoped
   // answer is cached separately from the unscoped one for the same query.
-  const filterSig = JSON.stringify({
+  const scope = {
     c: [...(filters?.channelSlugs ?? [])].sort(),
     s: [...(filters?.speakers ?? [])].sort(),
     r: [...(filters?.bibleRefs ?? [])].sort(),
     b: [...(filters?.bibleBooks ?? [])].sort(),
-    // Only when set, so unscoped answers keep their existing cache keys.
-    ...(filters?.languages?.length ? { l: [...filters.languages].sort() } : {}),
+    l: [...(filters?.languages ?? [])].sort(),
     dr: filters?.dateRange ?? null,
     ds: filters?.dateStart ?? null,
     de: filters?.dateEnd ?? null,
@@ -298,7 +297,7 @@ export async function runSearchAnswer(
     // ordinary search for the same query, so they cache separately.
     dp: parsed.deepen === true,
     fo: parsed.facetOnly === true,
-  });
+  };
 
   // Server-only deps loaded lazily so pg / opensearch / db never enter the
   // client bundle (this route file is part of the shared route tree).
@@ -495,8 +494,21 @@ export async function runSearchAnswer(
     );
   };
 
+  // The parser separates an answer-worthy need ("what does Scripture say about
+  // X", a question) from a browse/topic/navigational query (a bare keyword, a
+  // channel name): `questions` is populated only for the former. We frame an
+  // answer on its reformulated question, else on one the client sent, and let a
+  // topic query default to an overview rather than a decline.
+  const question =
+    (await parsePromise)?.questions[0]?.trim() ||
+    parsed.question?.trim() ||
+    null;
+
   // Answer cache (day-scoped TTL, like the parse). Keyed by (model, day,
-  // filters, query) only. Answers are single-turn and deterministic for a
+  // filters, question, query) only: everything from the request that shapes the
+  // answer, or one request could plant an answer for another. The question is
+  // the one the answer is framed on, so a client's own that wasn't used doesn't
+  // split the entry. Answers are single-turn and deterministic for a
   // given query+filters — there is no conversation memory anymore (dropped
   // with Mastra), so an answer never depends on who asked or in what
   // "thread". Including resource/threadId (as the Mastra era did, to avoid
@@ -512,9 +524,10 @@ export async function runSearchAnswer(
   // generic model identities are not replayed after the prompt change.
   // Bumped v4 -> v5 when passages got their Greek and Hebrew in its own letters,
   // so that "couldn't find anything" isn't replayed for "kyrios".
-  const answerCacheKey = `search-answer:v5:${SEARCH_AGENT_MODEL}:${new Date()
+  // Bumped v5 -> v6 when the question joined the key.
+  const answerCacheKey = `search-answer:v6:${SEARCH_AGENT_MODEL}:${new Date()
     .toISOString()
-    .slice(0, 10)}:${filterSig}:${parsed.query.trim()}`;
+    .slice(0, 10)}:${JSON.stringify([scope, question, parsed.query.trim()])}`;
   const cacheAnswer = (
     answerSources: AnswerSource[],
     answer: string,
@@ -653,17 +666,8 @@ export async function runSearchAnswer(
       );
     }
 
-    // The parser separates an answer-worthy need ("what does Scripture
-    // say about X", a question) from a browse/topic/navigational query
-    // (a bare keyword, a channel name) — `questions` is populated only for
-    // the former. We frame an answer on its reformulated question, and let
-    // a topic query default to an overview rather than a decline. Computed
-    // before the dig gate AND the decline gate, since both read it.
-    const parsedQuery = await parsePromise;
-    const reformulated = parsedQuery?.questions[0]?.trim();
-    const framingQuestion =
-      reformulated || parsed.question?.trim() || parsed.query;
-    const isAnswerWorthy = Boolean(reformulated || parsed.question?.trim());
+    const framingQuestion = question ?? parsed.query;
+    const isAnswerWorthy = question !== null;
 
     // Absolute kNN cosine of the closest video (recovered from the probe
     // score as 2*score - 1). Computed ONCE here and reused by both the dig
