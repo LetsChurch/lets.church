@@ -51,7 +51,7 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
                 {"word": f" word{i}", "start": i / 2, "end": i / 2 + 0.4, "probability": 1.0}
                 for i in range(20)
             ]
-            return [words], 1.5, True
+            return speech.Recognition([words], 1.5, holes_filled=True, loops_checked=True)
 
         monkeypatch.setattr(activities, "detect_language", detect or detects)
         monkeypatch.setattr(activities, "run_cohere_transcribe_2", cohere_transcribe_2)
@@ -198,7 +198,7 @@ def test_the_words_before_each_cleanup_are_recorded(monkeypatch) -> None:
 
     monkeypatch.setattr(speech, "blocking", blocking)
     steps: dict[str, list[str]] = {}
-    [out], _, holes_filled = asyncio.run(
+    [out], _, holes_filled, loops_checked = asyncio.run(
         speech.run_cohere_transcribe_2(cast(Any, models), Path("a.wav"), "en", steps=steps)
     )
     assert {step: " ".join(said) for step, said in steps.items()} == {
@@ -209,6 +209,197 @@ def test_the_words_before_each_cleanup_are_recorded(monkeypatch) -> None:
     assert " ".join(w["word"] for w in out) == "I'm in the Galatians 3:28 in Rome."
     # "a.wav" can't be read, so the transcript is used with its holes.
     assert not holes_filled
+    assert loops_checked
+
+
+@pytest.mark.parametrize("whisper_fails", [False, True])
+def test_whisper_does_the_part_where_the_model_is_stuck(monkeypatch, whisper_fails) -> None:
+    on_gpu: list[str] = []
+
+    def turn(engine: str) -> Any:
+        @asynccontextmanager
+        async def held(_swap: Any) -> Any:
+            on_gpu.append(engine)
+            yield
+            on_gpu.append(f"/{engine}")
+
+        return held
+
+    before = [f"word{i}" for i in range(300)]
+    texts = [*before, *["no,"] * 10, "Amen."]
+    words = [{"word": w, "start": float(i), "end": i + 1.0} for i, w in enumerate(texts)]
+    models = SimpleNamespace(
+        engines=SimpleNamespace(cohere_transcribe_2=turn("cohere"), whisper=turn("whisper")),
+        cohere_transcribe_2=SimpleNamespace(transcribe=lambda *_a, **_kw: ([words], 1.0)),
+        punctuation=lambda bare: [1.0] * len(bare),
+    )
+    clips: list[int] = []
+
+    def hear(_models: Any, clip: Any, language: str) -> list[dict[str, Any]]:
+        if whisper_fails:
+            raise RuntimeError("out of memory")
+        clips.append(len(clip) // speech.SAMPLE_RATE)
+        # Timed from the start of the clip, 2 seconds before the loop.
+        return [{"word": "Podemos", "start": 3.0, "end": 4.0, "probability": 0.9}]
+
+    async def blocking(run: Any, _detail: str) -> Any:
+        return run()
+
+    monkeypatch.setattr(speech, "blocking", blocking)
+    monkeypatch.setattr(speech, "load_audio", lambda _wav: [0.0] * 311 * speech.SAMPLE_RATE)
+    monkeypatch.setattr(speech, "hear_with_whisper", hear)
+    monkeypatch.setattr(speech, "speech_in", lambda _clip: [(2.0, 4.0)])
+    out = asyncio.run(speech.run_cohere_transcribe_2(cast(Any, models), Path("a.wav"), "es"))
+    assert on_gpu == [
+        "cohere",
+        "/cohere",
+        "whisper",
+        *([] if whisper_fails else ["/whisper"]),
+        "cohere",
+        "/cohere",
+    ]
+    assert out.loops_checked is not whisper_fails
+    said = out.results[0][300:]
+    if whisper_fails:
+        assert said == words[300:]
+    else:
+        assert clips == [13]
+        assert said == [{"word": "Podemos", "start": 301.0, "end": 302.0}, words[-1]]
+
+
+@pytest.mark.parametrize(("sung", "asks_whisper"), [(10, True), (100, False)])
+def test_the_words_stay_when_the_models_cannot_be_swapped_back(
+    monkeypatch, sung, asks_whisper
+) -> None:
+    turns: list[str] = []
+
+    @asynccontextmanager
+    async def cohere(_swap: Any) -> Any:
+        if turns:
+            turns.append("cohere again")
+            raise RuntimeError("out of memory")
+        turns.append("cohere")
+        yield
+
+    @asynccontextmanager
+    async def whisper(_swap: Any) -> Any:
+        turns.append("whisper")
+        yield
+
+    texts = [*(f"word{i}" for i in range(300)), *["no,"] * sung, "Amen."]
+    words = [{"word": w, "start": float(i), "end": i + 1.0} for i, w in enumerate(texts)]
+    models = SimpleNamespace(
+        engines=SimpleNamespace(cohere_transcribe_2=cohere, whisper=whisper),
+        cohere_transcribe_2=SimpleNamespace(transcribe=lambda *_a, **_kw: ([words], 1.0)),
+        punctuation=lambda bare: [1.0] * len(bare),
+    )
+
+    async def blocking(run: Any, _detail: str) -> Any:
+        return run()
+
+    monkeypatch.setattr(speech, "blocking", blocking)
+    monkeypatch.setattr(speech, "redo_loops", lambda _m, _wav, _lang, found: (found, 1.0))
+    out = asyncio.run(speech.run_cohere_transcribe_2(cast(Any, models), Path("a.wav"), "es"))
+    assert out.results == [words]
+    assert not out.holes_filled
+    assert ("cohere again" in turns) is asks_whisper
+    # With this many, the caller has Whisper do the whole recording.
+    assert ("whisper" in turns) is asks_whisper
+    assert out.loops_checked is asks_whisper
+
+
+@pytest.mark.parametrize(
+    ("likely", "expected"),
+    [
+        # Which is the likelier changes with a second more or less of the clip.
+        ([("en", 0.55), ("es", 0.42)], "es"),
+        ([("es", 0.67), ("en", 0.3)], "es"),
+        ([("en", 0.9), ("es", 0.05)], "en"),
+        ([("cy", 0.48), ("en", 0.3), ("es", 0.05)], "en"),
+    ],
+)
+def test_whisper_is_told_the_second_language(likely, expected) -> None:
+    whisper = SimpleNamespace(
+        supported_languages=["en", "es", "cy"],
+        detect_language=lambda _clip: (*likely[0], likely),
+    )
+    models = cast(Any, SimpleNamespace(whisper=whisper))
+    assert speech.language_of_loop(models, [], "en") == expected
+    # Told Spanish, it writes any English as it is.
+    assert speech.language_of_loop(models, [], "es") == "es"
+    whisper.supported_languages = ["en"]
+    assert speech.language_of_loop(models, [], "en") == "en"
+
+
+def test_um_stays_in_the_words_of_another_language(monkeypatch) -> None:
+    texts = ["God", "um,", "has", *["no,"] * 10, "Amen."]
+    words = [{"word": w, "start": float(i), "end": i + 1.0} for i, w in enumerate(texts)]
+    clip = [0.0] * 20 * speech.SAMPLE_RATE
+    monkeypatch.setattr(speech, "load_audio", lambda _wav: clip)
+    monkeypatch.setattr(speech, "speech_in", lambda _clip: [])
+    monkeypatch.setattr(speech, "language_of_loop", lambda *_a: "pt")
+    heard = ["Deus", "tem", "um", "plano"]
+    monkeypatch.setattr(
+        speech,
+        "hear_with_whisper",
+        lambda *_a: [
+            {"word": w, "start": 3.0 + i, "end": 4.0 + i, "probability": 1.0}
+            for i, w in enumerate(heard)
+        ],
+    )
+    found, _ = speech.redo_loops(cast(Any, None), Path("a.wav"), "en", words)
+    assert [w["word"] for w in speech.drop_stumbles(found)] == ["God", "has", *heard, "Amen."]
+
+
+def test_a_run_of_marks_does_not_keep_a_hole_open(monkeypatch) -> None:
+    clip = [0.0] * 30 * speech.SAMPLE_RATE
+    monkeypatch.setattr(speech, "load_audio", lambda _wav: clip)
+    monkeypatch.setattr(speech, "speech_in", lambda _clip: [(0.0, 30.0)])
+    words = [{"word": "Before", "start": 0.0, "end": 1.0}]
+    words.append({"word": "after", "start": 29.0, "end": 30.0})
+    found = [
+        {"word": w, "start": 5.0 + i, "end": 6.0 + i}
+        for i, w in enumerate(["the", "Lord,,,,,,,,", "is", "good."])
+    ]
+    model = SimpleNamespace(transcribe=lambda *_a, **_kw: ([found], 1.0))
+    models = cast(Any, SimpleNamespace(cohere_transcribe_2=model))
+    filled, _ = speech.fill_holes(models, Path("a.wav"), "en", words)
+    assert [w["word"] for w in filled] == ["Before", "the", "Lord,", "is", "good.", "after"]
+
+
+def test_a_verse_reference_from_whisper_is_one_word() -> None:
+    transcribe = pytest.importorskip("faster_whisper.transcribe")
+    texts = [" Galatians", " 3", ":28", " to", " a", " co", "-worker."]
+    segment = transcribe.Segment(
+        *(1, 0, 0.0, 7.0, "", [], 0.0, 1.0, 0.0),
+        words=[transcribe.Word(float(i), i + 1.0, w, 0.9) for i, w in enumerate(texts)],
+        temperature=0.0,
+    )
+    whisper = SimpleNamespace(
+        supported_languages=["en"],
+        transcribe=lambda *_a, **_kw: ([segment], SimpleNamespace(language="en")),
+    )
+    models = cast(Any, SimpleNamespace(whisper=whisper, align=None))
+    found = speech.hear_with_whisper(models, [], "en")
+    assert [(w["word"], w["start"], w["end"]) for w in found] == [
+        ("Galatians", 0, 1),
+        ("3:28", 1, 3),
+        ("to", 3, 4),
+        ("a", 4, 5),
+        ("co-worker.", 5, 7),
+    ]
+
+
+def test_all_of_a_long_loop_is_listened_to_for_its_language() -> None:
+    def detect_language(clip: list[int]) -> tuple[str, float, list[tuple[str, float]]]:
+        # Spanish from 60 seconds on.
+        assert len(clip) == 30 * speech.SAMPLE_RATE
+        likely = [("es", 0.8), ("en", 0.1)] if clip[-1] else [("en", 0.9), ("es", 0.05)]
+        return (*likely[0], likely)
+
+    whisper = SimpleNamespace(supported_languages=["en", "es"], detect_language=detect_language)
+    clip = [0] * 60 * speech.SAMPLE_RATE + [1] * 5 * speech.SAMPLE_RATE
+    assert speech.language_of_loop(cast(Any, SimpleNamespace(whisper=whisper)), clip, "en") == "es"
 
 
 @pytest.mark.parametrize("outcome", ["whisper", "cohere", "left out"])

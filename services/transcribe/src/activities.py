@@ -193,13 +193,13 @@ async def _recognize_with_cohere_transcribe_2(
     if languages is not None and language not in languages:
         return _LeftOut(_left_out_reason(language))
     steps: dict[str, list[str]] = {}
-    holes_filled = False
+    holes_filled = loops_checked = False
     if stored is not None:
         words = stored["words"]
         activity.logger.info(f"using stored Transcribe 2 words: {len(words)}")
     else:
         try:
-            [words], recognize_seconds, holes_filled = await run_cohere_transcribe_2(
+            [words], recognize_seconds, holes_filled, loops_checked = await run_cohere_transcribe_2(
                 models,
                 wav_path,
                 language,
@@ -235,6 +235,7 @@ async def _recognize_with_cohere_transcribe_2(
                 recognize_seconds,
                 detected=detected,
                 holes_filled=holes_filled,
+                loops_checked=loops_checked,
                 steps=steps,
             )
         except Exception as err:
@@ -682,7 +683,7 @@ async def retranscribe_words(
                 return skipped
             steps: dict[str, list[str]] = {}
             try:
-                [words], seconds, holes_filled = await run_cohere_transcribe_2(
+                [words], seconds, holes_filled, loops_checked = await run_cohere_transcribe_2(
                     models, wav_path, spoken, steps=steps
                 )
             except UntimedWordsError as err:
@@ -696,6 +697,7 @@ async def retranscribe_words(
                 seconds,
                 detected=language is None,
                 holes_filled=holes_filled,
+                loops_checked=loops_checked,
                 total_seconds=time.monotonic() - started,
                 steps=steps,
             )
@@ -728,7 +730,7 @@ async def retranscribe_clips(
     work_dir = _retranscribe_dir(upload_record_id)
     try:
         wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
-        results, _, _ = await run_cohere_transcribe_2(
+        results, *_ = await run_cohere_transcribe_2(
             get_model_manager(), wav_path, language, [(start, end) for start, end in clips]
         )
         return [[] if transcript_problem(words, language) else words for words in results]

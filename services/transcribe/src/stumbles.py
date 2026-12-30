@@ -67,7 +67,12 @@ def _drop_fillers(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for i, word in enumerate(words):
         letters, after = _split(word["word"])
         following = words[i + 1]["word"] if i + 1 < len(words) else ""
-        if not _FILLER.fullmatch(letters) or (not after and _ANSWER.fullmatch(following)):
+        if (
+            not _FILLER.fullmatch(letters)
+            # "Um" is a word in Portuguese and German.
+            or word.get("language")
+            or (not after and _ANSWER.fullmatch(following))
+        ):
             out.append(_capitalize(word) if capital else word)
             capital = False
             continue
@@ -113,7 +118,8 @@ def _is_stumble(before: str, first: str, second: str) -> bool:
 
 
 def drop_stumbles(words: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The words without "um" and without the first of a small word said twice."""
+    """The words without "um" and without the first of a small word said twice.
+    Those in another language have it as `language`."""
     words = _drop_fillers(words)
     texts = [w["word"] for w in words]
     out: list[dict[str, Any]] = []

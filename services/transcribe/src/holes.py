@@ -11,6 +11,7 @@ too. With less than PAD_SECONDS around a hole, it can make up sentences in silen
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -45,10 +46,13 @@ def padded(hole: Span, duration: float) -> Span:
     return max(0.0, hole[0] - PAD_SECONDS), min(duration, hole[1] + PAD_SECONDS)
 
 
+def speech_seconds(span: Span, speech: list[Span]) -> float:
+    start, end = span
+    return sum(max(0.0, min(end, b) - max(start, a)) for a, b in speech)
+
+
 def has_speech(hole: Span, speech: list[Span]) -> bool:
-    start, end = hole
-    heard = sum(max(0.0, min(end, b) - max(start, a)) for a, b in speech)
-    return heard >= MIN_SPEECH_SECONDS
+    return speech_seconds(hole, speech) >= MIN_SPEECH_SECONDS
 
 
 def _bare(word: Word) -> str:
@@ -63,9 +67,16 @@ def _overlap(first: list[Word], second: list[Word]) -> int:
     return 0
 
 
-def fill_hole(words: list[Word], hole: Span, heard: list[Word]) -> list[Word]:
+def fill_hole(
+    words: list[Word],
+    hole: Span,
+    heard: list[Word],
+    min_new_words: int = MIN_NEW_WORDS,
+    edge_seconds: float = math.inf,
+) -> list[Word]:
     """`words` with those of `heard`, a transcript of the hole and what's around
-    it, that belong in the hole. Unchanged when it has too few new ones."""
+    it, that belong in the hole. Unchanged when it has too few new ones. Farther
+    than `edge_seconds` from an end, the words beside the hole are said again."""
     start, end = hole
     split = next((i for i, w in enumerate(words) if w["start"] >= end), len(words))
     before, after = words[:split], words[split:]
@@ -77,10 +88,12 @@ def fill_hole(words: list[Word], hole: Span, heard: list[Word]) -> list[Word]:
         if w["start"] < end and w["end"] > start
     ]
     # The words on either side, timed into the hole this time.
-    found = found[_overlap(before, found) :]
-    found = found[: len(found) - _overlap(found, after)]
+    if found and found[0]["start"] - start <= edge_seconds:
+        found = found[_overlap(before, found) :]
+    if found and end - found[-1]["end"] <= edge_seconds:
+        found = found[: len(found) - _overlap(found, after)]
     near = {_bare(w) for w in [*before[-_NEAR_WORDS:], *after[:_NEAR_WORDS]]}
-    if sum(_bare(w) not in near for w in found) < MIN_NEW_WORDS:
+    if sum(_bare(w) not in near for w in found) < min_new_words:
         return words
     kept = [{**w, "start": max(start, w["start"]), "end": min(end, w["end"])} for w in found]
     return [*before, *kept, *after]

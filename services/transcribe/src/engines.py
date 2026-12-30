@@ -13,6 +13,8 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
+from .loops import bare, find_loops, repeats
+
 # What `transcript.json` and `upload_record.transcript_engine` call each
 # engine. packages/temporal/src/util/transcript-engine.ts mirrors the second.
 WHISPER = "whisper"
@@ -110,29 +112,14 @@ _SCRIPTS: dict[str, tuple[str, ...]] = {
 MAX_FOREIGN_LETTERS = 0.1
 MAX_LATIN_IN_OTHER_SCRIPT = 0.4
 
-# A decoder loop repeats a short phrase over and over. Choruses and responsive
-# readings repeat too, but not this often in a row or for this much of the text.
-LOOP_MAX_PHRASE = 8
-LOOP_MIN_REPEATS = 6
+# With more of the text than this in loops (loops.py), the rest can't be trusted
+# either.
 MAX_LOOPED_SHARE = 0.05
-_NON_WORD = re.compile(r"[\W_]+")
 
 
 def looped_share(tokens: list[str]) -> float:
-    """The share of tokens inside a phrase of up to `LOOP_MAX_PHRASE` words
-    repeated at least `LOOP_MIN_REPEATS` times in a row."""
-    looped = 0
-    i = 0
-    while i < len(tokens):
-        longest = 0
-        for size in range(1, LOOP_MAX_PHRASE + 1):
-            end = i + size
-            while end < len(tokens) and tokens[end] == tokens[end - size]:
-                end += 1
-            if end - i >= size * LOOP_MIN_REPEATS:
-                longest = max(longest, end - i)
-        looped += longest
-        i += longest or 1
+    """The share of tokens inside a loop."""
+    looped = sum(after - first for first, after, _ in repeats(tokens))
     return looped / len(tokens) if tokens else 0.0
 
 
@@ -144,7 +131,7 @@ def transcript_problem(words: Iterable[dict[str, Any]], language: str) -> str | 
     lessons came back with Chinese and Korean characters in them.
     """
     text = [w["word"] for w in words]
-    tokens = [t for w in text if (t := _NON_WORD.sub("", w).lower())]
+    tokens = [t for w in text if (t := bare(w))]
     if not tokens:
         return "no words"
 
@@ -187,6 +174,7 @@ def build_words_record(
     *,
     detected: bool,
     holes_filled: bool,
+    loops_checked: bool,
     total_seconds: float | None = None,
     steps: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
@@ -200,6 +188,8 @@ def build_words_record(
         "languageDetected": detected,
         # False when listening to the holes failed, so another run tries again.
         "holesFilled": holes_filled,
+        # The same for the loops. Missing from records made before they were.
+        "loopsChecked": loops_checked,
         "duration": duration,
         # Kept with the words, so a later run that reuses them still reports
         # how long they took and on what.
@@ -230,6 +220,7 @@ def reusable_words(record: Any, language: str | None) -> bool:
             else record.get("language") == language
         )
         and isinstance(record.get("words"), list)
+        and (record.get("loopsChecked") is True or not find_loops(record["words"]))
     )
 
 

@@ -25,7 +25,8 @@ depend on it. So a small multilingual Whisper (`small`, pinned in
 `cohere_transcribe_2/model.json`) detects it first, by a vote over the first five
 30-second windows of speech, and we pass Transcribe 2 the result. The small Whisper stays
 on the GPU. The large Whisper loads only to transcribe what Transcribe 2 can't, and then
-detects the language again itself, because it's better at it. We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt
+detects the language again itself, because it's better at it, or for a stretch where
+Transcribe 2 [got stuck](#loops). We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt
 and vi. The model also knows ja and zh, but times them by character, and our transcripts
 join words with spaces.
 
@@ -54,6 +55,51 @@ Known limits:
 
 `reconcile` has a [rescue step](#how-reconcile-works) as well, which compares with
 the old transcript instead.
+
+## Loops
+
+Transcribe 2 now and then gets stuck on a phrase. In a Spanish sermon with an
+interpreter, 32 seconds came out as "no," 157 times and then hundreds of commas; over
+the noise before a service it wrote "I'm gonna be honest with you" 13 times. A
+transcript with more than 5% of its words in loops goes to Whisper as a whole
+(`transcript_problem`), but these were a smaller share, and commas didn't count.
+
+So `redo_loops` (`services/transcribe/src/speech.py`) has the large Whisper listen
+again to each stretch where a phrase of up to 8 words, or a punctuation mark, comes
+6 times or more in a row (`src/loops.py`). It runs for new uploads and
+retranscriptions, before the holes are filled, which takes care of speech missed just
+after a loop:
+
+- **Whisper hears a repeat too, and little else:** it's real, such as a chorus,
+  and Transcribe 2's words stay.
+- **Whisper gets stuck as well, or writes little or nothing where a voice is detected:**
+  it's no help, and Transcribe 2's words stay, without the runs of punctuation.
+- **Anything else:** Whisper's words go in, with their own times.
+  When it hears nothing, and no voice is detected either, the loop just goes.
+
+In an English recording, Whisper is told the stretch's second language when there may be
+one that Transcribe 2 supports. Told "en", it translated the Spanish above into English;
+told "es", it wrote down both. We use only its first answer: a chorus repeats, which by
+default makes it try again with words picked at random, and one of ten "Hallelujah"s
+became "Thank you." If this step fails, the transcript is used as it was. Words
+kept from a run before this step are used again only if they have no loops.
+
+Tried on 2026-12-29 with both full models: the Spanish sermon got its missing half
+minute back in both languages. In nine English recordings chosen for real repetition
+(25 repeats: "Hallelujah" up to 12 times, a congregation repeating "We love you, Lord", a
+tweet read out nine times), all of it stayed. Three whole services with hymns had no
+repeats to check. Finding them takes under 10 ms a sermon, and Whisper listens to
+about 5 to 45 seconds for each. We had no recording of a loop over noise to try.
+
+Known limits:
+
+- Fewer than 6 repeats aren't looked at: people say things five times.
+- A real repeat is lost when Whisper hears it only once, among other words.
+- A loop over noise stays when Whisper gets stuck on the noise too, or a voice is
+  detected in it. When Whisper makes something up there, that goes in. We
+  can't tell noise from singing: in three services, the voice detector heard nothing
+  through whole verses of the hymns.
+- A sung repeat goes when Whisper writes little or nothing there and no voice is detected.
 
 ## Punctuation
 

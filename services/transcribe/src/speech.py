@@ -6,9 +6,11 @@ import asyncio
 import gzip
 import json
 import logging
+import time
 from collections.abc import Awaitable, Callable, Coroutine
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import torch
 from botocore.exceptions import ClientError
@@ -16,6 +18,7 @@ from faster_whisper.vad import VadOptions, get_speech_timestamps
 from temporalio import activity
 
 from .activity_runtime import run_blocking_with_heartbeat
+from .alignment import align_segments, can_align
 from .audio import (
     SAMPLE_RATE,
     convert_to_wav,
@@ -25,6 +28,7 @@ from .citations import LANGUAGE as CITATIONS_LANGUAGE
 from .citations import join_citations
 from .cohere_transcribe_2 import CohereTranscribe2Error
 from .engines import (
+    COHERE_TRANSCRIBE_2_SUPPORTED,
     WINDOW_SECONDS,
     build_words_record,
     reusable_words,
@@ -32,8 +36,9 @@ from .engines import (
     words_key,
 )
 from .holes import Span, fill_hole, find_holes, has_speech, padded
+from .loops import find_loops, loop_span, replace_loop, without_repeated_marks
 from .models import ModelManager
-from .pipeline import whisper_language_options
+from .pipeline import iter_whisper_segments, whisper_language_options
 from .punctuation import LANGUAGES as PUNCTUATION_LANGUAGES
 from .punctuation import drop_false_breaks
 from .stumbles import LANGUAGE as STUMBLES_LANGUAGE
@@ -100,9 +105,101 @@ def fill_holes(
     before = len(words)
     for hole, found in zip(holes, heard, strict=True):
         if not transcript_problem(found, language):
-            words = fill_hole(words, hole, found)
+            words = fill_hole(words, hole, without_repeated_marks(found))
     logger.info(f"listened again to {len(holes)} holes: {len(words) - before} more words")
     return words, seconds
+
+
+# How sure Whisper has to be that a clip is in another language than the recording.
+MIN_OTHER_LANGUAGE = 0.3
+
+
+def language_of_loop(models: ModelManager, clip: Any, language: str) -> str:
+    """The language to tell Whisper. Transcribe 2 gets stuck where a speaker is
+    interpreted. Told English, Whisper would translate the other language; told
+    the other, it writes both as they are."""
+    if language != "en" or len(models.whisper.supported_languages) == 1:
+        return language
+    # It listens to 30 seconds at a time.
+    size = 30 * SAMPLE_RATE
+    last = max(0, len(clip) - size)
+    probability, other = max(
+        (probability, other)
+        for start in [*range(0, last, size), last]
+        for other, probability in models.whisper.detect_language(clip[start : start + size])[2]
+        # Music sounds like Welsh to it.
+        if other != language and other in COHERE_TRANSCRIBE_2_SUPPORTED
+    )
+    return other if probability >= MIN_OTHER_LANGUAGE else language
+
+
+def _whole_words(segment: Any) -> Any:
+    """Whisper gives "3:28" as two words, the second without a space before it."""
+    words: list[Any] = []
+    for word in segment.words or []:
+        if words and not word.word[:1].isspace():
+            words[-1] = replace(words[-1], word=words[-1].word + word.word, end=word.end)
+        else:
+            words.append(word)
+    return replace(segment, words=words)
+
+
+def hear_with_whisper(models: ModelManager, clip: Any, language: str) -> list[dict[str, Any]]:
+    """Whisper's words for a short clip, timed from its start."""
+    found, info = models.whisper.transcribe(
+        clip,
+        beam_size=5,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+        # Only its first answer. Given a chorus, that repeats, so by default it would
+        # go on to pick words at random: "Thank you.", "Hallaloo".
+        temperature=0.0,
+        language=language,
+    )
+    segments = list(iter_whisper_segments(map(_whole_words, found)))
+    if models.align is not None and can_align(info.language):
+        segments = align_segments(clip, segments, models.align)
+    return [w for seg in segments for w in seg["words"] if w["word"]]
+
+
+def redo_loops(
+    models: ModelManager, wav_path: Path, language: str, words: list[dict[str, Any]]
+) -> tuple[list[dict[str, Any]], float]:
+    """The words with Whisper's where Transcribe 2 was stuck (see loops.py), and
+    the seconds that took."""
+    audio = load_audio(str(wav_path))
+    duration = len(audio) / SAMPLE_RATE
+    started = time.monotonic()
+    # From the last, so that the indexes of the others stay right.
+    for loop in reversed(find_loops(words)):
+        span = loop_span(words, loop, duration)
+        start, end = padded(span, duration)
+        clip = audio[int(start * SAMPLE_RATE) : int(end * SAMPLE_RATE)]
+        told = language_of_loop(models, clip, language)
+        # For `drop_stumbles`.
+        mark = {} if told == language else {"language": told}
+        heard = [
+            {"word": w["word"], "start": start + w["start"], "end": start + w["end"], **mark}
+            for w in hear_with_whisper(models, clip, told)
+        ]
+        speech = [(start + a, start + b) for a, b in speech_in(clip)]
+        before, looped = len(words), loop.after - loop.first
+        words = replace_loop(words, loop, span, heard, speech)
+        logger.info(
+            f"repeats at {span[0]:.0f}-{span[1]:.0f}s: "
+            f"{looped} words -> {len(words) - before + looped}"
+        )
+    return words, time.monotonic() - started
+
+
+class Recognition(NamedTuple):
+    # The words of each clip.
+    results: list[list[dict[str, Any]]]
+    # Of inference.
+    seconds: float
+    # Whether these were listened to again; never for clips.
+    holes_filled: bool
+    loops_checked: bool
 
 
 async def run_cohere_transcribe_2(
@@ -112,10 +209,9 @@ async def run_cohere_transcribe_2(
     clips: list[tuple[float, float]] | None = None,
     on_progress: Callable[[float], Coroutine[Any, Any, None]] | None = None,
     steps: dict[str, list[str]] | None = None,
-) -> tuple[list[list[dict[str, Any]]], float, bool]:
-    """The words of each clip, the seconds of inference they took, and whether
-    the holes were listened to (never for clips). The words of the first clip
-    after each step but the last go into `steps`."""
+) -> Recognition:
+    """Transcribe 2's words for each clip, or for the whole file. The words of the
+    first clip after each step but the last go into `steps`."""
     loop = asyncio.get_running_loop()
 
     def record(step: str) -> None:
@@ -139,23 +235,45 @@ async def run_cohere_transcribe_2(
             ),
             "transcribing with Transcribe 2",
         )
-        holes_filled = False
-        if clips is None:
-            # The transcript is good without it, so a failure isn't worth another.
+    holes_filled = loops_checked = False
+    if clips is None:
+        loops_checked = not find_loops(results[0])
+        if not loops_checked and transcript_problem(results[0], language):
+            # The caller asks the same and has Whisper do the whole recording. With
+            # words added or cleaned away, it could get another answer.
+            return Recognition(results, seconds, holes_filled, loops_checked)
+        # Before the holes: what the model missed while stuck isn't one yet.
+        if not loops_checked:
+            # As for the holes, a failure isn't worth another.
             try:
+                async with models.engines.whisper(swapping):
+                    redone, extra = await blocking(
+                        lambda: redo_loops(models, wav_path, language, results[0]),
+                        "listening to the repeats again",
+                    )
+                results, seconds = [redone], seconds + extra
+                loops_checked = True
+            except Exception:
+                logger.exception("can't check the transcript's repeats")
+        # The transcript is good without it, so a failure isn't worth another.
+        try:
+            async with models.engines.cohere_transcribe_2(swap):
                 filled, extra = await blocking(
                     lambda: fill_holes(models, wav_path, language, results[0]),
                     "listening to the holes again",
                 )
-                results, seconds = [filled], seconds + extra
-                holes_filled = True
-            except Exception:
-                logger.exception("can't fill the transcript's holes")
+            results, seconds = [filled], seconds + extra
+            holes_filled = True
+        except Exception:
+            logger.exception("can't fill the transcript's holes")
     if language in PUNCTUATION_LANGUAGES:
         record("recognized")
         # First: the model below reads the words better without them.
         if language == STUMBLES_LANGUAGE:
-            results = [drop_stumbles(words) for words in results]
+            results = [
+                [{k: v for k, v in w.items() if k != "language"} for w in drop_stumbles(words)]
+                for words in results
+            ]
             record("stumbles")
         # Here, so that every use of the words, stored ones included, has them
         # without the false breaks.
@@ -171,7 +289,7 @@ async def run_cohere_transcribe_2(
     if language == CITATIONS_LANGUAGE:
         record("breaks")
         results = [join_citations(words) for words in results]
-    return results, seconds, holes_filled
+    return Recognition(results, seconds, holes_filled, loops_checked)
 
 
 async def load_words_record(s3: Any, bucket: str, s3_upload_key: str, language: str | None) -> Any:
@@ -202,6 +320,7 @@ async def store_words_record(
     *,
     detected: bool,
     holes_filled: bool,
+    loops_checked: bool,
     total_seconds: float | None = None,
     steps: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
@@ -213,6 +332,7 @@ async def store_words_record(
         gpu_name(),
         detected=detected,
         holes_filled=holes_filled,
+        loops_checked=loops_checked,
         total_seconds=total_seconds,
         steps=steps,
     )

@@ -81,7 +81,14 @@ def test_looped_share_measures_only_the_loop():
 
 def test_words_are_reused_only_when_transcribing_again_would_give_them():
     record = build_words_record(
-        say("Amen."), "en", 2.0, 0.1, "RTX 5090", detected=True, holes_filled=True
+        say("Amen."),
+        "en",
+        2.0,
+        0.1,
+        "RTX 5090",
+        detected=True,
+        holes_filled=True,
+        loops_checked=True,
     )
     assert reusable_words(record, "en")
     assert reusable_words(record, None)
@@ -89,6 +96,13 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
     assert not reusable_words({**record, "revision": "older"}, "en")
     assert not reusable_words({**record, "windowSeconds": 60}, "en")
     assert not reusable_words({**record, "holesFilled": False}, "en")
+    # From before the loops were checked: only one with a loop has to be done again.
+    unchecked = {k: v for k, v in record.items() if k != "loopsChecked"}
+    assert reusable_words(unchecked, "en")
+    looped = {"words": say("no, " * 9)}
+    assert not reusable_words({**unchecked, **looped}, "en")
+    assert not reusable_words({**record, **looped, "loopsChecked": False}, "en")
+    assert reusable_words({**record, **looped}, "en")
     assert not reusable_words(None, None)
     # An editor chose it, so it doesn't answer "detect the language".
     chosen = {**record, "languageDetected": False}
