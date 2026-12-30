@@ -61,17 +61,24 @@ def iter_whisper_segments(segments_iter: Iterable[Any]) -> Iterator[dict[str, An
         }
 
 
-def build_whisper_record(model: str, info: Any, segments: Iterable[Any]) -> dict[str, Any]:
+def build_whisper_record(
+    model: str,
+    info: Any,
+    segments: Iterable[Any],
+    language_clips: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     """faster-whisper's own output, before alignment, diarization or segmentation.
 
     Kept for posterity: every field faster-whisper returns (detected language
     and its probabilities, per-segment tokens, log-probs, no-speech
     probability, words) plus the options it ran with, so transcripts can be
-    re-derived or audited later without running whisper again.
+    re-derived or audited later without running whisper again. `languageClips` is
+    what Transcribe 2 made of the recording first, when it was asked.
     """
     return {
         "model": model,
         "info": dataclasses.asdict(info),
+        "languageClips": language_clips or [],
         "segments": [dataclasses.asdict(seg) for seg in segments],
     }
 

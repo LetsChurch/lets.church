@@ -9,10 +9,6 @@
       "revision": "d99838e261282b5198596c33d7a106ca66230ff0"
     }
   },
-  "languageDetector": {
-    "repo": "Systran/faster-whisper-small",
-    "revision": "536b0662742c02347bc0e980a01041f333bce120"
-  },
   "punctuation": {
     "repo": "oliverguhr/fullstop-punctuation-multilang-large",
     "revision": "345e80adc07e761d3a35feafd20f2f44a151f453"

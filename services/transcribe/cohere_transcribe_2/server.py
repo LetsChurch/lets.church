@@ -9,7 +9,8 @@ with its own interpreter and talks to it over pipes, one JSON object per line
        "windowSeconds": 180, "clips": null | [[start, end], ...]}
     ← {"progress": 0.25}            any number of times
     ← {"results": [[{"word", "start", "end"}, ...], ...], "seconds": 12.3}
-      `seconds` is inference alone, without loading the model or the audio
+      `seconds` is inference alone, without loading the model or the audio;
+      with `language` null, the model picks one for each clip
 
     → {"op": "park"}                 move the model to host memory
     ← {"parked": true}
@@ -113,7 +114,7 @@ class Transcriber:
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    def window(self, audio: np.ndarray, language: str) -> tuple[list[dict], int]:
+    def window(self, audio: np.ndarray, language: str | None) -> tuple[list[dict], int]:
         """The words, and how many of them the aligner couldn't time."""
         inputs = self.processor.apply_transcription_request(
             audio, language=language, transcript_mode="clean"
@@ -137,7 +138,7 @@ class Transcriber:
         return words, len(output.get("unaligned_words") or [])
 
     def transcribe(
-        self, wav: str, language: str, window_s: float, clips: list | None, progress
+        self, wav: str, language: str | None, window_s: float, clips: list | None, progress
     ) -> dict:
         self.unpark()
         audio, _ = librosa.load(wav, sr=SAMPLE_RATE)

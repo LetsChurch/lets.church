@@ -1,4 +1,4 @@
-"""The small detector's guess reaches Transcribe 2, and never Whisper.
+"""The language Transcribe 2 is told, and when Whisper detects it instead.
 
 Needs the ML packages to import the activities, so CI skips it.
 """
@@ -21,7 +21,10 @@ from temporalio.testing import ActivityEnvironment  # noqa: E402
 
 from src import activities, speech  # noqa: E402
 from src.cohere_transcribe_2 import CohereTranscribe2Error, UntimedWordsError  # noqa: E402
+from src.language import ClipLanguage  # noqa: E402
 from src.residency import EngineResidency
+
+CLIPS = [ClipLanguage(0.0, 30.0, "de", 0.6, 50, 40, "Utan Jakob folde")]
 
 
 @pytest.fixture
@@ -32,16 +35,16 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
         return None
 
     def run(
-        detected: str,
+        detected: str | None,
         *,
         fails: bool | Exception = False,
         language: str | None = None,
         detect: Any = None,
         **forced: Any,
     ) -> tuple[Any, Any]:
-        async def detects(*_args: Any) -> str:
+        async def detects(*_args: Any) -> tuple[str | None, list[ClipLanguage]]:
             assert language is None, "an editor's language needs no detecting"
-            return detected
+            return detected, CLIPS
 
         async def cohere_transcribe_2(_models: Any, _wav: Any, spoken: str, **_kw: Any) -> Any:
             told.append(spoken)
@@ -91,10 +94,11 @@ def test_an_editors_language_skips_detection(recognize) -> None:
     assert result.language == "en"
 
 
-@pytest.mark.parametrize(("detected", "fails"), [("sv", False), ("en", True)])
+@pytest.mark.parametrize(("detected", "fails"), [(None, False), ("es", False), ("en", True)])
 def test_falling_back_leaves_whisper_to_detect_for_itself(recognize, detected, fails) -> None:
     result, _ = recognize(detected, fails=fails)
     assert isinstance(result, activities._UseWhisper)
+    assert result.language_clips == CLIPS
 
 
 FORCED = {"engine": activities.COHERE_TRANSCRIBE_2}
@@ -103,7 +107,11 @@ FORCED = {"engine": activities.COHERE_TRANSCRIBE_2}
 @pytest.mark.parametrize(
     ("detected", "fails", "reason"),
     [
-        ("cy", False, "Transcribe 2 doesn't support cy"),
+        (
+            None,
+            False,
+            "not clearly a language Transcribe 2 knows (real words: de 60%)",
+        ),
         ("es", UntimedWordsError("30% of words have no time"), "30% of words have no time"),
     ],
 )
@@ -111,7 +119,12 @@ def test_retranscribing_gives_whisper_what_cohere_transcribe_2_cant_do(
     recognize, detected, fails, reason
 ) -> None:
     result, _ = recognize(detected, fails=fails, **FORCED)
-    assert result == activities._UseWhisper(reason)
+    assert result == activities._UseWhisper(reason, CLIPS, detected)
+
+
+def test_says_whether_a_language_is_off_or_unsupported(recognize) -> None:
+    assert recognize("es")[0].reason == "Transcribe 2 is off for es"
+    assert recognize(None, language="sv")[0].reason == "Transcribe 2 doesn't support sv"
 
 
 def test_retranscribing_tries_languages_that_are_off_for_new_uploads(recognize) -> None:
@@ -123,8 +136,11 @@ def test_retranscribing_leaves_out_other_languages(recognize) -> None:
     result, told = recognize("es", **FORCED, languages=["en"])
     assert result == activities._LeftOut("it is in es, which this run leaves out")
     assert told == []
+    assert isinstance(
+        recognize(None, language="sv", **FORCED, languages=["en"])[0], activities._LeftOut
+    )
     assert recognize("en", **FORCED, languages=["en"])[0].language == "en"
-    assert isinstance(recognize("cy", **FORCED, languages=["en"])[0], activities._UseWhisper)
+    assert isinstance(recognize(None, **FORCED, languages=["en"])[0], activities._UseWhisper)
 
 
 def test_retranscribing_fails_when_the_model_does(recognize) -> None:
@@ -133,12 +149,59 @@ def test_retranscribing_fails_when_the_model_does(recognize) -> None:
 
 
 def test_a_broken_detector_falls_back_to_whisper(recognize) -> None:
-    async def broken(*_args: Any) -> str:
+    async def broken(*_args: Any) -> Any:
         raise RuntimeError("out of memory")
 
     result, told = recognize("en", detect=broken)
     assert isinstance(result, activities._UseWhisper)
     assert told == []
+
+
+def test_the_language_comes_from_clips_across_the_recording(monkeypatch) -> None:
+    pytest.importorskip("wordfreq")
+    logged: list[str] = []
+    logger = SimpleNamespace(info=logged.append)
+    monkeypatch.setattr(speech, "activity", SimpleNamespace(logger=logger))
+
+    @asynccontextmanager
+    async def turn(_swap: Any) -> Any:
+        yield
+
+    text = "And we know that for those who love God all things work together for good."
+    asked: list[Any] = []
+
+    def transcribe(_wav: Any, language: str | None, _window: float, clips: Any, **_kw: Any) -> Any:
+        asked.append((language, clips))
+        said = [{"word": w, "start": 0.0, "end": 1.0} for w in text.split()]
+        return [said for _ in clips], 1.0
+
+    models = SimpleNamespace(
+        engines=SimpleNamespace(cohere_transcribe_2=turn),
+        cohere_transcribe_2=SimpleNamespace(transcribe=transcribe),
+    )
+
+    async def blocking(run: Any, _detail: str) -> Any:
+        return run()
+
+    monkeypatch.setattr(speech, "blocking", blocking)
+    monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 100.0)])
+    audio = [0.0] * 100 * speech.SAMPLE_RATE
+    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
+    language, clips = asyncio.run(detect)
+    assert language == "en"
+    [(told, spans)] = asked
+    assert told is None
+    assert [(c.start, c.end) for c in clips] == spans
+    assert len(spans) == 4
+    assert text in logged[0]
+    assert "en 100% of 15 words" in logged[0]
+    assert logged[-1] == "language check: en (1.0s)"
+
+    asked.clear()
+    monkeypatch.setattr(speech, "speech_in", lambda _audio: [])
+    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
+    assert asyncio.run(detect) == (None, [])
+    assert asked == []
 
 
 def test_a_broken_punctuation_model_fails_as_cohere_transcribe_2(monkeypatch) -> None:
@@ -402,7 +465,7 @@ def test_all_of_a_long_loop_is_listened_to_for_its_language() -> None:
     assert speech.language_of_loop(cast(Any, SimpleNamespace(whisper=whisper)), clip, "en") == "es"
 
 
-@pytest.mark.parametrize("outcome", ["whisper", "cohere", "left out"])
+@pytest.mark.parametrize("outcome", ["whisper", "cohere", "left out", "whisper leaves out"])
 def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, outcome) -> None:
     segment = {
         "start": 0.0,
@@ -410,17 +473,21 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, o
         "text": " Amen",
         "words": [{"word": " Amen", "start": 0.0, "end": 1.0, "probability": 1.0}],
     }
-    given: list[str | None] = []
+    given: list[Any] = []
 
     async def recognize(*_args: Any, **_kw: Any) -> Any:
-        if outcome == "whisper":
-            return activities._UseWhisper("it looped")
+        if outcome.startswith("whisper"):
+            return activities._UseWhisper("it looped", CLIPS, "sv")
         if outcome == "left out":
             return activities._LeftOut("it is in es")
         return activities._Recognized([segment], "en", {"recognizeSeconds": 1.0}, 100.0)
 
-    async def whisper(*_args: Any, language: str | None, **_kw: Any) -> Any:
-        given.append(language)
+    async def whisper(
+        *_args: Any, language: str | None, language_clips: Any, languages: Any
+    ) -> Any:
+        given.append((language, language_clips))
+        if languages is not None and "sv" not in languages:
+            return activities._LeftOut("it is in sv")
         return activities._WhisperResult([segment], "sv", 1.0, 1.0)
 
     async def read_audio(_wav: Any) -> list[float]:
@@ -463,18 +530,83 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, o
     }.items():
         monkeypatch.setattr(activities, name, fake)
 
-    result = asyncio.run(ActivityEnvironment().run(activities.transcribe, "upload", "key", "test"))
+    run = {"languages": ["en"]} if outcome == "whisper leaves out" else None
+    result = asyncio.run(
+        ActivityEnvironment().run(activities.transcribe, "upload", "key", "test", None, None, run)
+    )
 
-    if outcome == "left out":
-        assert result == {"leftOut": "it is in es"}
+    if outcome.endswith(("left out", "leaves out")):
+        why = "it is in es" if outcome == "left out" else "it is in sv. Whisper heard it: it looped"
+        assert result == {"leftOut": why}
         assert uploaded == [], "the upload keeps its transcript"
         assert not any(u.get("transcribingFinishedAt") for u in updates)
         assert updates[-1] == {"transcribingStartedAt": None, "transcribingProgress": 1.0}
     elif outcome == "whisper":
-        assert given == [None], "Whisper detects the language itself"
+        assert given == [("sv", CLIPS)], "Whisper is told what was clear"
         assert (result["engine"], result["language"]) == ("whisper", "sv")
         assert (result["whisperReason"], result["words"]) == ("it looped", 1)
         assert result["timings"]["totalSeconds"] < 100
     else:
         assert (result["engine"], result["language"]) == ("cohere-transcribe-2.0", "en")
         assert result["timings"]["totalSeconds"] >= 100
+
+
+def test_whisper_stops_at_a_language_the_run_leaves_out(monkeypatch, tmp_path) -> None:
+    logger = SimpleNamespace(info=lambda *_: None)
+    monkeypatch.setattr(
+        activities, "activity", SimpleNamespace(logger=logger, heartbeat=lambda *_: None)
+    )
+
+    def transcribing() -> Any:
+        raise AssertionError("transcribed it anyway")
+        yield
+
+    info = SimpleNamespace(language="cy", language_probability=0.9)
+    whisper = SimpleNamespace(transcribe=lambda *_a, **_kw: (transcribing(), info))
+    result = asyncio.run(
+        activities._recognize_with_whisper(
+            cast(Any, SimpleNamespace(whisper=whisper)),
+            Path("a.wav"),
+            [],
+            (None, "bucket"),
+            "key",
+            activities.ThrottledProgressUpdater("upload"),
+            tmp_path,
+            language=None,
+            language_clips=[],
+            languages=["en"],
+        )
+    )
+    assert result == activities._LeftOut("it is in cy, which this run leaves out")
+
+
+@pytest.mark.parametrize(
+    ("languages", "more"), [(None, ""), (["en", "sv"], "; left out unless Whisper hears en or sv")]
+)
+def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, more) -> None:
+    async def nothing(*_args: Any) -> Any:
+        return None
+
+    async def unclear(*_args: Any) -> Any:
+        return None, CLIPS
+
+    for name, fake in {
+        "_ingest": lambda _location: (None, "bucket"),
+        "get_model_manager": lambda: None,
+        "load_words_record": nothing,
+        "fetch_wav": nothing,
+        "read_audio": nothing,
+        "detect_language": unclear,
+    }.items():
+        monkeypatch.setattr(activities, name, fake)
+    monkeypatch.setenv("TRANSCRIBE_WORKING_DIRECTORY", str(tmp_path))
+    result = asyncio.run(
+        ActivityEnvironment().run(
+            activities.retranscribe_words, "upload", "key", "test", None, languages
+        )
+    )
+    assert result == {
+        "language": None,
+        "skipped": f"not clearly a language Transcribe 2 knows (real words: de 60%){more}",
+        "useWhisper": True,
+    }

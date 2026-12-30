@@ -1,8 +1,7 @@
 """Holds the long-lived model handles for the worker process.
 
 Models are loaded once at startup and stay in GPU memory across activity
-invocations. Transcribe 2, its language detector and its punctuation model load on first use, and
-Transcribe 2 shares a small GPU with Whisper by swapping (see residency.py).
+invocations. Transcribe 2 and its punctuation model load on first use, and Transcribe 2 shares a small GPU with Whisper by swapping (see residency.py).
 """
 
 from __future__ import annotations
@@ -36,7 +35,6 @@ class ModelManager:
         align_enabled: bool = True,
     ):
         self.device = device
-        self.compute_type = compute_type
 
         logger.info(f"Loading faster-whisper model: {whisper_model} ({device}/{compute_type})")
         self.whisper = WhisperModel(whisper_model, device=device, compute_type=compute_type)
@@ -88,20 +86,6 @@ class ModelManager:
             sat.half().to(device)
         self.sat = sat
         logger.info("wtpsplit model loaded")
-
-    @cached_property
-    def language_detector(self) -> WhisperModel:
-        """A small Whisper that tells Transcribe 2 the language. It stays on the
-        GPU, so the large one loads only to transcribe. Like Transcribe 2, it
-        loads on first use."""
-        model = MODEL["languageDetector"]
-        logger.info(f"Loading language detector: {model['repo']}")
-        return WhisperModel(
-            model["repo"],
-            device=self.device,
-            compute_type=self.compute_type,
-            revision=model["revision"],
-        )
 
     @cached_property
     def punctuation(self) -> PunctuationModel:

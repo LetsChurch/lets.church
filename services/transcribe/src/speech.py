@@ -36,9 +36,10 @@ from .engines import (
     words_key,
 )
 from .holes import Span, fill_hole, find_holes, has_speech, padded
+from .language import ClipLanguage, clips_to_check, identify_clip, language_of
 from .loops import find_loops, loop_span, replace_loop, without_repeated_marks
 from .models import ModelManager
-from .pipeline import iter_whisper_segments, whisper_language_options
+from .pipeline import iter_whisper_segments
 from .punctuation import LANGUAGES as PUNCTUATION_LANGUAGES
 from .punctuation import drop_false_breaks
 from .stumbles import LANGUAGE as STUMBLES_LANGUAGE
@@ -59,19 +60,6 @@ def swapping(fn: Callable[[], None]) -> Awaitable[None]:
     return blocking(fn, "swapping models")
 
 
-async def detect_language(models: ModelManager, audio: Any) -> str:
-    """The language to tell Transcribe 2, by the vote Whisper takes when it
-    transcribes without one."""
-    language, probability, _ = await blocking(
-        lambda: models.language_detector.detect_language(
-            audio, vad_filter=True, **whisper_language_options(None)
-        ),
-        "detecting language",
-    )
-    activity.logger.info(f"detected language: {language} ({probability:.2f})")
-    return language
-
-
 def speech_in(audio: Any) -> list[Span]:
     """When someone is speaking, in seconds."""
     options = VadOptions(min_silence_duration_ms=300, speech_pad_ms=0)
@@ -79,6 +67,31 @@ def speech_in(audio: Any) -> list[Span]:
         (s["start"] / SAMPLE_RATE, s["end"] / SAMPLE_RATE)
         for s in get_speech_timestamps(audio, options)
     ]
+
+
+async def detect_language(
+    models: ModelManager, wav_path: Path, audio: Any
+) -> tuple[str | None, list[ClipLanguage]]:
+    """The language to tell Transcribe 2, or None when it isn't clearly one it
+    knows; and the clips that says so (see language.py)."""
+    duration = len(audio) / SAMPLE_RATE
+    spans = await blocking(lambda: clips_to_check(speech_in(audio), duration), "finding speech")
+    if not spans:
+        activity.logger.info("language check: no speech")
+        return None, []
+    heard = await run_cohere_transcribe_2(models, wav_path, None, spans)
+    clips = await blocking(
+        lambda: [
+            identify_clip(span, " ".join(w["word"] for w in words))
+            for span, words in zip(spans, heard.results, strict=True)
+        ],
+        "telling the language",
+    )
+    language = language_of(clips)
+    for clip in clips:
+        activity.logger.info(f"language check: {clip}: {clip.text[:120]!r}")
+    activity.logger.info(f"language check: {language or 'unclear'} ({heard.seconds:.1f}s)")
+    return language, clips
 
 
 def fill_holes(
@@ -205,13 +218,14 @@ class Recognition(NamedTuple):
 async def run_cohere_transcribe_2(
     models: ModelManager,
     wav_path: Path,
-    language: str,
+    language: str | None,
     clips: list[tuple[float, float]] | None = None,
     on_progress: Callable[[float], Coroutine[Any, Any, None]] | None = None,
     steps: dict[str, list[str]] | None = None,
 ) -> Recognition:
     """Transcribe 2's words for each clip, or for the whole file. The words of the
-    first clip after each step but the last go into `steps`."""
+    first clip after each step but the last go into `steps`. Only clips can be
+    without a language, and those get the model's words as they are."""
     loop = asyncio.get_running_loop()
 
     def record(step: str) -> None:
@@ -236,6 +250,8 @@ async def run_cohere_transcribe_2(
             "transcribing with Transcribe 2",
         )
     holes_filled = loops_checked = False
+    if language is None:
+        return Recognition(results, seconds, holes_filled, loops_checked)
     if clips is None:
         loops_checked = not find_loops(results[0])
         if not loops_checked and transcript_problem(results[0], language):
@@ -267,6 +283,7 @@ async def run_cohere_transcribe_2(
         except Exception:
             logger.exception("can't fill the transcript's holes")
     if language in PUNCTUATION_LANGUAGES:
+        spoken = language
         record("recognized")
         # First: the model below reads the words better without them.
         if language == STUMBLES_LANGUAGE:
@@ -279,9 +296,7 @@ async def run_cohere_transcribe_2(
         # without the false breaks.
         try:
             results = await blocking(
-                lambda: [
-                    drop_false_breaks(words, models.punctuation, language) for words in results
-                ],
+                lambda: [drop_false_breaks(words, models.punctuation, spoken) for words in results],
                 "checking sentence breaks",
             )
         except Exception as exc:
@@ -323,6 +338,7 @@ async def store_words_record(
     loops_checked: bool,
     total_seconds: float | None = None,
     steps: dict[str, list[str]] | None = None,
+    language_clips: list[ClipLanguage] | None = None,
 ) -> dict[str, Any]:
     record = build_words_record(
         words,
@@ -335,6 +351,7 @@ async def store_words_record(
         loops_checked=loops_checked,
         total_seconds=total_seconds,
         steps=steps,
+        language_clips=[clip.record() for clip in language_clips or []],
     )
     body = gzip.compress(json.dumps(record, ensure_ascii=False).encode())
     await blocking(

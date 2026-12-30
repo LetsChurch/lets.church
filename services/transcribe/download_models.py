@@ -90,8 +90,8 @@ def main() -> None:
             (Path(__file__).parent / "cohere_transcribe_2" / "model.json").read_text()
         )
         name = os.getenv("COHERE_TRANSCRIBE_2_MODEL") or "full"
-        for wanted in (model["models"][name], model["languageDetector"]):
-            _snapshot(wanted["repo"], revision=wanted["revision"])
+        wanted = model["models"][name]
+        _snapshot(wanted["repo"], revision=wanted["revision"])
         # Its repo has the same weights in three more formats, 6 GB in all.
         _snapshot(
             model["punctuation"]["repo"],

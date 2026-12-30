@@ -13,22 +13,93 @@ the transcribe worker's four steps:
 
 | Step                              | With Transcribe 2                                                                                                                                                             |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| faster-whisper `large-v2`         | Transcribe 2, given the language a small Whisper detects                                                                                                                      |
+| faster-whisper `large-v2`         | Transcribe 2, in the language it writes clips of it in                                                                                                                        |
 | wav2vec2 alignment                | Gone: Transcribe 2 times the words itself, in every language it supports                                                                                                      |
 | titanet diarization               | Kept: Transcribe 2 doesn't identify speakers. Voices now have to be a little closer to count as one speaker, with either model (`DIARIZATION_DISTANCE_THRESHOLD`, 0.8 to 0.7) |
 | wtpsplit sentences and paragraphs | In de, en, fr and it: [other steps](#punctuation). Otherwise unchanged                                                                                                        |
 
-Transcribe 2 can detect the language itself (`language=None`), but doesn't report which
-one it heard. We need to know: uploads in a language it doesn't support, such as Swedish
-or Hebrew, go to the large Whisper, and later steps (punctuation, translation, search)
-depend on it. So a small multilingual Whisper (`small`, pinned in
-`cohere_transcribe_2/model.json`) detects it first, by a vote over the first five
-30-second windows of speech, and we pass Transcribe 2 the result. The small Whisper stays
-on the GPU. The large Whisper loads only to transcribe what Transcribe 2 can't, and then
-detects the language again itself, because it's better at it, or for a stretch where
-Transcribe 2 [got stuck](#loops). We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt
-and vi. The model also knows ja and zh, but times them by character, and our transcripts
-join words with spaces.
+Transcribe 2 [tells the language](#language) too, from clips of the recording. The large
+Whisper loads only to transcribe what Transcribe 2 can't, or for a stretch where
+Transcribe 2 [got stuck](#loops). We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt and
+vi. The model also knows ja and zh, but times them by character, and our transcripts join
+words with spaces.
+
+## Language
+
+We need to know it: uploads in a language Transcribe 2 doesn't support, such as Swedish or
+Hebrew, go to the large Whisper, and later steps (punctuation, translation, search) depend
+on it. Transcribe 2 can pick the language itself (`language=None`), but doesn't say which one
+it picked. So `src/language.py` works it out from what it writes:
+
+1. Take five 30-second clips, evenly spread over the time someone is speaking. The opening
+   alone can be a song, or a greeting in another language.
+2. Transcribe 2 writes each down, without being told a language.
+3. A clip's language is the one its words are most common in, by the word lists of the
+   [`wordfreq`](https://github.com/rspeer/wordfreq) package. It's clear when 90% of the
+   words, at least 10 of them different, are real words of that language.
+4. When at least four of the five clips are clear, and more than half are in the same language, the
+   recording is in it, and Transcribe 2 is told so for the whole of it. Otherwise Whisper takes
+   the recording and detects the language itself.
+
+When the language is clear but Transcribe 2 can't be used after all (it's off for that
+language, or its transcript fails a check), Whisper is told the language. A run limited to some
+languages leaves an upload as it is when either model hears another.
+
+The last check matters because Transcribe 2 always writes something. In a language it wasn't
+trained on, that's Japanese characters (Hebrew, Hindi, Turkish), nonsense (Welsh, Russian) or
+text that looks like German or Dutch (Swedish, Norwegian, Danish). A text language
+detector (`lingua`) took the last kind for real German and Dutch. Now and then it
+translates a Swedish clip into real Dutch or English, so three clear clips of five aren't
+enough.
+
+An editor's `language_override` skips all this.
+
+Tried on 2026-12-30 on 208 public uploads. The 90% was set on others; needing four clear clips
+rather than three was decided partway through these. They were one from each of 95
+channels, 25 with an interpreter or another language in the title, 70 in Swedish and 18 in other
+languages.
+
+| In                                    | Uploads | Taken for                                           |
+| ------------------------------------- | ------- | --------------------------------------------------- |
+| English                               | 92      | English                                             |
+| Interpreted, or in Spanish            | 25      | The language most of the clips are in (19 en, 6 es) |
+| Swedish                               | 71      | None, so Whisper                                    |
+| es, it, vi                            | 3       | The right one                                       |
+| he, zh, id, mn, th, and Greek lessons | 16      | None, so Whisper                                    |
+| No speech but one phrase              | 1       | None, so Whisper                                    |
+
+All five clips were clear in 91 of the 92 in English, and four in the other. In Swedish, two
+uploads had three clear clips and none had four. The nine sermons that had come out in Welsh or
+Arabic were all taken for English. In public recordings of 40 languages (FLEURS), only Galician
+was taken for another one, and Polish narrowly went to Whisper. By production's speeds, two and a
+half more minutes of audio should take a 5090 about a second and the 4060 Ti about two; it hasn't
+been timed there.
+
+It replaced a small Whisper (`small`), which voted over the first five 30-second windows of
+speech. That one heard Welsh or Arabic in some British and other English speakers for a whole
+sermon, and the large Whisper then wrote it in Welsh. The larger ones did too,
+except `large-v3`, and so did a detector that isn't Whisper (VoxLingua107 ECAPA).
+
+Known limits:
+
+- Galician is taken for Spanish, because Transcribe 2 writes it as good Spanish. Afrikaans,
+  Luxembourgish and Catalan came close to passing as Dutch, German, and Portuguese or Spanish.
+- Scripture readings in the smaller word lists fall just short: in Psalm 23, 77% of the words
+  are real in Arabic, 88% in German and just under 90% in Greek. Two such clips and Whisper
+  takes the recording. English is fine, except for a list of names (75% in Genesis 10).
+- A recording that switches languages too often for most clips to be clearly in one goes to
+  Whisper.
+
+### Finding out why
+
+- The worker logs a `language check` line for each clip, with its time, likeliest language, share
+  of real words and the start of its text, then the answer. When Whisper takes over, `using
+  Whisper:` has the reason.
+- The same clips, with their whole text, stay with the source file in the ingest bucket, as
+  `languageClips`: in `.cohere-transcribe-2.json.gz`, or `.whisper.json.gz` when Whisper took
+  the recording. It's empty when an editor chose the language. An upload
+  that a run leaves out keeps neither file, only the shares, in the reason on its row.
+- For a retranscription, the reason is on its row on the **Retranscribe** page.
 
 ## Skipped speech
 
@@ -384,7 +455,8 @@ M4 Pro in Docker:
 | Words that differ from `full`     | 3.6%                           | 1.2%                         |
 | Median word start, next to `full` | 61 ms                          | under 10 ms                  |
 
-`nano` also takes about 4 seconds an upload to detect the language. It makes `full`'s
+`nano` tells the language as well as `full` did for 31 of 32 uploads, all but the wedding
+with one phrase, which it took for English. It makes `full`'s
 mistakes at pauses ("never want to just. Freely give"), which `tiny.en` doesn't.
 
 ### GPU memory
@@ -408,30 +480,9 @@ Transcribe 2:
 
 The "idle worker" already holds its own large-v2: the test loaded a second one.
 So with both models loaded the worker should need about 7.2 GB, plus 6.3 GB at
-Transcribe 2's peak, plus 0.75 GB for the language detector: 14-15 GB of 16.
+Transcribe 2's peak: 13-14 GB of 16.
 Swapping may turn out to be unnecessary there. Try `MODEL_RESIDENCY=both` on that
 card during the dry run.
-
-The detector was tried there on 2026-12-24, on 354 public uploads, against the
-language large-v2 had chosen in production. It used 0.75 GB at most, loaded in
-0.4 s and took well under a second an upload.
-
-| large-v2 said      | `small` agreed           | Otherwise it said |
-| ------------------ | ------------------------ | ----------------- |
-| en                 | 164 of 164 (34 channels) |                   |
-| sv                 | 40 of 40                 |                   |
-| he                 | 37 of 40                 | ar                |
-| la                 | 23 of 23                 |                   |
-| el (Koine lessons) | 1 of 36                  | la, once es       |
-| ar                 | 10 of 17                 | he, once pl       |
-| 22 others          | 27 of 34                 |                   |
-
-A wrong guess outside `COHERE_TRANSCRIBE_2_LANGUAGES` does no harm to a new upload:
-Whisper takes it, and detects the language itself. With only `en` on, the risk
-is another language called English: 2 of 190, both Welsh with about a second of
-speech. Arabic mixes with Hebrew and Persian, so check it before turning it on.
-Most of the non-English uploads come from a few channels. `large-v3-turbo` was
-worse: it called 82 non-English uploads English.
 
 CTranslate2 hands back its memory on unload, and repeated cycles didn't creep.
 Transcribe 2's own peak (6.3 GB for a 180-second window on the Mac) next to the
@@ -503,7 +554,7 @@ goes to the nearest speaker in time.
 A run picks uploads that Whisper transcribed, in the chosen languages, most
 popular first. Ones an earlier run held back or failed on come last, so a run
 with a limit gets to new uploads. Uploads with no language on record are included, and left alone if
-they turn out to be in another language that Transcribe 2 supports. Uploads whose file was replaced and not
+they turn out to be in another language, whichever model hears it. Uploads whose file was replaced and not
 processed since are left out: their transcript and audio are still the old
 file's. It goes at the
 lowest priority, so a waiting new upload always goes next, and it waits while the search

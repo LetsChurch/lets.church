@@ -89,10 +89,15 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
         detected=True,
         holes_filled=True,
         loops_checked=True,
+        language_clips=[{"language": "en", "realWords": 1.0}],
     )
+    assert record["languageClips"] == [{"language": "en", "realWords": 1.0}]
     assert reusable_words(record, "en")
     assert reusable_words(record, None)
     assert not reusable_words(record, "es")
+    # The small Whisper that used to detect the language got some wrong.
+    assert not reusable_words({**record, "languageClips": []}, None)
+    assert reusable_words({**record, "languageClips": []}, "en")
     assert not reusable_words({**record, "revision": "older"}, "en")
     assert not reusable_words({**record, "windowSeconds": 60}, "en")
     assert not reusable_words({**record, "holesFilled": False}, "en")

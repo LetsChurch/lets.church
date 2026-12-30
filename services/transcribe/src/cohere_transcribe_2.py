@@ -55,7 +55,7 @@ class CohereTranscribe2:
     def transcribe(
         self,
         wav: str | Path,
-        language: str,
+        language: str | None,
         window_seconds: float,
         clips: list[tuple[float, float]] | None = None,
         on_progress: Callable[[float], None] | None = None,
@@ -63,7 +63,8 @@ class CohereTranscribe2:
     ) -> tuple[list[list[dict[str, Any]]], float]:
         """The words of each clip, or of the whole file as one when `clips` is
         None, timed from the start of the file; and the seconds of inference
-        they took, without loading the model or the audio. A clip with too many
+        they took, without loading the model or the audio. With no `language`, the
+        model picks one for each clip and doesn't say which. A clip with too many
         words it can't time is an error, or has no words with `drop_untimed`."""
         reply = self._request(
             {

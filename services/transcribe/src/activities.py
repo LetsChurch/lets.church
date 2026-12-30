@@ -54,6 +54,7 @@ from .engines import (
     words_timings,
     words_to_segments,
 )
+from .language import ClipLanguage, why_unclear
 from .locations import LEGACY_STORAGE_LOCATION, read_bucket_config
 from .models import ModelManager, get_model_manager
 from .pipeline import (
@@ -126,6 +127,11 @@ class _LeftOut(NamedTuple):
 
 class _UseWhisper(NamedTuple):
     reason: str
+    # What Transcribe 2 made of the language, kept with Whisper's output.
+    language_clips: list[ClipLanguage] = []
+    # When that was clear, so that Whisper doesn't hear another: it takes some
+    # accents for Welsh.
+    language: str | None = None
 
 
 class _WhisperResult(NamedTuple):
@@ -133,6 +139,12 @@ class _WhisperResult(NamedTuple):
     language: str
     recognize_seconds: float
     align_seconds: float
+
+
+def _cant_do_reason(language: str) -> str:
+    if language in COHERE_TRANSCRIBE_2_SUPPORTED:
+        return f"Transcribe 2 is off for {language}"
+    return f"Transcribe 2 doesn't support {language}"
 
 
 def _left_out_reason(language: str) -> str:
@@ -161,8 +173,7 @@ async def _recognize_with_cohere_transcribe_2(
     Forced, it's tried whatever the settings say, and a failure of the model
     itself is raised instead: the retranscription tries again later.
 
-    A language detected here isn't passed on to Whisper: it's the small model's
-    guess, and the large one makes a better guess itself.
+    Whisper is told the language when it's clear here, and otherwise detects it.
     """
     forced = engine == COHERE_TRANSCRIBE_2
     enabled = COHERE_TRANSCRIBE_2_SUPPORTED if forced else COHERE_TRANSCRIBE_2_LANGUAGES
@@ -180,18 +191,21 @@ async def _recognize_with_cohere_transcribe_2(
         stored = None
     if stored is not None:
         language = stored["language"]
+    clips: list[ClipLanguage] = []
     if language is None:
         try:
-            language = await detect_language(models, audio)
+            language, clips = await detect_language(models, wav_path, audio)
         except Exception:
             if forced:
                 raise
             activity.logger.exception("can't detect the language; using Whisper")
             return _UseWhisper("its language couldn't be detected")
-    if language not in enabled:
-        return _UseWhisper(f"Transcribe 2 doesn't support {language}")
+        if language is None:
+            return _UseWhisper(why_unclear(clips), clips)
     if languages is not None and language not in languages:
         return _LeftOut(_left_out_reason(language))
+    if language not in enabled:
+        return _UseWhisper(_cant_do_reason(language), clips, language)
     steps: dict[str, list[str]] = {}
     holes_filled = loops_checked = False
     if stored is not None:
@@ -211,12 +225,12 @@ async def _recognize_with_cohere_transcribe_2(
                 raise
             # A new upload shouldn't wait on the new engine being fixed.
             activity.logger.exception("Transcribe 2 failed; using Whisper")
-            return _UseWhisper(str(err))
+            return _UseWhisper(str(err), clips, language)
         activity.logger.info(f"Transcribe 2 done: language={language} words={len(words)}")
 
     if problem := transcript_problem(words, language):
         activity.logger.warning(f"Transcribe 2 result rejected ({problem}); using Whisper")
-        return _UseWhisper(problem)
+        return _UseWhisper(problem, clips, language)
 
     reused_seconds = 0.0
     if stored is not None:
@@ -237,6 +251,7 @@ async def _recognize_with_cohere_transcribe_2(
                 holes_filled=holes_filled,
                 loops_checked=loops_checked,
                 steps=steps,
+                language_clips=clips,
             )
         except Exception as err:
             activity.logger.warning(f"failed to store Transcribe 2 words: {err}")
@@ -253,8 +268,11 @@ async def _recognize_with_whisper(
     work_dir: Path,
     *,
     language: str | None,
-) -> _WhisperResult:
-    """Whisper's segments with aligned word timings."""
+    language_clips: list[ClipLanguage],
+    languages: list[str] | None = None,
+) -> _WhisperResult | _LeftOut:
+    """Whisper's segments with aligned word timings, unless `languages` leaves out
+    the language it hears."""
     activity.heartbeat("transcribing")
     started = time.monotonic()
     segments_iter, info = models.whisper.transcribe(
@@ -264,6 +282,13 @@ async def _recognize_with_whisper(
         word_timestamps=True,
         **whisper_language_options(language),
     )
+
+    # Before anything is transcribed or stored: Whisper does that as it's read.
+    if languages is not None and info.language not in languages:
+        activity.logger.info(
+            f"Whisper heard {info.language} ({info.language_probability:.2f}); left out"
+        )
+        return _LeftOut(_left_out_reason(info.language))
 
     segments: list[dict[str, Any]] = []
     raw_segments: list[Any] = []
@@ -303,7 +328,12 @@ async def _recognize_with_whisper(
     whisper_path.write_bytes(
         gzip.compress(
             json.dumps(
-                build_whisper_record(models.whisper_model, info, raw_segments),
+                build_whisper_record(
+                    models.whisper_model,
+                    info,
+                    raw_segments,
+                    [clip.record() for clip in language_clips],
+                ),
                 default=str,
             ).encode()
         )
@@ -368,8 +398,7 @@ async def transcribe(
     Transcribe 2 can't do, with `whisperReason` saying why. Left out,
     COHERE_TRANSCRIBE_2_LANGUAGES decides.
     `run` is for a retranscription run, which leaves an upload as it is, and returns
-    only why, as `leftOut`, when Transcribe 2 could do it but its language isn't in
-    `languages`.
+    only why, as `leftOut`, when its language isn't in `languages`.
     """
     location_id = storage_location or LEGACY_STORAGE_LOCATION
     started = time.monotonic()
@@ -436,6 +465,15 @@ async def transcribe(
         audio = await read_audio(wav_path)
         await progress.update(0.15)
 
+        async def left_out(why: _LeftOut) -> dict[str, Any]:
+            # It keeps its old transcript, which is complete.
+            await update_upload_record(
+                upload_record_id, {"transcribingStartedAt": None, "transcribingProgress": 1.0}
+            )
+            return {"leftOut": why.reason}
+
+        languages = run.get("languages") if run else None
+
         # 1. Transcribe with word-level timestamps.
         recognized = await _recognize_with_cohere_transcribe_2(
             models,
@@ -446,14 +484,10 @@ async def transcribe(
             progress,
             language=language,
             engine=engine,
-            languages=run.get("languages") if run else None,
+            languages=languages,
         )
         if isinstance(recognized, _LeftOut):
-            # It keeps its old transcript, which is complete.
-            await update_upload_record(
-                upload_record_id, {"transcribingStartedAt": None, "transcribingProgress": 1.0}
-            )
-            return {"leftOut": recognized.reason}
+            return await left_out(recognized)
         whisper_reason = None
         if isinstance(recognized, _Recognized):
             segments = recognized.segments
@@ -464,6 +498,7 @@ async def transcribe(
         else:
             # Not worth saying when it was asked for.
             whisper_reason = None if engine == WHISPER else recognized.reason
+            activity.logger.info(f"using Whisper: {recognized.reason}")
             async with models.engines.whisper(swapping):
                 whisper = await _recognize_with_whisper(
                     models,
@@ -473,7 +508,13 @@ async def transcribe(
                     s3_upload_key,
                     progress,
                     work_dir,
-                    language=language,
+                    language=language or recognized.language,
+                    language_clips=recognized.language_clips,
+                    languages=languages,
+                )
+            if isinstance(whisper, _LeftOut):
+                return await left_out(
+                    _LeftOut(f"{whisper.reason}. Whisper heard it: {recognized.reason}")
                 )
             segments = whisper.segments
             transcript_language = whisper.language
@@ -660,14 +701,14 @@ async def retranscribe_words(
     models = get_model_manager()
 
     def skip(found: str) -> dict[str, Any] | None:
+        if languages is not None and found not in languages:
+            return {"language": found, "skipped": _left_out_reason(found)}
         if found not in COHERE_TRANSCRIBE_2_SUPPORTED:
             return {
                 "language": found,
-                "skipped": f"Transcribe 2 doesn't support {found}",
+                "skipped": _cant_do_reason(found),
                 "useWhisper": True,
             }
-        if languages is not None and found not in languages:
-            return {"language": found, "skipped": _left_out_reason(found)}
         return None
 
     if language is not None and (skipped := skip(language)):
@@ -678,7 +719,14 @@ async def retranscribe_words(
         try:
             wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
             audio = await read_audio(wav_path)
-            spoken = language or await detect_language(models, audio)
+            spoken, clips = language, []
+            if spoken is None:
+                spoken, clips = await detect_language(models, wav_path, audio)
+            if spoken is None:
+                reason = why_unclear(clips)
+                if languages is not None:
+                    reason += f"; left out unless Whisper hears {' or '.join(languages)}"
+                return {"language": None, "skipped": reason, "useWhisper": True}
             if skipped := skip(spoken):
                 return skipped
             steps: dict[str, list[str]] = {}
@@ -700,6 +748,7 @@ async def retranscribe_words(
                 loops_checked=loops_checked,
                 total_seconds=time.monotonic() - started,
                 steps=steps,
+                language_clips=clips,
             )
         finally:
             cleanup_attempt_work_dir(work_dir)

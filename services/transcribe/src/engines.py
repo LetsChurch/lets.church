@@ -177,6 +177,7 @@ def build_words_record(
     loops_checked: bool,
     total_seconds: float | None = None,
     steps: dict[str, list[str]] | None = None,
+    language_clips: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "engine": COHERE_TRANSCRIBE_2,
@@ -186,6 +187,9 @@ def build_words_record(
         "language": language,
         # False when an editor chose it, who may since have changed their mind.
         "languageDetected": detected,
+        # What each clip that decided it said (language.py), for when someone
+        # asks why. Empty when an editor chose it.
+        "languageClips": language_clips or [],
         # False when listening to the holes failed, so another run tries again.
         "holesFilled": holes_filled,
         # The same for the loops. Missing from records made before they were.
@@ -215,7 +219,9 @@ def reusable_words(record: Any, language: str | None) -> bool:
         and record.get("windowSeconds") == WINDOW_SECONDS
         and record.get("holesFilled") is True
         and (
-            record.get("languageDetected") is True
+            # Without the clips, a small Whisper detected it, which heard Welsh and
+            # Arabic in English.
+            record.get("languageDetected") is True and bool(record.get("languageClips"))
             if language is None
             else record.get("language") == language
         )

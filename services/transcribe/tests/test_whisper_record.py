@@ -63,9 +63,12 @@ def test_whisper_record_round_trips_through_json():
         words=[Word(0.0, 0.4, " Hej", 0.99)],
     )
 
-    record = json.loads(json.dumps(build_whisper_record("large-v2", info, [seg])))
+    record = json.loads(
+        json.dumps(build_whisper_record("large-v2", info, [seg], [{"language": "de"}]))
+    )
 
     assert record["model"] == "large-v2"
+    assert record["languageClips"] == [{"language": "de"}]
     assert record["info"]["language"] == "sv"
     assert record["info"]["all_language_probs"] == [["sv", 0.97], ["no", 0.02]]
     assert record["info"]["transcription_options"] == {"beam_size": 5, "vad_filter": True}

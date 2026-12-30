@@ -100,7 +100,8 @@ type RetranscribeActivities = {
     /** Skip an upload in any other language; null for no limit. */
     languages: string[] | null,
   ): Promise<{
-    language: string;
+    /** null when it isn't clearly one Transcribe 2 knows, and then it's skipped. */
+    language: string | null;
     timings?: TranscriptionTimings;
     wordsKey?: string;
     /** Why there are no words to use. */
@@ -439,12 +440,14 @@ async function retranscribe(
     );
   }
 
+  // There are only words when the language is known.
+  const language = words.language as string;
   setCurrentDetails('Fitting the new words to the paragraphs');
   const reword = (rescued?: RescuedClips) =>
     rewordTranscript(row, {
       s3UploadKey: upload.s3UploadKey,
       wordsKey: words.wordsKey as string,
-      language: words.language,
+      language,
       mode,
       dryRun,
       rescued,
@@ -455,7 +458,7 @@ async function retranscribe(
     setCurrentDetails(`Listening again to ${clips.length} missing passage(s)`);
     const heard = await retranscribe_clips(
       ...source,
-      words.language,
+      language,
       clips.map((c): [number, number] => [c.start, c.end]),
     );
     outcome = await reword({ clips, heard });
