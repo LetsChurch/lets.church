@@ -6,6 +6,7 @@ import type {
 } from 'ai';
 import { z } from 'zod';
 
+import { TRANSLATION_IDS } from '@/lib/translations';
 import {
   answerRateLimitResponse,
   enforceAnswerClientLimit,
@@ -14,7 +15,7 @@ import {
 
 const bodySchema = z.object({
   q: z.string().trim().min(1).max(500),
-  translation: z.string().trim().min(1).max(32).default('BSB'),
+  translation: z.enum(TRANSLATION_IDS).default('BSB'),
   // Manual "find the verse / search by meaning" override from the answer card:
   // forces the verse-finder detective loop even when the recollection gate
   // wouldn't have auto-triggered it.
@@ -246,12 +247,13 @@ export const Route = createFileRoute('/api/answer')({
             ? channelChunk('r', reasoning) + channelChunk('a', answer)
             : answer;
 
-        // Cache keyed by (model, day, translation, mode, query). The `deepen`
-        // discriminator keeps a manual "find the verse" result from colliding
-        // with the auto cheap answer for the same query.
-        const cacheKey = `letsbible-answer:v2:${ANSWER_MODEL}:${day}:${parsed.translation}:${
-          parsed.deepen ? 'deepen:' : ''
-        }${parsed.q}`;
+        // Cache keyed by (model, day, translation, mode, query). The mode keeps
+        // a manual "find the verse" result apart from the auto cheap answer for
+        // the same query. JSON, not joined text: the query can contain any
+        // separator, and must not be able to pose as another request's key.
+        const cacheKey = `letsbible-answer:v3:${ANSWER_MODEL}:${day}:${JSON.stringify(
+          [parsed.translation, parsed.deepen ? 'deepen' : 'auto', parsed.q],
+        )}`;
 
         const cached = await cacheGet(cacheKey);
         if (cached) {

@@ -22,6 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 import { CANON } from '../lib/canon';
 import { deriveVerses } from '../lib/derive-verses';
+import { TRANSLATION_IDS, type TranslationId } from '../lib/translations';
 import {
   KJV_SOURCE_PATH,
   loadKjvSource,
@@ -70,26 +71,26 @@ function kjvChapters(): ChaptersByBook {
   return out;
 }
 
-const TRANSLATIONS: { id: string; load: () => ChaptersByBook }[] = [
-  { id: 'BSB', load: () => usxChapters(join(seedDir, 'bsb', 'USX_1')) },
-  { id: 'MSB', load: () => usxChapters(join(seedDir, 'msb', 'USX_1')) },
-  { id: 'KJV', load: kjvChapters },
-  { id: 'WEB', load: () => usxChapters(join(seedDir, 'web', 'USX_1')) },
-];
+const LOADERS: Record<TranslationId, () => ChaptersByBook> = {
+  BSB: () => usxChapters(join(seedDir, 'bsb', 'USX_1')),
+  MSB: () => usxChapters(join(seedDir, 'msb', 'USX_1')),
+  KJV: kjvChapters,
+  WEB: () => usxChapters(join(seedDir, 'web', 'USX_1')),
+};
 
 mkdirSync(OUT, { recursive: true });
 mkdirSync(READING_OUT, { recursive: true });
 
 const structure: Record<string, Record<string, number[]>> = {};
 
-for (const { id, load } of TRANSLATIONS) {
+for (const id of TRANSLATION_IDS) {
   // Verses in canonical order (CANON → chapter → verse), matching seed-bible's
   // ordinal order so the index ids line up with verses.json.
   // [ref, text, popularity] — popularity (Common Crawl count) rides inline in the
   // id-aligned metadata rather than a separate asset (flex-client reads [2]).
   const verses: [string, string, number][] = [];
   const perBook: Record<string, number[]> = {};
-  const chaptersByBook = load();
+  const chaptersByBook = LOADERS[id]();
 
   // Per-translation reading dir: one file per book (keyed by url slug).
   const readingDir = join(READING_OUT, id);
@@ -151,7 +152,9 @@ for (const { id, load } of TRANSLATIONS) {
 }
 
 writeFileSync(`${OUT}/structure.json`, JSON.stringify(structure));
-console.log(`Wrote ${TRANSLATIONS.length} translation index set(s) to ${OUT}`);
+console.log(
+  `Wrote ${TRANSLATION_IDS.length} translation index set(s) to ${OUT}`,
+);
 
 // Publish the committed, translation-independent source-text-overlay index so the
 // reader can fetch it and apply overlays at render time (lib/apply-overlays.ts).

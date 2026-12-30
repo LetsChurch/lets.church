@@ -215,13 +215,14 @@ export async function parseSearchQuery(
   // Cache the parse so the same query parses identically across requests (e.g.
   // every page of a paginated search). Keyed by model + day (relative dates
   // resolve against today) + the candidate channel set (which now grounds the
-  // `channels` field, so the output is a function of it too) + the query.
+  // `channels` field, so the output is a function of it too) + the query. Both
+  // come from the request, so they are JSON, not joined text: neither can hold
+  // a separator that makes it pose as another request's key.
   // Best-effort: a cache miss/outage just re-parses.
   const candidateSig = (candidateChannels ?? [])
     .map((c) => c.trim().toLowerCase())
-    .sort()
-    .join('|');
-  const cacheKey = `search-parse:v5:${OPENROUTER_SEARCH_PARSE_MODEL}:${todayIso}:${candidateSig}:${trimmed}`;
+    .sort();
+  const cacheKey = `search-parse:v6:${OPENROUTER_SEARCH_PARSE_MODEL}:${todayIso}:${JSON.stringify([candidateSig, trimmed])}`;
   const cached = await cacheGetJson<ParsedQuery>(cacheKey);
   if (cached) return cached;
 

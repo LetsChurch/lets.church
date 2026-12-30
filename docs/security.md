@@ -87,6 +87,12 @@ schemes before putting a value in an `href`/`src`. Prefer structural rendering
 any generated HTML before injecting it. Assume every stored field is attacker-
 controlled.
 
+A cache key is a sink too. Joining request text into one with a separator lets a
+request choose parts that spell another request's key, and so plant its result
+for everyone. Encode the parts (`JSON.stringify([a, b])`) unless only the last
+one is untrusted, and allow-list the ones with known values, like lets.bible's
+`translation` (`TRANSLATION_IDS`).
+
 ## 4. Derive authorization from the authenticated principal; never trust client identifiers
 
 Re-check, on **every read and write**, that the caller may see or act on the

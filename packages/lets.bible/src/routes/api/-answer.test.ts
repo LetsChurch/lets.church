@@ -218,9 +218,75 @@ describe('answer request boundary', () => {
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe('Faith answer');
     expect(cacheSet).toHaveBeenCalledWith(
-      expect.stringContaining('letsbible-answer:v2:test:'),
+      expect.stringContaining('letsbible-answer:v3:test:'),
       JSON.stringify({ answer: 'Faith answer', reasoning: null }),
       86_400,
     );
+  });
+});
+
+describe('answer cache keys', () => {
+  const ask = async (body: Record<string, unknown>) => {
+    const response = await postHandler()({
+      request: new Request('https://example.com/api/answer', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    });
+    return { status: response.status, text: await response.text() };
+  };
+
+  beforeEach(() => {
+    const cache = new Map<string, string>();
+    cacheGet.mockImplementation(async (key: string) => cache.get(key) ?? null);
+    cacheSet.mockImplementation(async (key: string, value: string) => {
+      cache.set(key, value);
+    });
+    streamText.mockImplementation(() => ({
+      textStream: (async function* () {
+        yield 'The real answer';
+      })(),
+    }));
+  });
+
+  it('refuses a translation the app does not have, before anything else', async () => {
+    for (const translation of ['NIV', 'bsb', '', 'BSB:What does John 3']) {
+      expect(await ask({ q: 'grace', translation })).toEqual({
+        status: 400,
+        text: 'Invalid request body',
+      });
+    }
+    expect(enforceAnswerClientLimit).not.toHaveBeenCalled();
+    expect(cacheGet).not.toHaveBeenCalled();
+  });
+
+  it.each(['BSB', 'MSB', 'KJV', 'WEB', undefined])(
+    'accepts translation %s',
+    async (translation) => {
+      expect((await ask({ q: 'grace', translation })).status).toBe(200);
+    },
+  );
+
+  it('does not serve an answer planted through the translation', async () => {
+    // No verse has that translation id, so the search finds nothing.
+    hybridSearchVerses.mockImplementation(async ({ translationId }) =>
+      translationId === 'BSB'
+        ? [{ name: 'John', chapter: 3, verse: 16, text: 'For God so...' }]
+        : [],
+    );
+    await ask({ translation: 'BSB:What does John 3', q: '16 mean?' });
+    expect(
+      (await ask({ translation: 'BSB', q: 'What does John 3:16 mean?' })).text,
+    ).toBe('The real answer');
+  });
+
+  it('does not serve an ordinary answer as a "Find the verse" result', async () => {
+    await ask({ q: 'deepen:love is patient' });
+    const [ordinary] = cacheGet.mock.calls.at(-1)!;
+    // Any cached value ends the request at the lookup.
+    cacheGet.mockResolvedValueOnce(JSON.stringify({ answer: 'x' }));
+    await ask({ q: 'love is patient', deepen: true });
+    const [deepened] = cacheGet.mock.calls.at(-1)!;
+    expect(deepened).not.toBe(ordinary);
   });
 });
