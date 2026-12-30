@@ -56,10 +56,12 @@ Rules:
  * gpt-6-luna. Best-effort: any model/parse error resolves to an empty list so
  * search never breaks. Cached by model + query (suggestions don't depend on the
  * date, unlike the query parse). The LLM call is recorded in `llm_call`
- * (activity `searchRelatedSearches`).
+ * (activity `searchRelatedSearches`). `beforeGenerate` is awaited on a cache
+ * miss, before the model call; if it throws, so does this.
  */
 export async function generateRelatedSearches(
   query: string,
+  beforeGenerate?: () => Promise<void>,
 ): Promise<string[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
@@ -68,6 +70,7 @@ export async function generateRelatedSearches(
   const cacheKey = `search-related:v2:${OPENROUTER_SEARCH_RELATED_MODEL}:${trimmed}`;
   const cached = await cacheGetJson<string[]>(cacheKey);
   if (cached) return cached;
+  await beforeGenerate?.();
 
   try {
     const completion = await createChatCompletionTracked({

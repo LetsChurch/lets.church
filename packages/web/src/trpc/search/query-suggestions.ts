@@ -83,10 +83,13 @@ function contextBlock(ctx: SuggestContext): string {
  * an empty list so the palette never breaks. Cached by model + query (the corpus
  * context is a deterministic function of the query, so it isn't part of the key).
  * The LLM call is recorded in `llm_call` (activity `searchQuerySuggestions`).
+ * `beforeGenerate` is awaited on a cache miss, before the model call; if it
+ * throws, so does this.
  */
 export async function generateQuerySuggestions(
   query: string,
   context: SuggestContext = {},
+  beforeGenerate?: () => Promise<void>,
 ): Promise<string[]> {
   const trimmed = query.trim();
   if (!trimmed) return [];
@@ -94,6 +97,7 @@ export async function generateQuerySuggestions(
   const cacheKey = `search-suggest:v1:${OPENROUTER_SEARCH_SUGGEST_MODEL}:${trimmed}`;
   const cached = await cacheGetJson<string[]>(cacheKey);
   if (cached) return cached;
+  await beforeGenerate?.();
 
   try {
     const completion = await createChatCompletionTracked({

@@ -23,12 +23,14 @@ import {
 } from './search';
 
 const mocks = vi.hoisted(() => ({
-  enforceAiRateLimit: vi.fn(),
+  enforceAiClientLimit: vi.fn(),
+  enforceAiResourceLimit: vi.fn(),
   generateQuerySuggestions: vi.fn(),
   enforceSearchRateLimit: vi.fn(),
   generateRelatedSearches: vi.fn(),
   getQueryEmbeddingCached: vi.fn(),
   parseSearchQuery: vi.fn(),
+  runMediaHybridSearch: vi.fn(),
   shouldWarmEmbed: vi.fn(),
 }));
 
@@ -55,12 +57,13 @@ vi.mock('@letschurch/opensearch', () => {
     osMsearch: vi.fn(),
     runMediaFacets: vi.fn(),
     runMediaFilterSearch: vi.fn(),
-    runMediaHybridSearch: vi.fn(),
+    runMediaHybridSearch: mocks.runMediaHybridSearch,
     suggestMediaPalette: vi.fn(),
   };
 });
 vi.mock('@/ai/abuse-control', () => ({
-  enforceAiRateLimit: mocks.enforceAiRateLimit,
+  enforceAiClientLimit: mocks.enforceAiClientLimit,
+  enforceAiResourceLimit: mocks.enforceAiResourceLimit,
 }));
 vi.mock('@/util/logger', () => ({
   default: {
@@ -122,12 +125,34 @@ const emptyParse = {
 describe('public search model admission', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.enforceAiRateLimit.mockResolvedValue({ allowed: true });
+    mocks.enforceAiClientLimit.mockResolvedValue({ allowed: true });
+    mocks.enforceAiResourceLimit.mockResolvedValue({ allowed: true });
     mocks.enforceSearchRateLimit.mockResolvedValue({ allowed: true });
-    mocks.generateQuerySuggestions.mockResolvedValue(['a suggestion']);
-    mocks.generateRelatedSearches.mockResolvedValue(['a related search']);
-    mocks.getQueryEmbeddingCached.mockResolvedValue([0.1, 0.2]);
-    mocks.parseSearchQuery.mockResolvedValue(emptyParse);
+    // Every helper misses its cache.
+    mocks.generateQuerySuggestions.mockImplementation(
+      async (_q, _context, beforeGenerate) => {
+        await beforeGenerate();
+        return ['a suggestion'];
+      },
+    );
+    mocks.generateRelatedSearches.mockImplementation(
+      async (_q, beforeGenerate) => {
+        await beforeGenerate();
+        return ['a related search'];
+      },
+    );
+    mocks.getQueryEmbeddingCached.mockImplementation(
+      async (_q, _activity, beforeGenerate) => {
+        await beforeGenerate?.();
+        return [0.1, 0.2];
+      },
+    );
+    mocks.parseSearchQuery.mockImplementation(
+      async (_q, { beforeGenerate }) => {
+        await beforeGenerate();
+        return emptyParse;
+      },
+    );
     mocks.shouldWarmEmbed.mockReturnValue(true);
   });
 
@@ -152,24 +177,28 @@ describe('public search model admission', () => {
       },
     });
 
-    expect(mocks.enforceAiRateLimit).toHaveBeenCalledWith({
+    expect(mocks.enforceAiClientLimit).toHaveBeenCalledWith({
       headers: ctx.req.headers,
+      kind: 'search-meta',
+    });
+    // Once, though both helpers missed.
+    expect(mocks.enforceAiResourceLimit).toHaveBeenCalledExactlyOnceWith({
       kind: 'search-meta',
       resourceId:
         '["search-meta","grace and truth",[["channels",["example church"]]]]',
     });
-    expect(mocks.enforceAiRateLimit.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mocks.enforceAiClientLimit.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.parseSearchQuery.mock.invocationCallOrder[0],
     );
-    expect(mocks.enforceAiRateLimit.mock.invocationCallOrder[0]).toBeLessThan(
+    expect(mocks.enforceAiClientLimit.mock.invocationCallOrder[0]).toBeLessThan(
       mocks.generateRelatedSearches.mock.invocationCallOrder[0],
     );
   });
 
   it('rejects anonymous metadata without invoking model or cache helpers', async () => {
-    mocks.enforceAiRateLimit.mockResolvedValue({
+    mocks.enforceAiClientLimit.mockResolvedValue({
       allowed: false,
-      limitedBy: 'resource',
+      limitedBy: 'ip',
       retryAfterSeconds: 19,
     });
     const ctx = callerContext({ clientIp: '203.0.113.8' });
@@ -199,10 +228,10 @@ describe('public search model admission', () => {
       },
     );
 
-    expect(mocks.enforceAiRateLimit).toHaveBeenCalledTimes(2);
+    expect(mocks.enforceAiClientLimit).toHaveBeenCalledTimes(2);
     expect(mocks.getQueryEmbeddingCached).toHaveBeenCalledTimes(2);
     expect(
-      mocks.enforceAiRateLimit.mock.calls.map(
+      mocks.enforceAiResourceLimit.mock.calls.map(
         ([request]) => request.resourceId,
       ),
     ).toEqual([
@@ -211,7 +240,7 @@ describe('public search model admission', () => {
     ]);
     for (let index = 0; index < 2; index += 1) {
       expect(
-        mocks.enforceAiRateLimit.mock.invocationCallOrder[index],
+        mocks.enforceAiClientLimit.mock.invocationCallOrder[index],
       ).toBeLessThan(
         mocks.getQueryEmbeddingCached.mock.invocationCallOrder[index],
       );
@@ -219,7 +248,7 @@ describe('public search model admission', () => {
   });
 
   it('rejects a warm embed before touching the embedding cache', async () => {
-    mocks.enforceAiRateLimit.mockResolvedValue({
+    mocks.enforceAiClientLimit.mockResolvedValue({
       allowed: false,
       limitedBy: 'ip',
       retryAfterSeconds: 7,
@@ -235,7 +264,7 @@ describe('public search model admission', () => {
   });
 
   it('charges a deep hybrid embedding before downstream search work', async () => {
-    mocks.enforceAiRateLimit.mockResolvedValue({
+    mocks.enforceAiResourceLimit.mockResolvedValue({
       allowed: false,
       limitedBy: 'resource',
       retryAfterSeconds: 13,
@@ -248,20 +277,23 @@ describe('public search model admission', () => {
         deep: true,
       }),
     ).rejects.toMatchObject({ code: 'TOO_MANY_REQUESTS' });
-    expect(mocks.enforceAiRateLimit).toHaveBeenCalledWith({
+    expect(mocks.enforceAiClientLimit).toHaveBeenCalledWith({
       headers: ctx.req.headers,
+      kind: 'search-embed',
+    });
+    expect(mocks.enforceAiResourceLimit).toHaveBeenCalledWith({
       kind: 'search-embed',
       resourceId: '["search-embed","what is grace?",[]]',
     });
-    expect(mocks.getQueryEmbeddingCached).not.toHaveBeenCalled();
+    expect(mocks.runMediaHybridSearch).not.toHaveBeenCalled();
     expect(ctx.resHeaders.get('Cache-Control')).toBe('no-store');
     expect(ctx.resHeaders.get('Retry-After')).toBe('13');
   });
 
   it('rejects suggestions before invoking the completion cache helper', async () => {
-    mocks.enforceAiRateLimit.mockResolvedValue({
+    mocks.enforceAiClientLimit.mockResolvedValue({
       allowed: false,
-      limitedBy: 'resource',
+      limitedBy: 'ip',
       retryAfterSeconds: 11,
     });
     const ctx = callerContext({ clientIp: '192.0.2.9' });
@@ -285,8 +317,7 @@ describe('public search model admission', () => {
       context: { speakers: ['Jane Doe'] },
     });
 
-    expect(mocks.enforceAiRateLimit).toHaveBeenCalledWith({
-      headers: ctx.req.headers,
+    expect(mocks.enforceAiResourceLimit).toHaveBeenCalledWith({
       kind: 'search-suggest',
       resourceId:
         '["search-suggest","grace",[["titles",[]],["channels",[]],["speakers",["jane doe"]],["books",[]]]]',
@@ -302,7 +333,8 @@ describe('public search model admission', () => {
         context: { books: ['Romans'] },
       }),
     ).resolves.toEqual({ suggestions: ['a suggestion'] });
-    expect(mocks.enforceAiRateLimit).not.toHaveBeenCalled();
+    expect(mocks.enforceAiClientLimit).not.toHaveBeenCalled();
+    expect(mocks.enforceAiResourceLimit).not.toHaveBeenCalled();
     expect(mocks.generateQuerySuggestions).toHaveBeenCalledOnce();
   });
 
@@ -314,7 +346,7 @@ describe('public search model admission', () => {
         q: 'q'.repeat(SEARCH_QUERY_MAX_LENGTH + 1),
       }),
     ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
-    expect(mocks.enforceAiRateLimit).not.toHaveBeenCalled();
+    expect(mocks.enforceAiClientLimit).not.toHaveBeenCalled();
     expect(mocks.getQueryEmbeddingCached).not.toHaveBeenCalled();
   });
 });

@@ -29,17 +29,20 @@ function queryEmbedCacheKey(q: string): string {
  * it embeds live (recording one `llm_call`) and populates the cache. The cache
  * key is normalized (trimmed + lowercased) so `warmEmbed` and the actual search
  * share it. Throws if the embed itself fails (a cache backend outage degrades to
- * a live embed, never an error).
+ * a live embed, never an error). `beforeGenerate` is awaited on a miss, before
+ * the embed; it throws to refuse it.
  */
 export async function getQueryEmbeddingCached(
   q: string,
   activity = 'searchEmbedQuery',
+  beforeGenerate?: () => Promise<void>,
 ): Promise<number[]> {
   const key = queryEmbedCacheKey(q);
   const cached = await cacheGetJson<number[]>(key).catch(() => null);
   if (cached && cached.length > 0) {
     return cached;
   }
+  await beforeGenerate?.();
   const res = await createEmbeddingsTracked({
     model: EMBED_MODEL,
     input: q,

@@ -140,25 +140,28 @@ Cap array lengths, numeric sizes, and any value that drives allocation or
 iteration — _before_ allocating or looping — so a single request can't exhaust
 memory, CPU, or downstream quotas.
 
-Every anonymous paid-model entry point must call `enforceAiRateLimit` before
-provider work or a cache lookup that can miss into provider work. This includes
-deep `search.hybridSearch` calls plus `search.searchMeta`, `search.warmEmbed`,
-`search.suggestQueries`, and `studyGuide.request` when it starts a generation
-(it also spends a site-wide daily cap); their bounded tRPC schemas are the
-allocation and downstream-quota boundary. The streaming `search.answer` and `search.digDeeper`
-procedures charge the limiter for every caller, and `trpcMaxBodyBytes`
-(`trpc/body-limits.ts`) caps their request bodies at 96 KiB and 1.25 MiB per
-batched call instead of the 129 MiB tRPC default.
+Every anonymous paid-model entry point must spend from the AI budget
+(`src/ai/abuse-control.ts`) before provider work or a cache lookup that can miss
+into provider work. `studyGuide.request` calls `enforceAiRateLimit` when it
+starts a generation (it also spends a site-wide daily cap). The streaming
+`search.answer` and `search.digDeeper` procedures charge it for every caller, and
+`trpcMaxBodyBytes` (`trpc/body-limits.ts`) caps their request bodies at 96 KiB and
+1.25 MiB per batched call instead of the 129 MiB tRPC default. The search helpers
+(deep `search.hybridSearch`, `search.searchMeta`, `search.warmEmbed` and
+`search.suggestQueries`) charge it in two halves, described next; their bounded
+tRPC schemas are the allocation and downstream-quota boundary.
 
 A budget that many clients share is different: charge it only when the cache has
-missed, or one client (or a popular question) can use it up and deny everyone an
-answer that is already cached. lets.bible's `/api/answer` charges the client's
-own bucket before anything else (`enforceAnswerClientLimit`), and the question's
-shared bucket after a cache miss and before the first model call
-(`enforceAnswerGenerationLimit`). Every miss is charged, so requests that miss
-together can't all generate. A visitor who leaves mid-answer gets no refund, or
-starting and dropping answers would be free; the answer is finished and cached
-instead, so the spend isn't wasted.
+missed, or one client (or a popular question) can use it up and deny everyone a
+result that is already cached. Charge the client's own bucket before anything
+else, cached or not, then the shared one after a cache miss and before the first
+model call. Every miss is charged, so requests that miss together can't all
+generate. The search helpers do this with `admitSearchModelRequest`
+(`enforceAiClientLimit`, then `enforceAiResourceLimit` through the helper's
+`beforeGenerate`), and lets.bible's `/api/answer` with `enforceAnswerClientLimit`
+and `enforceAnswerGenerationLimit`. A visitor who leaves mid-answer gets no
+refund, or starting and dropping answers would be free; lets.bible finishes and
+caches the answer instead, so the spend isn't wasted.
 
 Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
 (`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6
@@ -217,7 +220,7 @@ slightly-different copy is how a fix silently regresses at one call site.
 | 5 — log redaction            | `redactLogInput`, `redactSensitive`                                                                      | `packages/web/src/util/redact-log-input.ts`, `packages/web/src/util/trpc-logger.ts` |
 | 5 — query-error messages     | `safeErrorMessage` (drops a failed query's params and quoted values)                                     | `packages/web/src/donations/safe-error-message.ts`                                  |
 | 5 — error-tracker collection | `initSentry`                                                                                             | `packages/temporal/src/util/sentry.ts`                                              |
-| 6 — AI quota admission       | `enforceAiRateLimit`                                                                                     | `packages/web/src/ai/abuse-control.ts`                                              |
+| 6 — AI quota admission       | `enforceAiRateLimit`, or `enforceAiClientLimit` then `enforceAiResourceLimit`                            | `packages/web/src/ai/abuse-control.ts`                                              |
 | 7 — open-redirect            | `safeRedirect`                                                                                           | `packages/web/src/util/safe-redirect.ts`                                            |
 | CSRF (cookie POSTs)          | `isAllowedPostOrigin`                                                                                    | `packages/web/src/util/request-origin.ts`                                           |
 | API keys                     | `findApiKeyPrincipal`, `revokeApiKeysForUser`                                                            | `packages/web/src/util/api-key.ts`                                                  |

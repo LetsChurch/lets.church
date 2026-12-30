@@ -5,7 +5,9 @@ import type { TokenBucketOptions, TokenBucketResult } from '@/util/cache';
 import {
   aiRateLimitResponse,
   createMemoryTokenBucketStore,
+  enforceAiClientLimit,
   enforceAiRateLimit,
+  enforceAiResourceLimit,
 } from './abuse-control';
 
 describe('AI abuse controls', () => {
@@ -55,6 +57,28 @@ describe('AI abuse controls', () => {
       }
     },
   );
+
+  it('charges the same buckets in halves as together', async () => {
+    const allow = async (_options: TokenBucketOptions) => ({
+      allowed: true,
+      remainingTokens: 10,
+      retryAfterSeconds: 0,
+    });
+    const headers = new Headers({ 'X-Forwarded-For': '203.0.113.9' });
+    const subject = { key: 'session', sharedIpMultiplier: 10 };
+    const kind = 'search-meta';
+    const together = vi.fn(allow);
+    await enforceAiRateLimit(
+      { headers, subject, kind, resourceId: 'r' },
+      together,
+    );
+    const halves = vi.fn(allow);
+    await enforceAiClientLimit({ headers, subject, kind }, halves);
+    // The shared IP ceiling and the subject, but not the resource.
+    expect(halves).toHaveBeenCalledTimes(2);
+    await enforceAiResourceLimit({ kind, resourceId: 'r' }, halves);
+    expect(halves.mock.calls).toEqual(together.mock.calls);
+  });
 
   it('stops at a denied IP bucket before allocating a resource bucket', async () => {
     const consume = vi.fn(async (_options: TokenBucketOptions) => ({

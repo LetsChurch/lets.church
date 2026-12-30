@@ -199,13 +199,20 @@ function normalize(raw: z.infer<typeof RawParsedQuerySchema>): ParsedQuery {
  * resolves — on any model/parse/validation error it falls back to treating the
  * whole query as keywords, so search never breaks because parsing did. The LLM
  * call is recorded in `llm_call` (activity `searchParseQuery`).
+ * `beforeGenerate` is awaited on a cache miss, before the model call; only if it
+ * throws does this.
  */
 export async function parseSearchQuery(
   query: string,
   {
     now = new Date(),
     candidateChannels,
-  }: { now?: Date; candidateChannels?: string[] } = {},
+    beforeGenerate,
+  }: {
+    now?: Date;
+    candidateChannels?: string[];
+    beforeGenerate?: () => Promise<void>;
+  } = {},
 ): Promise<ParsedQuery> {
   const trimmed = query.trim();
   if (!trimmed) return FALLBACK();
@@ -225,6 +232,7 @@ export async function parseSearchQuery(
   const cacheKey = `search-parse:v6:${OPENROUTER_SEARCH_PARSE_MODEL}:${todayIso}:${JSON.stringify([candidateSig, trimmed])}`;
   const cached = await cacheGetJson<ParsedQuery>(cacheKey);
   if (cached) return cached;
+  await beforeGenerate?.();
 
   try {
     const completion = await createChatCompletionTracked({

@@ -17,7 +17,12 @@ import { TRPCError } from '@trpc/server';
 import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 
-import { enforceAiRateLimit, type AiRequestKind } from '@/ai/abuse-control';
+import {
+  type AiRateLimitDecision,
+  type AiRequestKind,
+  enforceAiClientLimit,
+  enforceAiResourceLimit,
+} from '@/ai/abuse-control';
 import { IncomingIdSchema, OutgoingIdSchema } from '@/schemas/common';
 import type { Context } from '@/trpc/context';
 import { appAvatarSm2x, appAvatarXs2x } from '@/util/avatar-sizes';
@@ -115,29 +120,43 @@ function searchModelResourceId(
   ]);
 }
 
-async function enforceSearchModelAdmission(
+/**
+ * Charge the client's own budget for a model-backed helper, cached or not, and
+ * return what charges the budget everyone shares for this resource. Pass that
+ * to the helper as `beforeGenerate`, so it's charged only when a cache misses.
+ * It charges once however many of a request's caches miss, and refuses them all
+ * or none.
+ */
+async function admitSearchModelRequest(
   ctx: SearchModelContext,
   kind: SearchModelRequestKind,
   resourceId: string,
-): Promise<void> {
+): Promise<() => Promise<void>> {
   // Search model helpers are public, but authenticated sessions follow the
   // existing search policy and are not charged against anonymous buckets.
-  if (ctx.session) return;
+  if (ctx.session) return async () => {};
 
-  const decision = await enforceAiRateLimit({
-    headers: ctx.req.headers,
-    subject: ctx.rateLimitSubject,
-    resourceId,
-    kind,
-  });
-  if (decision.allowed) return;
-
-  ctx.resHeaders.set('Cache-Control', 'no-store');
-  ctx.resHeaders.set('Retry-After', String(decision.retryAfterSeconds));
-  throw new TRPCError({
-    code: 'TOO_MANY_REQUESTS',
-    message: SEARCH_RATE_LIMIT_MESSAGE,
-  });
+  const refuseUnlessAllowed = (decision: AiRateLimitDecision) => {
+    if (decision.allowed) return;
+    ctx.resHeaders.set('Cache-Control', 'no-store');
+    ctx.resHeaders.set('Retry-After', String(decision.retryAfterSeconds));
+    throw new TRPCError({
+      code: 'TOO_MANY_REQUESTS',
+      message: SEARCH_RATE_LIMIT_MESSAGE,
+    });
+  };
+  refuseUnlessAllowed(
+    await enforceAiClientLimit({
+      headers: ctx.req.headers,
+      subject: ctx.rateLimitSubject,
+      kind,
+    }),
+  );
+  let charged: Promise<void> | undefined;
+  return () =>
+    (charged ??= enforceAiResourceLimit({ resourceId, kind }).then(
+      refuseUnlessAllowed,
+    ));
 }
 
 const uploadThumbnailSchema = z.object({
@@ -520,6 +539,7 @@ export const searchProcedures = {
       // Search is intentionally public, but each request fans out into several
       // OpenSearch operations. Bound sustained anonymous traffic per client;
       // authenticated sessions remain unrestricted.
+      let chargeEmbedding: (() => Promise<void>) | undefined;
       if (!ctx.session) {
         const rateLimit = await enforceSearchRateLimit({
           headers: ctx.req.headers,
@@ -538,9 +558,10 @@ export const searchProcedures = {
           });
         }
         // A deep fallback can reach the embedding provider, so it also consumes
-        // the canonical AI budget before any DB, OpenSearch, or cache-miss work.
+        // the canonical AI budget: the client's before any DB, OpenSearch, or
+        // cache work, the query's if its embedding isn't cached.
         if (deep && q.trim().length > 0) {
-          await enforceSearchModelAdmission(
+          chargeEmbedding = await admitSearchModelRequest(
             ctx,
             'search-embed',
             searchModelResourceId('search-embed', q),
@@ -695,12 +716,18 @@ export const searchProcedures = {
       // surfacing media the BM25 `minimum_should_match` gate rejected. Warm from
       // the shared query-embed cache (the search bar / answer panel usually
       // warmed it already). If the embed fails, degrade to the lexical path
-      // (queryVector stays null) rather than erroring the whole search.
+      // (queryVector stays null) rather than erroring the whole search. A rate
+      // limit refusal still refuses it.
       const queryVector =
         deep && q.trim().length > 0
-          ? await getQueryEmbeddingCached(q, 'searchDeepFallback').catch(
-              () => null,
-            )
+          ? await getQueryEmbeddingCached(
+              q,
+              'searchDeepFallback',
+              chargeEmbedding,
+            ).catch((err: unknown) => {
+              if (err instanceof TRPCError) throw err;
+              return null;
+            })
           : null;
 
       // Instant results are LEXICAL (BM25) only — no query embed, no doc-summary
@@ -928,7 +955,7 @@ export const searchProcedures = {
       // plausible "you're looking for this channel" suggestions, and capping
       // keeps the parser prompt + its cache key bounded.
       const candidates = (facetChannels ?? []).slice(0, MAX_CANDIDATE_CHANNELS);
-      await enforceSearchModelAdmission(
+      const beforeGenerate = await admitSearchModelRequest(
         ctx,
         'search-meta',
         searchModelResourceId('search-meta', q, {
@@ -939,8 +966,10 @@ export const searchProcedures = {
       const [parsed, relatedSearches] = await Promise.all([
         parseSearchQuery(q, {
           candidateChannels: candidates.map((c) => c.name),
+          beforeGenerate,
         }),
-        generateRelatedSearches(q).catch(() => []),
+        // Rejects only when `beforeGenerate` refuses.
+        generateRelatedSearches(q, beforeGenerate),
       ]);
 
       // Ground the suggestion: keep only parser-picked channels that map (by
@@ -1033,15 +1062,20 @@ export const searchProcedures = {
     .mutation(async ({ input, ctx }) => {
       const q = input.q.trim();
       if (!shouldWarmEmbed(q)) return { warmed: false };
-      await enforceSearchModelAdmission(
+      const beforeGenerate = await admitSearchModelRequest(
         ctx,
         'search-warm-embed',
         searchModelResourceId('search-warm-embed', q),
       );
       try {
-        await getQueryEmbeddingCached(q, 'searchEmbedQueryWarm');
+        await getQueryEmbeddingCached(
+          q,
+          'searchEmbedQueryWarm',
+          beforeGenerate,
+        );
         return { warmed: true };
       } catch (err) {
+        if (err instanceof TRPCError) throw err;
         moduleLogger.warn(
           {
             context: {
@@ -1229,7 +1263,7 @@ export const searchProcedures = {
       const trimmed = input.q.trim();
       if (!trimmed) return { suggestions: [] };
       const context = input.context ?? {};
-      await enforceSearchModelAdmission(
+      const beforeGenerate = await admitSearchModelRequest(
         ctx,
         'search-suggest',
         searchModelResourceId('search-suggest', trimmed, {
@@ -1242,6 +1276,7 @@ export const searchProcedures = {
       const suggestions = await generateQuerySuggestions(
         trimmed,
         context satisfies SuggestContext,
+        beforeGenerate,
       );
       return { suggestions };
     }),
