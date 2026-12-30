@@ -647,7 +647,7 @@ function LlmEvalPage() {
             <TextInput
               type="number"
               label="Max output tokens"
-              description="Override the per-call output cap. Leave blank to use the activity default (annotate: 32768, summarize: 4096). Lower for providers with tighter caps — DeepSeek v3.x rejects calls asking for more than 8K-16K output."
+              description="Override the per-call output cap. Leave blank to use the activity default (annotate: 32768, summarize: 16384). Lower for providers with tighter caps — DeepSeek v3.x rejects calls asking for more than 8K-16K output."
               placeholder="Default"
               value={maxTokens?.toString() ?? ''}
               onChange={(e) => {

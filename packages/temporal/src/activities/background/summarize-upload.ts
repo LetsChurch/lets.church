@@ -124,10 +124,10 @@ export type RunSummaryResult = {
  * model-by-model), and a plain json_object request works everywhere
  * we'd plausibly route. The zod schema below enforces the contract.
  */
-// Default output cap for summary. Summary output is bounded (≈1K tokens
-// for the two fields), so 4K is plenty across providers — including tight
-// ones (DeepSeek v3.x).
-export const DEFAULT_SUMMARY_MAX_TOKENS = 4096;
+// Default output cap for summary. The two fields take about 1K tokens and each
+// section description about 90, and a long upload can have more than 50
+// sections: two with 50 and 57 took 5.3K to 5.5K, and failed when this was 4K.
+export const DEFAULT_SUMMARY_MAX_TOKENS = 16384;
 
 // Build the user-message content for a summary request.
 //
@@ -277,10 +277,7 @@ export async function runSummary(
   );
   const expectedSectionIds = new Set(sections.map((s) => s.id));
 
-  // Summary output is bounded (250 + 200 words for the two fields ≈ 1K
-  // tokens with JSON overhead; section descriptions add ~50 tokens
-  // each — even 10 sections fit comfortably under 4K). The explicit
-  // cap prevents the same silent-truncation surprise we hit on
+  // The explicit cap prevents the same silent-truncation surprise we hit on
   // annotate when the provider default is small.
   // Wrapper handles timing, audit-log insertion, and all built-in
   // guards (finish_reason length/content_filter, empty content,
