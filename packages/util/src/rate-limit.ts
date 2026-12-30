@@ -75,8 +75,8 @@ export function createMemoryTokenBucketStore(
  * cost of 1. A real shortfall is never that small (the slowest rate we use,
  * one token an hour, refills 2.8e-7 of a token in a millisecond), so this only
  * removes rounding error and never adds tokens. Costs are whole tokens, so no
- * other balance needs it. The Valkey script in packages/web/src/util/cache.ts
- * does the same.
+ * other balance needs it. The Valkey script in token-bucket-script.ts does the
+ * same.
  */
 function snapToWholeTokens(tokens: number) {
   const whole = Math.round(tokens);
@@ -91,7 +91,7 @@ function snapToWholeTokens(tokens: number) {
  * token every 6 s, `(1 - 1/6) / (1/6)` is 5.000000000000001), not a wait into
  * the next second. At a rate without that property (3 a second) the answer
  * can be under a microsecond short. The Valkey script in
- * packages/web/src/util/cache.ts does the same.
+ * token-bucket-script.ts does the same.
  */
 function retryAfterSeconds(deficit: number, refillTokensPerSecond: number) {
   return Math.max(1, Math.ceil(deficit / refillTokensPerSecond - 1e-6));

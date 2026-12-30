@@ -250,9 +250,10 @@ In scope (everything implemented to date):
   questions or declined). The gate/answer/reasoning are cached in Valkey per
   (model, day, translation, mode, query). Degrades to an empty card (hidden) when
   no `OPENAI_API_KEY` is set. Tuned + regression-tested by
-  **`docs/letsbible-adversarial-qa.md`** (68/68 clean on gpt-5.6-luna). Abuse
-  controls (rate-limit / spend cap) are a documented follow-up (the endpoint is
-  unauthenticated + expensive) — see `docs/search-answer-abuse-mitigation.md`.
+  **`docs/letsbible-adversarial-qa.md`** (68/68 clean on gpt-5.6-luna). The
+  endpoint is unauthenticated + expensive, so it is rate limited per IP and per
+  query (LB-AI-17); a spend cap is a documented follow-up — see
+  `docs/search-answer-abuse-mitigation.md`.
 - Compare translations: side-by-side verse-aligned view (`/compare/$book/$chapter`),
   launched from the **version picker** (a Compare button on each non-current
   translation row) and from the study panel's verse view.
@@ -893,13 +894,12 @@ verse view.
   and *recent-with-resume* result widgets — those are concept-only; only the
   book-jump widget (book → chapter → verse) is implemented. Topics/recent appear
   as plain rows.
-- **AI answer (agentic search) — SHIPPED, but abuse controls deferred.** The
+- **AI answer (agentic search) — SHIPPED, but the spend cap is deferred.** The
   results-page "AI answer" card (LB-SR-10, Suite S) is live: a real two-lane,
-  streamed, cited RAG answer + verse-finder over the verse index. What's **not**
-  yet done: `/api/answer` is **unauthenticated and expensive** (retrieval + LLM +
-  a multi-tool dig loop), with only a Valkey day-cache — no rate limit or spend
-  cap. Wide, un-gated exposure waits on the controls in
-  `docs/search-answer-abuse-mitigation.md` (the `TODO(abuse)` in the route). Also
+  streamed, cited RAG answer + verse-finder over the verse index. `/api/answer` is
+  **unauthenticated and expensive** (retrieval + LLM + a multi-tool dig loop); a
+  Valkey day-cache and per-IP and per-query rate limits (LB-AI-17) bound it. What's
+  **not** yet done: a spend cap (`docs/search-answer-abuse-mitigation.md`). Also
   deferred: `llm_call`-style per-request logging (lets.bible has no such table).
 - Preferences persist via the `lb-prefs` cookie (works offline, syncs to the DB
   server-side) rather than a TanStack DB collection — intentional, because prefs
@@ -1152,6 +1152,7 @@ non-empty `<Results>` branch, so a truly empty result set shows no AI card
 | LB-AI-13 | `/search?q=<gibberish with no verse hits>` | No AI card renders (the card lives in the non-empty `<Results>` branch); only the "No results…" empty state shows. |
 | LB-AI-14 | Server started with **no `OPENAI_API_KEY`** | `/api/answer` returns an empty stream and the card is **hidden** (no error card); the rest of the results page (lexical search) still works. |
 | LB-AI-15 | Reduced motion (`prefers-reduced-motion: reduce`) | The reasoning ticker + answer-in animations are disabled (`.lb-thought-in` / `.lb-answer-in` / `.text-shimmer` → `animation: none`); content still appears, just without motion. |
+| LB-AI-17 [Unit: `src/util/rate-limit.test.ts`, `src/routes/api/-answer.test.ts`; the Valkey script's timing is manual] | Valkey running. From one IP, POST the same `{"q":"…","translation":"BSB"}` to `/api/answer` 9 times within a second, then again once `Retry-After` seconds have passed | The first 8 return 200. The 9th returns **429** with `Retry-After: 20`, `Cache-Control: no-store` and "Too many answer requests. Please try again in 20 seconds." After exactly that wait the request returns 200: the limiter never refuses a fully refilled token. |
 
 ---
 

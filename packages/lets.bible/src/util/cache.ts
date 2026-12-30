@@ -2,6 +2,7 @@ import type {
   TokenBucketOptions,
   TokenBucketResult,
 } from '@letschurch/util/rate-limit';
+import { TOKEN_BUCKET_SCRIPT } from '@letschurch/util/token-bucket-script';
 import Redis from 'ioredis';
 
 // Optional Valkey cache (mirrors packages/web/src/util/cache.ts). When
@@ -11,35 +12,6 @@ const VALKEY_URL = process.env.VALKEY_URL;
 
 // `undefined` = not yet initialized, `null` = disabled / failed to construct.
 let client: Redis | null | undefined;
-
-// Atomic token bucket: refill from Valkey's clock, spend only when enough
-// tokens remain, and expire idle buckets once they would be full again.
-const TOKEN_BUCKET_SCRIPT = `
-local time = redis.call('TIME')
-local now = (tonumber(time[1]) * 1000) + math.floor(tonumber(time[2]) / 1000)
-local capacity = tonumber(ARGV[1])
-local refill = tonumber(ARGV[2])
-local cost = tonumber(ARGV[3])
-local values = redis.call('HMGET', KEYS[1], 'tokens', 'updated')
-local tokens = tonumber(values[1]) or capacity
-local updated = tonumber(values[2]) or now
-local elapsed = math.max(0, now - updated)
-tokens = math.min(capacity, tokens + ((elapsed / 1000) * refill))
-
-local allowed = 0
-local retry = 0
-if tokens >= cost then
-  allowed = 1
-  -- Clamp after spend/refund: negative cost (refund) must not exceed capacity.
-  tokens = math.min(capacity, tokens - cost)
-else
-  retry = math.ceil((cost - tokens) / refill)
-end
-
-redis.call('HSET', KEYS[1], 'tokens', tokens, 'updated', now)
-redis.call('EXPIRE', KEYS[1], math.max(1, math.ceil(capacity / refill)))
-return { allowed, tostring(tokens), retry }
-`;
 
 function getClient(): Redis | null {
   if (client !== undefined) return client;
