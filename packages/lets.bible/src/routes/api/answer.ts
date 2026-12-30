@@ -8,7 +8,8 @@ import { z } from 'zod';
 
 import {
   answerRateLimitResponse,
-  enforceAnswerRateLimit,
+  enforceAnswerClientLimit,
+  enforceAnswerGenerationLimit,
 } from '@/util/rate-limit';
 
 const bodySchema = z.object({
@@ -143,13 +144,11 @@ export const Route = createFileRoute('/api/answer')({
           return new Response('Invalid request body', { status: 400 });
         }
 
-        const rateLimit = await enforceAnswerRateLimit({
+        const clientLimit = await enforceAnswerClientLimit({
           headers: request.headers,
-          query: parsed.q,
-          translation: parsed.translation,
           deepen: parsed.deepen === true,
         });
-        if (!rateLimit.allowed) return answerRateLimitResponse(rateLimit);
+        if (!clientLimit.allowed) return answerRateLimitResponse(clientLimit);
 
         // Lazy server-only imports (keep the LLM/search/db deps out of the
         // client bundle; this route file is part of the shared route tree).
@@ -271,6 +270,17 @@ export const Route = createFileRoute('/api/answer')({
             // Legacy plain-string cache entry (pre-v2 shape) — replay as-is.
             return new Response(cached, { headers: STREAM_HEADERS });
           }
+        }
+
+        // Not cached, so this request pays for a new answer: charge the
+        // question's shared budget before the first model call.
+        const generationLimit = await enforceAnswerGenerationLimit({
+          query: parsed.q,
+          translation: parsed.translation,
+          deepen: parsed.deepen === true,
+        });
+        if (!generationLimit.allowed) {
+          return answerRateLimitResponse(generationLimit);
         }
 
         // --- Decide whether to run the verse-finder detective loop. ---

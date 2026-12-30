@@ -6,7 +6,11 @@ import {
 } from '@letschurch/util/rate-limit';
 import { describe, expect, it, vi } from 'vitest';
 
-import { answerRateLimitResponse, enforceAnswerRateLimit } from './rate-limit';
+import {
+  answerRateLimitResponse,
+  enforceAnswerClientLimit,
+  enforceAnswerGenerationLimit,
+} from './rate-limit';
 
 const allowedResult: TokenBucketResult = {
   allowed: true,
@@ -15,19 +19,23 @@ const allowedResult: TokenBucketResult = {
 };
 
 describe('lets.bible answer rate limits', () => {
-  it('allows a request after charging hashed IP and resource buckets', async () => {
+  it('charges the client, then the question, under hashed keys', async () => {
     const consume = vi.fn(
       async (_options: TokenBucketOptions) => allowedResult,
     );
 
     await expect(
-      enforceAnswerRateLimit(
+      enforceAnswerClientLimit(
         {
           headers: new Headers({ 'CF-Connecting-IP': '203.0.113.8' }),
-          query: '  What   is Grace? ',
-          translation: 'bsb',
           deepen: false,
         },
+        consume,
+      ),
+    ).resolves.toEqual({ allowed: true });
+    await expect(
+      enforceAnswerGenerationLimit(
+        { query: '  What   is Grace? ', translation: 'bsb', deepen: false },
         consume,
       ),
     ).resolves.toEqual({ allowed: true });
@@ -38,9 +46,32 @@ describe('lets.bible answer rate limits', () => {
       expect(options.key).not.toContain('203.0.113.8');
       expect(options.key).not.toContain('Grace');
     }
+
+    // The same question, written another way, spends from the same bucket.
+    await enforceAnswerGenerationLimit(
+      { query: 'what is grace?', translation: 'BSB', deepen: false },
+      consume,
+    );
+    expect(consume.mock.calls[2]?.[0].key).toBe(consume.mock.calls[1]?.[0].key);
   });
 
-  it('rejects an IP before allocating a resource bucket', async () => {
+  it('counts an IPv6 client by its /64', async () => {
+    const consume = vi.fn(
+      async (_options: TokenBucketOptions) => allowedResult,
+    );
+    for (const ip of ['2001:db8:1:2::1', '2001:db8:1:2::9', '2001:db8:1:3::1'])
+      await enforceAnswerClientLimit(
+        { headers: new Headers({ 'CF-Connecting-IP': ip }), deepen: false },
+        consume,
+      );
+    const [first, sameNetwork, otherNetwork] = consume.mock.calls.map(
+      ([options]) => options.key,
+    );
+    expect(sameNetwork).toBe(first);
+    expect(otherNetwork).not.toBe(first);
+  });
+
+  it('says which budget refused, and when to retry', async () => {
     const consume = vi.fn(async (_options: TokenBucketOptions) => ({
       allowed: false,
       remainingTokens: 0,
@@ -48,11 +79,9 @@ describe('lets.bible answer rate limits', () => {
     }));
 
     await expect(
-      enforceAnswerRateLimit(
+      enforceAnswerClientLimit(
         {
           headers: new Headers({ 'X-Forwarded-For': '198.51.100.4' }),
-          query: 'grace',
-          translation: 'BSB',
           deepen: false,
         },
         consume,
@@ -62,38 +91,26 @@ describe('lets.bible answer rate limits', () => {
       limitedBy: 'ip',
       retryAfterSeconds: 17,
     });
-    expect(consume).toHaveBeenCalledOnce();
+    await expect(
+      enforceAnswerGenerationLimit(
+        { query: 'grace', translation: 'BSB', deepen: false },
+        consume,
+      ),
+    ).resolves.toEqual({
+      allowed: false,
+      limitedBy: 'resource',
+      retryAfterSeconds: 17,
+    });
   });
 
-  it('returns a non-cacheable 429 for a resource rejection', async () => {
-    const consume = vi
-      .fn<(options: TokenBucketOptions) => Promise<TokenBucketResult | null>>()
-      .mockResolvedValueOnce(allowedResult)
-      .mockResolvedValueOnce({
-        allowed: false,
-        remainingTokens: 0,
-        retryAfterSeconds: 11,
-      });
-    const decision = await enforceAnswerRateLimit(
-      {
-        headers: new Headers({ 'X-Real-IP': '198.51.100.7' }),
-        query: 'grace',
-        translation: 'BSB',
-        deepen: false,
-      },
-      consume,
-    );
-
-    expect(decision).toEqual({
+  it('returns a non-cacheable 429', () => {
+    const response = answerRateLimitResponse({
       allowed: false,
       limitedBy: 'resource',
       retryAfterSeconds: 11,
     });
-    if (decision.allowed) throw new Error('Expected rejection');
-    const response = answerRateLimitResponse(decision);
     expect(response.status).toBe(429);
     expect(response.headers.get('Retry-After')).toBe('11');
-    expect(response.headers.get('Retry-After')).toMatch(/^\d+$/);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
   });
 
@@ -102,18 +119,16 @@ describe('lets.bible answer rate limits', () => {
       async (_options: TokenBucketOptions) => allowedResult,
     );
 
-    await enforceAnswerRateLimit(
-      {
-        headers: new Headers(),
-        query: 'grace',
-        translation: 'BSB',
-        deepen: true,
-      },
+    await enforceAnswerClientLimit(
+      { headers: new Headers({ 'X-Real-IP': '198.51.100.7' }), deepen: true },
+      consume,
+    );
+    await enforceAnswerGenerationLimit(
+      { query: 'grace', translation: 'BSB', deepen: true },
       consume,
     );
 
-    expect(consume).toHaveBeenCalledOnce();
-    expect(consume.mock.calls[0]?.[0].cost).toBe(4);
+    expect(consume.mock.calls.map(([options]) => options.cost)).toEqual([4, 4]);
   });
 
   it('uses bounded process memory when Valkey is absent', async () => {

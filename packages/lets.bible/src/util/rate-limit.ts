@@ -4,7 +4,7 @@ import {
   type TokenBucketConsumer,
   type TokenBucketOptions,
 } from '@letschurch/util/rate-limit';
-import { getClientIpAddress } from '@letschurch/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@letschurch/util/request-ip';
 
 import { cacheConsumeTokenBucket } from './cache';
 
@@ -31,71 +31,74 @@ const RESOURCE_BUCKET = {
   refillTokensPerSecond: 1 / 10,
 };
 
-/** Charge stable IP and normalized-query buckets before answer generation. */
-export async function enforceAnswerRateLimit(
+/**
+ * Charge the client's own bucket (its IPv4 address or IPv6 /64), before any
+ * other work: every answer request spends from it, cached or not.
+ */
+export async function enforceAnswerClientLimit(
+  { headers, deepen }: { headers: Headers; deepen: boolean },
+  consume: TokenBucketConsumer = cacheConsumeTokenBucket,
+): Promise<AnswerRateLimitDecision> {
+  const clientIp = getClientIpAddress(headers);
+  if (!clientIp) return { allowed: true };
+  return charge(
+    'ip',
+    {
+      key: `letsbible-ai-rate:v1:ip:${rateLimitIdentifier(clientNetwork(clientIp))}`,
+      ...IP_BUCKET,
+      cost: requestCost(deepen),
+    },
+    consume,
+  );
+}
+
+/**
+ * Charge the question's bucket, which every client shares, before generating
+ * an answer to it. Call it only once the answer cache has missed: a cached
+ * answer costs nothing, so a popular question must not use up the budget for
+ * reading it. Each miss is charged before any model call, so requests that
+ * miss together can't all generate.
+ */
+export async function enforceAnswerGenerationLimit(
   {
-    headers,
     query,
     translation,
     deepen,
-  }: {
-    headers: Headers;
-    query: string;
-    translation: string;
-    deepen: boolean;
-  },
+  }: { query: string; translation: string; deepen: boolean },
   consume: TokenBucketConsumer = cacheConsumeTokenBucket,
 ): Promise<AnswerRateLimitDecision> {
-  const cost = deepen ? REQUEST_COST.deep : REQUEST_COST.answer;
-  const clientIp = getClientIpAddress(headers);
-  const normalizedQuery = query.trim().replace(/\s+/g, ' ').toLowerCase();
-  const normalizedTranslation = translation.trim().toUpperCase();
   const resource = JSON.stringify([
-    normalizedQuery,
-    normalizedTranslation,
+    query.trim().replace(/\s+/g, ' ').toLowerCase(),
+    translation.trim().toUpperCase(),
     deepen ? 'deep' : 'answer',
   ]);
-  const buckets: Array<{
-    scope: 'ip' | 'resource';
-    options: TokenBucketOptions;
-  }> = [];
-
-  // IP comes first so changing query or mode cannot evade the network budget or
-  // allocate unbounded process-local resource buckets.
-  if (clientIp) {
-    buckets.push({
-      scope: 'ip',
-      options: {
-        key: `letsbible-ai-rate:v1:ip:${rateLimitIdentifier(clientIp)}`,
-        ...IP_BUCKET,
-        cost,
-      },
-    });
-  }
-  buckets.push({
-    scope: 'resource',
-    options: {
+  return charge(
+    'resource',
+    {
       key: `letsbible-ai-rate:v1:resource:${rateLimitIdentifier(resource)}`,
       ...RESOURCE_BUCKET,
-      cost,
+      cost: requestCost(deepen),
     },
-  });
+    consume,
+  );
+}
 
-  for (const bucket of buckets) {
-    const result = await consumeTokenBucketWithFallback(
-      bucket.options,
-      consume,
-    );
-    if (!result.allowed) {
-      return {
+const requestCost = (deepen: boolean) =>
+  deepen ? REQUEST_COST.deep : REQUEST_COST.answer;
+
+async function charge(
+  limitedBy: 'ip' | 'resource',
+  options: TokenBucketOptions,
+  consume: TokenBucketConsumer,
+): Promise<AnswerRateLimitDecision> {
+  const result = await consumeTokenBucketWithFallback(options, consume);
+  return result.allowed
+    ? { allowed: true }
+    : {
         allowed: false,
-        limitedBy: bucket.scope,
+        limitedBy,
         retryAfterSeconds: Math.max(1, result.retryAfterSeconds),
       };
-    }
-  }
-
-  return { allowed: true };
 }
 
 export function answerRateLimitResponse(

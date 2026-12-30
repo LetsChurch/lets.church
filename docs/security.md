@@ -144,6 +144,14 @@ procedures charge the limiter for every caller, and `trpcMaxBodyBytes`
 (`trpc/body-limits.ts`) caps their request bodies at 96 KiB and 1.25 MiB per
 batched call instead of the 129 MiB tRPC default.
 
+A budget that many clients share is different: charge it only when the cache has
+missed, or one client (or a popular question) can use it up and deny everyone an
+answer that is already cached. lets.bible's `/api/answer` charges the client's
+own bucket before anything else (`enforceAnswerClientLimit`), and the question's
+shared bucket after a cache miss and before the first model call
+(`enforceAnswerGenerationLimit`). Every miss is charged, so requests that miss
+together can't all generate.
+
 Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
 (`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6
 address for its /64, which one host usually holds whole and could otherwise

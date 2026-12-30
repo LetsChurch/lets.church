@@ -4,7 +4,8 @@ const {
   cacheGet,
   cacheSet,
   classifyScriptureAnswerable,
-  enforceAnswerRateLimit,
+  enforceAnswerClientLimit,
+  enforceAnswerGenerationLimit,
   expensiveModelImport,
   hybridSearchVerses,
   recollectionGate,
@@ -13,7 +14,8 @@ const {
   cacheGet: vi.fn(),
   cacheSet: vi.fn(),
   classifyScriptureAnswerable: vi.fn(),
-  enforceAnswerRateLimit: vi.fn(),
+  enforceAnswerClientLimit: vi.fn(),
+  enforceAnswerGenerationLimit: vi.fn(),
   expensiveModelImport: vi.fn(),
   hybridSearchVerses: vi.fn(),
   recollectionGate: vi.fn(),
@@ -29,7 +31,8 @@ vi.mock('@/util/rate-limit', () => ({
         'Retry-After': String(decision.retryAfterSeconds),
       },
     }),
-  enforceAnswerRateLimit,
+  enforceAnswerClientLimit,
+  enforceAnswerGenerationLimit,
 }));
 vi.mock('@/ai/model', () => {
   expensiveModelImport();
@@ -85,7 +88,8 @@ beforeEach(() => {
   cacheGet.mockReset().mockResolvedValue(null);
   cacheSet.mockReset().mockResolvedValue(undefined);
   classifyScriptureAnswerable.mockReset().mockResolvedValue(true);
-  enforceAnswerRateLimit.mockReset().mockResolvedValue({ allowed: true });
+  enforceAnswerClientLimit.mockReset().mockResolvedValue({ allowed: true });
+  enforceAnswerGenerationLimit.mockReset().mockResolvedValue({ allowed: true });
   expensiveModelImport.mockClear();
   hybridSearchVerses
     .mockReset()
@@ -107,7 +111,7 @@ describe('answer request boundary', () => {
     });
 
     expect(response.status).toBe(413);
-    expect(enforceAnswerRateLimit).not.toHaveBeenCalled();
+    expect(enforceAnswerClientLimit).not.toHaveBeenCalled();
     expect(expensiveModelImport).not.toHaveBeenCalled();
   });
 
@@ -123,7 +127,7 @@ describe('answer request boundary', () => {
     });
 
     expect(response.status).toBe(413);
-    expect(enforceAnswerRateLimit).not.toHaveBeenCalled();
+    expect(enforceAnswerClientLimit).not.toHaveBeenCalled();
     expect(expensiveModelImport).not.toHaveBeenCalled();
   });
 
@@ -136,13 +140,13 @@ describe('answer request boundary', () => {
     });
 
     expect(response.status).toBe(400);
-    expect(enforceAnswerRateLimit).not.toHaveBeenCalled();
+    expect(enforceAnswerClientLimit).not.toHaveBeenCalled();
   });
 
   it('rejects before cache, retrieval, or model imports', async () => {
-    enforceAnswerRateLimit.mockResolvedValueOnce({
+    enforceAnswerClientLimit.mockResolvedValueOnce({
       allowed: false,
-      limitedBy: 'resource',
+      limitedBy: 'ip',
       retryAfterSeconds: 13,
     });
     const response = await postHandler()({
@@ -160,6 +164,26 @@ describe('answer request boundary', () => {
     expect(expensiveModelImport).not.toHaveBeenCalled();
   });
 
+  it('answers 429 for a spent question before retrieval or a model call', async () => {
+    enforceAnswerGenerationLimit.mockResolvedValueOnce({
+      allowed: false,
+      limitedBy: 'resource',
+      retryAfterSeconds: 13,
+    });
+    const response = await postHandler()({
+      request: new Request('https://example.com/api/answer', {
+        method: 'POST',
+        body: JSON.stringify({ q: 'grace', translation: 'BSB' }),
+      }),
+    });
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('13');
+    expect(classifyScriptureAnswerable).not.toHaveBeenCalled();
+    expect(hybridSearchVerses).not.toHaveBeenCalled();
+    expect(streamText).not.toHaveBeenCalled();
+  });
+
   it('preserves the cached response shape for an allowed request', async () => {
     cacheGet.mockResolvedValueOnce(
       JSON.stringify({ answer: 'Cached answer', reasoning: null }),
@@ -173,6 +197,7 @@ describe('answer request boundary', () => {
 
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe('Cached answer');
+    expect(enforceAnswerGenerationLimit).not.toHaveBeenCalled();
     expect(streamText).not.toHaveBeenCalled();
   });
 
