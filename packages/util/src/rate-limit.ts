@@ -39,7 +39,10 @@ export function createMemoryTokenBucketStore(
         : 0;
       const available = Math.min(
         capacity,
-        (previous?.tokens ?? capacity) + elapsedSeconds * refillTokensPerSecond,
+        snapToWholeTokens(
+          (previous?.tokens ?? capacity) +
+            elapsedSeconds * refillTokensPerSecond,
+        ),
       );
       const allowed = available >= cost;
       // Clamp after spend/refund: a negative cost (refund) must not grow the
@@ -64,6 +67,20 @@ export function createMemoryTokenBucketStore(
       };
     },
   };
+}
+
+/**
+ * A balance that is whole to nine decimals is that whole token: refills summed
+ * as floats can come to 0.9999999999999998, which must still cover a
+ * cost of 1. A real shortfall is never that small (the slowest rate we use,
+ * one token an hour, refills 2.8e-7 of a token in a millisecond), so this only
+ * removes rounding error and never adds tokens. Costs are whole tokens, so no
+ * other balance needs it. The Valkey script in packages/web/src/util/cache.ts
+ * does the same.
+ */
+function snapToWholeTokens(tokens: number) {
+  const whole = Math.round(tokens);
+  return Math.round(tokens * 1e9) === whole * 1e9 ? whole : tokens;
 }
 
 /**

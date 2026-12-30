@@ -145,6 +145,38 @@ oracleProperty({
         }),
       },
     ],
+    // One token every 2 s refills over several charges to exactly one token,
+    // which summed as floats is 0.9999999999999998: the last charge fits.
+    fixed: [
+      {
+        name: 'refilled to exactly one token, 999 + 1000 + 1 ms',
+        history: {
+          capacity: 3,
+          secondsPerToken: 2,
+          clock: 'explicit',
+          charges: [
+            { waitMs: 0, cost: 1 },
+            { waitMs: 999, cost: 1 },
+            { waitMs: 1000, cost: 1 },
+            { waitMs: 1, cost: 1 },
+          ],
+        },
+      },
+      {
+        name: 'refilled to exactly one token, 999 + 1 + 1000 ms',
+        history: {
+          capacity: 3,
+          secondsPerToken: 2,
+          clock: 'explicit',
+          charges: [
+            { waitMs: 0, cost: 1 },
+            { waitMs: 999, cost: 1 },
+            { waitMs: 1, cost: 1 },
+            { waitMs: 1000, cost: 1 },
+          ],
+        },
+      },
+    ],
   },
   reached: (plan) => bucketModel(plan).states,
   model: bucketModel,

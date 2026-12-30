@@ -36,7 +36,12 @@ local values = redis.call('HMGET', KEYS[1], 'tokens', 'updated')
 local tokens = tonumber(values[1]) or capacity
 local updated = tonumber(values[2]) or now
 local elapsed = math.max(0, now - updated)
-tokens = math.min(capacity, tokens + ((elapsed / 1000) * refill))
+tokens = tokens + ((elapsed / 1000) * refill)
+-- Whole to nine decimals is a whole token plus floating-point noise, not a
+-- real shortfall (see snapToWholeTokens in packages/util/src/rate-limit.ts).
+local whole = math.floor(tokens + 0.5)
+if math.floor(tokens * 1e9 + 0.5) == whole * 1e9 then tokens = whole end
+tokens = math.min(capacity, tokens)
 
 local allowed = 0
 local retry = 0
