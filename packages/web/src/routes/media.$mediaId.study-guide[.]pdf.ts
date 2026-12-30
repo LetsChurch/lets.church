@@ -16,7 +16,7 @@ import {
   consumeTokenBucketWithFallback,
   rateLimitIdentifier,
 } from '@/util/rate-limit';
-import { getClientIpAddress } from '@/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@/util/request-ip';
 
 const moduleLogger = logger.child({
   module: 'routes/media/$mediaId/study-guide.pdf',
@@ -31,7 +31,7 @@ async function renderAllowed(headers: Headers): Promise<boolean> {
   const clientIp = getClientIpAddress(headers);
   if (!clientIp) return true;
   const { allowed } = await consumeTokenBucketWithFallback({
-    key: `study-guide-pdf:ip:${rateLimitIdentifier(clientIp)}`,
+    key: `study-guide-pdf:ip:${rateLimitIdentifier(clientNetwork(clientIp))}`,
     ...RENDER_BUCKET,
     cost: 1,
   });

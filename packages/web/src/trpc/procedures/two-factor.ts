@@ -12,12 +12,11 @@ import {
   twoFactorCodeSchema,
 } from '@/schemas/two-factor';
 import logger from '@/util/logger';
-import { clientNetwork } from '@/util/login-throttle';
 import {
   consumeTokenBucketWithFallback,
   rateLimitIdentifier,
 } from '@/util/rate-limit';
-import { getClientIpAddress } from '@/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@/util/request-ip';
 import {
   allowCodeAttempt,
   confirmTotp,

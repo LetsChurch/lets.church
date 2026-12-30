@@ -144,9 +144,12 @@ procedures charge the limiter for every caller, and `trpcMaxBodyBytes`
 (`trpc/body-limits.ts`) caps their request bodies at 96 KiB and 1.25 MiB per
 batched call instead of the 129 MiB tRPC default.
 
-Per-client limiters key on the trusted client IP. A caller may pass a finer
-`RateLimitSubject` (via `ctx.rateLimitSubject` → `clientBuckets`) only when it
-has **verified** that identity server-side, like the MCP endpoint's signed
+Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
+(`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6
+address for its /64, which one host usually holds whole and could otherwise
+rotate through. Never put a raw client IP in a bucket key. A caller may pass a
+finer `RateLimitSubject` (via `ctx.rateLimitSubject` → `clientBuckets`) only when
+it has **verified** that identity server-side, like the MCP endpoint's signed
 sessions — never from an unverified client-supplied value, which would let a
 client pick its own bucket. Subjects always stay under a shared per-IP ceiling.
 
@@ -635,7 +638,8 @@ rotating addresses), or when the request has no client IP. The server answers
 with `captchaRequired` and the form then shows hCaptcha; ordinary sign-ins
 skip it. A network is an IPv4 address or an IPv6 /64, so one host can't rotate
 through its addresses; an IPv4-mapped IPv6 address (`::ffff:192.0.2.1` or
-`::ffff:c000:201`) counts as its IPv4 address, however it is written. Each
+`::ffff:c000:201`) counts as its IPv4 address, however it is written
+(`clientNetwork`, shared by every per-IP limit, §6). Each
 attempt **reserves** its failure in every budget before the password is
 checked and gets it back if it signs in (or stops for a CAPTCHA), so a burst
 of concurrent guesses can't all see a full budget.

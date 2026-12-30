@@ -4,7 +4,7 @@ import {
   rateLimitIdentifier,
   type TokenBucketConsumer,
 } from '@/util/rate-limit';
-import { getClientIpAddress } from '@/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@/util/request-ip';
 
 import { normalizeEmail } from './normalize-email';
 
@@ -98,7 +98,7 @@ export async function enforcePublicActionRateLimit(
     buckets.push({
       scope: 'ip',
       options: {
-        key: `public-action-rate:v1:${kind}:ip:${rateLimitIdentifier(clientIp)}`,
+        key: `public-action-rate:v1:${kind}:ip:${rateLimitIdentifier(clientNetwork(clientIp))}`,
         ...BUCKETS[kind].ip,
         cost: 1,
       },
@@ -152,7 +152,7 @@ export async function enforceDonationStatusRateLimit(
       scope: 'ip',
       options: {
         key: `public-action-rate:v1:donation-status:ip:${rateLimitIdentifier(
-          clientIp,
+          clientNetwork(clientIp),
         )}`,
         ...DONATION_STATUS_BUCKETS.ip,
         cost: 1,

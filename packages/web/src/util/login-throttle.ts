@@ -1,11 +1,10 @@
-import { isIP } from 'node:net';
-
 import type { TokenBucketOptions } from '@/util/cache';
 import {
   consumeTokenBucketWithFallback,
   rateLimitIdentifier,
   type TokenBucketConsumer,
 } from '@/util/rate-limit';
+import { clientNetwork } from '@/util/request-ip';
 
 // Password sign-in is guarded in two layers:
 //
@@ -36,52 +35,6 @@ export const LOGIN_RATE_LIMIT_MESSAGE =
 
 const accountKey = (identifier: string) =>
   rateLimitIdentifier(identifier.trim().toLowerCase());
-
-/**
- * The network a client IP stands for: an IPv4 address itself (IPv4-mapped
- * IPv6 included), or an IPv6 address's /64, which one host usually holds
- * whole and could otherwise rotate through.
- */
-export function clientNetwork(clientIp: string): string {
-  const written = clientIp.trim().toLowerCase();
-  if (isIP(written) !== 6) return written;
-  // A zone id (`fe80::1%eth0`) names a local interface, not part of the
-  // address, and isIP accepts any text there, colons included.
-  const groups = ipv6Groups(written.split('%')[0]!);
-  // IPv4-mapped, written `::ffff:192.0.2.1` or `::ffff:c000:201`.
-  if (groups.slice(0, 5).every((g) => g === 0) && groups[5] === 0xffff) {
-    const [hi = 0, lo = 0] = groups.slice(6);
-    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
-  }
-  return `${groups
-    .slice(0, 4)
-    .map((g) => g.toString(16))
-    .join(':')}::/64`;
-}
-
-/**
- * The eight 16-bit groups of a valid IPv6 address. A dotted IPv4 tail
- * (`64:ff9b::192.0.2.1`) is the last two groups, so it is rewritten in hex
- * before `::` is expanded.
- */
-function ipv6Groups(ip: string): Array<number> {
-  const hex = ip.replace(
-    /(\d+)\.(\d+)\.(\d+)\.(\d+)$/,
-    (_, a: string, b: string, c: string, d: string) =>
-      `${((+a << 8) | +b).toString(16)}:${((+c << 8) | +d).toString(16)}`,
-  );
-  const [head = '', tail = ''] = hex.split('::');
-  const left = head ? head.split(':') : [];
-  const right = tail ? tail.split(':') : [];
-  const parts = hex.includes('::')
-    ? [
-        ...left,
-        ...Array<string>(8 - left.length - right.length).fill('0'),
-        ...right,
-      ]
-    : left;
-  return parts.map((g) => parseInt(g, 16));
-}
 
 type Shape = Pick<TokenBucketOptions, 'capacity' | 'refillTokensPerSecond'>;
 type Bucket = { key: string } & Shape;

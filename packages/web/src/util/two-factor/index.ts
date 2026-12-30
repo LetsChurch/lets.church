@@ -15,12 +15,11 @@ import * as OTPAuth from 'otpauth';
 import type { TokenBucketOptions } from '@/util/cache';
 import { createSessionJwt } from '@/util/jwt';
 import logger from '@/util/logger';
-import { clientNetwork } from '@/util/login-throttle';
 import {
   consumeTokenBucketWithFallback,
   rateLimitIdentifier,
 } from '@/util/rate-limit';
-import { getClientIpAddress } from '@/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@/util/request-ip';
 import { SESSION_COOKIE, sessionCookieOptions } from '@/util/session-cookie';
 
 import {

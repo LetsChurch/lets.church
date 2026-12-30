@@ -3,7 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/util/cache', () => ({ cacheConsumeTokenBucket: async () => null }));
 
 import {
-  clientNetwork,
   gateLoginAttempt,
   type LoginGate,
   loginNeedsCaptcha,
@@ -147,18 +146,5 @@ describe('login throttle', () => {
     }
     const gate = await gateLoginAttempt('alice', '192.0.2.1', consume);
     expect(gate.allowed && gate.captchaRequired).toBe(true);
-  });
-});
-
-describe('clientNetwork', () => {
-  it.each([
-    ['203.0.113.7', '203.0.113.7'],
-    ['::ffff:203.0.113.7', '203.0.113.7'],
-    ['2001:db8:1:2::10', '2001:db8:1:2::/64'],
-    ['2001:0DB8:0001:0002:abcd:0:0:99', '2001:db8:1:2::/64'],
-    ['2001:db8::1', '2001:db8:0:0::/64'],
-    ['::1', '0:0:0:0::/64'],
-  ])('%s → %s', (ip, network) => {
-    expect(clientNetwork(ip)).toBe(network);
   });
 });

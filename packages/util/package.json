@@ -27,7 +27,7 @@
     "fix": "oxfmt && oxlint --fix",
     "fix!": "oxfmt && oxlint --fix-dangerously",
     "test": "vitest run",
-    "test:oracles": "oracle-gaps --package . --source src/rate-limit.ts --seed 20261221"
+    "test:oracles": "oracle-gaps --package . --source src/rate-limit.ts --seed 20261221 && oracle-gaps --package . --source src/request-ip.ts --seed 20261221"
   },
   "dependencies": {
     "@ai-sdk/otel": "^1.0.66",

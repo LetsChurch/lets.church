@@ -27,7 +27,7 @@ import {
   consumeTokenBucketWithFallback,
   rateLimitIdentifier,
 } from '@/util/rate-limit';
-import { getClientIpAddress } from '@/util/request-ip';
+import { clientNetwork, getClientIpAddress } from '@/util/request-ip';
 
 import { apiScopesFromOAuthScope, isApiScope, type ApiScope } from './scopes';
 
@@ -179,7 +179,7 @@ export async function authenticateApiRequest(
     const clientIp = getClientIpAddress(request.headers);
     if (clientIp) {
       const failures = await consumeTokenBucketWithFallback({
-        key: `api-auth-failure:ip:${rateLimitIdentifier(clientIp)}`,
+        key: `api-auth-failure:ip:${rateLimitIdentifier(clientNetwork(clientIp))}`,
         cost: 1,
         ...FAILED_AUTH_BUCKET,
       });

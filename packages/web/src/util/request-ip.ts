@@ -1,1 +1,1 @@
-export { getClientIpAddress } from '@letschurch/util/request-ip';
+export { clientNetwork, getClientIpAddress } from '@letschurch/util/request-ip';

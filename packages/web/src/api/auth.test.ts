@@ -149,6 +149,15 @@ describe('authenticateApiRequest with an API key', () => {
     expect(buckets()).toEqual(['api-auth-failure:ip']);
   });
 
+  it('counts failures from an IPv6 client by its /64', async () => {
+    const failed = request(`Bearer ${KEY}`);
+    failed.headers.set('x-real-ip', '2001:db8:1:2:aaaa:bbbb:cccc:dddd');
+    await rejection(authenticateApiRequest(failed, new Headers()));
+    expect(mocks.consume.mock.calls[0]?.[0].key).toBe(
+      `api-auth-failure:ip:hashed(${'2001:db8:1:2::/64'.length})`,
+    );
+  });
+
   it('answers 429 with Retry-After once failures are exhausted', async () => {
     mocks.consume.mockResolvedValue({
       allowed: false,

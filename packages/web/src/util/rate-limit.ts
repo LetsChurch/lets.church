@@ -7,6 +7,7 @@ import {
 } from '@letschurch/util/rate-limit';
 
 import { cacheConsumeTokenBucket } from './cache';
+import { clientNetwork } from './request-ip';
 
 export {
   createMemoryTokenBucketStore,
@@ -49,7 +50,8 @@ export type ClientBucket = {
 
 /**
  * Per-client token buckets for one request, in the order they should be
- * consumed. The IP (or shared-IP ceiling) bucket comes first so a flood of
+ * consumed. An IPv6 client counts as its /64 (`clientNetwork`). The IP (or
+ * shared-IP ceiling) bucket comes first so a flood of
  * fresh subjects from one network is cut off before it allocates subject
  * buckets.
  */
@@ -68,7 +70,7 @@ export function clientBuckets({
 }): Array<ClientBucket> {
   const buckets: Array<ClientBucket> = [];
   if (clientIp) {
-    const ip = rateLimitIdentifier(clientIp);
+    const ip = rateLimitIdentifier(clientNetwork(clientIp));
     buckets.push(
       subject
         ? {
