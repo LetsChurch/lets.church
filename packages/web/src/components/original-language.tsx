@@ -3,7 +3,6 @@ import type {
   OriginalLanguage,
   OriginalPassage,
 } from '@letschurch/util/original-words';
-import { useStore } from '@nanostores/react';
 import {
   createContext,
   Fragment,
@@ -13,7 +12,7 @@ import {
   useState,
 } from 'react';
 
-import { $currentTime } from '@/stores/player';
+import { usePlaybackPosition } from '@/stores/player';
 import { cn } from '@/util/cn';
 import { originalWordTimes } from '@/util/original-word-times';
 
@@ -146,7 +145,6 @@ function PlayingPassage({
   passage: OriginalPassage;
   heard: readonly HeardWord[];
 }) {
-  const time = useStore($currentTime);
   const parts = text.split(' ');
   const starts = useMemo(
     () =>
@@ -158,9 +156,11 @@ function PlayingPassage({
   );
   // Without a time for each word, all of it.
   const isTimed = parts.length === starts.length;
-  const current = Math.max(
-    0,
-    starts.findLastIndex((start) => start <= time),
+  const current = usePlaybackPosition((time) =>
+    Math.max(
+      0,
+      starts.findLastIndex((start) => start <= time),
+    ),
   );
   return (isTimed ? parts : [text]).map((part, i) => (
     // oxlint-disable-next-line react/no-array-index-key -- a word can come twice; the list never changes

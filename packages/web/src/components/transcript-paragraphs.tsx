@@ -6,7 +6,6 @@ import {
   searchTerms,
 } from '@letschurch/util/original-words';
 import { keywordKey } from '@letschurch/util/singularize';
-import { useStore } from '@nanostores/react';
 import {
   IconBible,
   IconCheck,
@@ -40,7 +39,7 @@ import {
   OriginalPhrase,
 } from '@/components/original-language';
 import { useCopied } from '@/hooks/use-copied';
-import { $currentTime, seekTo } from '@/stores/player';
+import { seekTo, usePlaybackPosition } from '@/stores/player';
 import {
   countShown,
   findRepeats,
@@ -1082,7 +1081,6 @@ export function TranscriptParagraphs({
   isTranscriptProcessing = false,
   highlightQuery,
 }: Props) {
-  const currentTime = useStore($currentTime);
   const containerRef = useRef<HTMLDivElement>(null);
 
   const indexed = useMemo(() => indexParagraphs(paragraphs), [paragraphs]);
@@ -1113,17 +1111,12 @@ export function TranscriptParagraphs({
     return arr;
   }, [paragraphs]);
 
-  const active = useMemo(() => {
-    if (flat.length === 0) return { paragraphIndex: -1, wordIndex: -1 };
-    // currentTime and word starts are both in seconds.
-    let i = bSearch(flat, currentTime, (w, ct) => w.start - ct);
-    if (i < 0) i = -i - 2; // last word whose start <= currentTime
-    if (i < 0) return { paragraphIndex: -1, wordIndex: -1 };
-    return {
-      paragraphIndex: flat[i]?.paragraphIndex ?? -1,
-      wordIndex: flat[i]?.wordIndex ?? -1,
-    };
-  }, [flat, currentTime]);
+  const activeIndex = usePlaybackPosition((time) => {
+    // The time and word starts are both in seconds.
+    const i = bSearch(flat, time, (w, t) => w.start - t);
+    return i < 0 ? -i - 2 : i; // last word whose start <= time, or -1
+  });
+  const active = flat[activeIndex] ?? { paragraphIndex: -1, wordIndex: -1 };
 
   // Auto-scroll the active paragraph into view when it changes.
   // Skipped in search mode (`highlightPattern` set) — the user is

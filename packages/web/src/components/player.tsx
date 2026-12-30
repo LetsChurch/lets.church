@@ -51,7 +51,7 @@ import {
   VolumeIcon,
 } from '@/components/player-icons';
 import { WaveformBackground } from '@/components/waveform-background';
-import { $currentTime, $setPlayAt } from '@/stores/player';
+import { $currentTime, $frameTime, $setPlayAt } from '@/stores/player';
 import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
@@ -565,6 +565,29 @@ export function Player({
     tracker,
     hasSource,
   ]);
+
+  // `timeupdate` comes only about four times a second, which skips short words
+  // in the transcript, so follow the time on every frame while playing.
+  useEffect(() => {
+    const videoElement = videoRef.current;
+    if (!videoElement || !hasSource) return;
+    let frame = 0;
+    const follow = () => {
+      if (videoElement.paused) return;
+      $frameTime.set(videoElement.currentTime);
+      frame = requestAnimationFrame(follow);
+    };
+    const start = () => {
+      cancelAnimationFrame(frame);
+      follow();
+    };
+    start();
+    videoElement.addEventListener('playing', start);
+    return () => {
+      cancelAnimationFrame(frame);
+      videoElement.removeEventListener('playing', start);
+    };
+  }, [hasSource]);
 
   // Track playback start and streaming resolution in PostHog
   useEffect(() => {
