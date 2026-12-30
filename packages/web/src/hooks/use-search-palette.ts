@@ -20,6 +20,11 @@ export type PaletteFacetGroup = {
 };
 
 export type PaletteSuggestions = {
+  /**
+   * The query these results are for, or null while the previous query's results
+   * stand in for it.
+   */
+  query: string | null;
   /** Left-column title suggestions. */
   titles: string[];
   /** Right-column facet groups, already relevance-ordered. */
@@ -27,6 +32,7 @@ export type PaletteSuggestions = {
 };
 
 const EMPTY: PaletteSuggestions = {
+  query: null,
   titles: [],
   facetGroups: [],
 };
@@ -45,12 +51,14 @@ export function useSearchPalette(
   const trpc = useTRPC();
   const [debounced] = useDebounce(query.trim(), 150);
 
-  const { data } = useQuery({
+  const { data, isPlaceholderData } = useQuery({
     ...trpc.search.suggest.queryOptions({ q: debounced }),
     enabled: enabled && debounced.length > 0,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });
 
-  return data ?? EMPTY;
+  return data
+    ? { ...data, query: isPlaceholderData ? null : debounced }
+    : EMPTY;
 }

@@ -259,7 +259,7 @@ export default function SearchBar({
       .slice(0, 5)
       .map((r) => r.label);
   const aiSuggestions = useQuerySuggestions(
-    inputValue,
+    palette.query,
     {
       channels: facetLabels('channels'),
       speakers: facetLabels('speakers'),

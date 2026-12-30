@@ -94,7 +94,8 @@ one is untrusted, and allow-list the ones with known values, like lets.bible's
 `translation` (`TRANSLATION_IDS`).
 
 Put every input that shapes the result in the key, too, including one that is
-only a hint, such as the `question` that frames a search answer. A client can send any value for it, and
+only a hint, such as the `context` that grounds search suggestions or the
+`question` that frames a search answer. A client can send any value for it, and
 would otherwise choose what everyone else gets for the same query. If an input
 is only sometimes used, key on what was used, so requests still share entries.
 

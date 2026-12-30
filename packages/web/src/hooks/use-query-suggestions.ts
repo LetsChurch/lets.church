@@ -1,5 +1,4 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useDebounce } from 'use-debounce';
 
 import { useTRPC } from '@/trpc/react';
 
@@ -15,20 +14,21 @@ export type QuerySuggestContext = {
 };
 
 /**
- * Debounced, grounded "Grok-style" query suggestions for the palette's left
- * column (gpt-6-luna via `search.suggestQueries`). Fired on the same 150ms
- * cadence as the palette but as a separate, non-blocking query so the OS
- * suggestions render instantly and these fill in a beat later. Only fires once
+ * Grounded "Grok-style" query suggestions for the palette's left column
+ * (gpt-6-luna via `search.suggestQueries`). A separate, non-blocking query so the
+ * OS suggestions render instantly and these fill in a beat later. `query` is the
+ * one `context` was found for (`PaletteSuggestions.query`), null while the
+ * palette is still loading: a query sent with the previous one's context would
+ * be generated, and cached, for nothing. Only fires once
  * there's grounding context, so we never spend an LLM call on a query the corpus
  * has nothing for. Best-effort: errors resolve to an empty list upstream.
  */
 export function useQuerySuggestions(
-  query: string,
+  query: string | null,
   context: QuerySuggestContext,
   enabled: boolean,
 ): string[] {
   const trpc = useTRPC();
-  const [debounced] = useDebounce(query.trim(), 150);
 
   const hasContext = Boolean(
     context.titles?.length ||
@@ -38,8 +38,8 @@ export function useQuerySuggestions(
   );
 
   const { data } = useQuery({
-    ...trpc.search.suggestQueries.queryOptions({ q: debounced, context }),
-    enabled: enabled && debounced.length > 0 && hasContext,
+    ...trpc.search.suggestQueries.queryOptions({ q: query ?? '', context }),
+    enabled: enabled && Boolean(query) && hasContext,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
   });

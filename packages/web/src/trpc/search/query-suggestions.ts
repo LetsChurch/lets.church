@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { createChatCompletionTracked } from '@letschurch/temporal/util/llm';
 import { z } from 'zod';
 
@@ -80,8 +82,9 @@ function contextBlock(ctx: SuggestContext): string {
 /**
  * Generate grounded, Grok-style search suggestions for the command palette's
  * left column with gpt-6-luna. Best-effort: any model/parse error resolves to
- * an empty list so the palette never breaks. Cached by model + query (the corpus
- * context is a deterministic function of the query, so it isn't part of the key).
+ * an empty list so the palette never breaks. Cached by model + query + context:
+ * the context comes from the client, so without it in the key anyone could plant
+ * suggestions for a query. Visitors who see the same results share an entry.
  * The LLM call is recorded in `llm_call` (activity `searchQuerySuggestions`).
  * `beforeGenerate` is awaited on a cache miss, before the model call; if it
  * throws, so does this.
@@ -94,7 +97,10 @@ export async function generateQuerySuggestions(
   const trimmed = query.trim();
   if (!trimmed) return [];
 
-  const cacheKey = `search-suggest:v1:${OPENROUTER_SEARCH_SUGGEST_MODEL}:${trimmed}`;
+  const corpusContext = contextBlock(context);
+  // Hashed, as it can run to 5 kB.
+  const contextHash = createHash('sha256').update(corpusContext).digest('hex');
+  const cacheKey = `search-suggest:v2:${OPENROUTER_SEARCH_SUGGEST_MODEL}:${JSON.stringify([contextHash, trimmed])}`;
   const cached = await cacheGetJson<string[]>(cacheKey);
   if (cached) return cached;
   await beforeGenerate?.();
@@ -106,7 +112,7 @@ export async function generateQuerySuggestions(
         { role: 'system', content: systemPrompt() },
         {
           role: 'user',
-          content: `Partial query: ${trimmed}\n\nCorpus context:\n${contextBlock(context)}`,
+          content: `Partial query: ${trimmed}\n\nCorpus context:\n${corpusContext}`,
         },
       ],
       response_format: {
