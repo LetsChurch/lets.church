@@ -13,18 +13,21 @@ the transcribe worker's four steps:
 
 | Step                              | With Transcribe 2                                                                                                                                                             |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| faster-whisper `large-v2`         | Transcribe 2, told the language                                                                                                                                               |
+| faster-whisper `large-v2`         | Transcribe 2, given the language a small Whisper detects                                                                                                                      |
 | wav2vec2 alignment                | Gone: Transcribe 2 times the words itself, in every language it supports                                                                                                      |
 | titanet diarization               | Kept: Transcribe 2 doesn't identify speakers. Voices now have to be a little closer to count as one speaker, with either model (`DIARIZATION_DISTANCE_THRESHOLD`, 0.8 to 0.7) |
 | wtpsplit sentences and paragraphs | In de, en, fr and it: [other steps](#punctuation). Otherwise unchanged                                                                                                        |
 
-Transcribe 2 has to be told the language, so a small multilingual Whisper
-(`small`, pinned in `cohere_transcribe_2/model.json`) detects it first, by a vote over
-the first five 30-second windows of speech. It stays on the GPU. The large
-Whisper loads only to transcribe what Transcribe 2 can't, and then detects the
-language again itself, because it's better at it. We accept ar, de, el, en, es,
-fr, it, ko, nl, pl, pt and vi. The model also knows ja and zh, but times them by
-character, and our transcripts join words with spaces.
+Transcribe 2 can detect the language itself (`language=None`), but doesn't report which
+one it heard. We need to know: uploads in a language it doesn't support, such as Swedish
+or Hebrew, go to the large Whisper, and later steps (punctuation, translation, search)
+depend on it. So a small multilingual Whisper (`small`, pinned in
+`cohere_transcribe_2/model.json`) detects it first, by a vote over the first five
+30-second windows of speech, and we pass Transcribe 2 the result. The small Whisper stays
+on the GPU. The large Whisper loads only to transcribe what Transcribe 2 can't, and then
+detects the language again itself, because it's better at it. We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt
+and vi. The model also knows ja and zh, but times them by character, and our transcripts
+join words with spaces.
 
 ## Skipped speech
 
