@@ -156,7 +156,9 @@ answer that is already cached. lets.bible's `/api/answer` charges the client's
 own bucket before anything else (`enforceAnswerClientLimit`), and the question's
 shared bucket after a cache miss and before the first model call
 (`enforceAnswerGenerationLimit`). Every miss is charged, so requests that miss
-together can't all generate.
+together can't all generate. A visitor who leaves mid-answer gets no refund, or
+starting and dropping answers would be free; the answer is finished and cached
+instead, so the spend isn't wasted.
 
 Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
 (`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6

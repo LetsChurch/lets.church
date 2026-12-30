@@ -253,7 +253,9 @@ In scope (everything implemented to date):
   **`docs/letsbible-adversarial-qa.md`** (68/68 clean on gpt-5.6-luna). The
   endpoint is unauthenticated + expensive, so every request is rate limited per
   client (IPv4 address or IPv6 /64) and new answers per question; cached answers
-  don't count against the question (LB-AI-17 to LB-AI-19). A spend cap is a documented follow-up — see
+  don't count against the question (LB-AI-17 to LB-AI-19). An answer is
+  finished and cached even if the visitor leaves, and only a complete one is
+  cached (LB-AI-22, LB-AI-23). A spend cap is a documented follow-up — see
   `docs/search-answer-abuse-mitigation.md`.
 - Compare translations: side-by-side verse-aligned view (`/compare/$book/$chapter`),
   launched from the **version picker** (a Compare button on each non-current
@@ -1159,6 +1161,8 @@ non-empty `<Results>` branch, so a truly empty result set shows no AI card
 | LB-AI-19 [Unit: `src/routes/api/-answer-limits.test.ts`, `src/util/rate-limit.test.ts`] | A cached question, asked 12 times in a row from 12 addresses in one IPv6 /64, then from the next /64 | The first 10 return 200 and the other two **429** with `Retry-After: 16`: a /64 is one client. The next /64 gets 200. |
 | LB-AI-20 [Unit: `src/routes/api/-answer.test.ts`] | POST `{"q":"grace","translation":"NIV"}` to `/api/answer`; repeat with `bsb`, an empty string and `BSB:What does John 3` | Each returns **400** "Invalid request body" and spends no rate limit budget. `BSB`, `MSB`, `KJV`, `WEB` and no translation at all are accepted. |
 | LB-AI-21 [Unit: `src/routes/api/-answer.test.ts`] | POST `{"q":"16 mean?","translation":"BSB:What does John 3"}`, then ask `What does John 3:16 mean?` in BSB. Then ask `deepen:love is patient`, and click **"Find the verse"** on `love is patient` | Each question gets its own answer: no request can fill another one's cache entry (`letsbible-answer:v3:…:["BSB","auto","…"]`). |
+| LB-AI-22 [Unit: `src/routes/api/-answer-disconnect.test.ts`] | Ask a question with **no cached answer** and leave (close the tab, or search for something else) while the answer streams. Wait for it to finish, then ask it again. Do this for a topical question and a verse-finder one | The server finishes the answer anyway and caches the whole of it, so the second visit shows it at once with no new model call. The first request still counts against the question's budget. |
+| LB-AI-23 [Unit: `src/routes/api/-answer-disconnect.test.ts`] | An answer that stops early: the provider fails or drops the connection, or the answer hits a token limit, the verse-finder's 10 steps or its 2-minute deadline | The visitor sees what arrived, but it is **not cached**: asking again generates a new answer. |
 
 ---
 

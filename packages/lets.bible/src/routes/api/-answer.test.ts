@@ -203,6 +203,7 @@ describe('answer request boundary', () => {
 
   it('preserves the uncached streaming response shape for an allowed request', async () => {
     streamText.mockReturnValueOnce({
+      finishReason: Promise.resolve('stop'),
       textStream: (async function* () {
         yield 'Faith';
         yield ' answer';
@@ -243,6 +244,7 @@ describe('answer cache keys', () => {
       cache.set(key, value);
     });
     streamText.mockImplementation(() => ({
+      finishReason: Promise.resolve('stop'),
       textStream: (async function* () {
         yield 'The real answer';
       })(),

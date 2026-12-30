@@ -71,6 +71,7 @@ describe('answer limits', () => {
     cache.clear();
     lookup.mockReset().mockResolvedValue(undefined);
     streamText.mockReset().mockImplementation(() => ({
+      finishReason: Promise.resolve('stop'),
       textStream: (async function* () {
         yield 'An answer';
       })(),
@@ -93,6 +94,7 @@ describe('answer limits', () => {
     const saved = new Map(cache);
     cache.clear();
     streamText.mockImplementation(() => ({
+      finishReason: Promise.resolve('stop'),
       textStream: (async function* () {})(),
     }));
     for (let i = 2; i <= 8; i++) await ask(`192.0.2.${i}`, q);

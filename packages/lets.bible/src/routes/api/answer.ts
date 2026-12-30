@@ -129,6 +129,35 @@ function describeToolResult(toolName: string, output: unknown): string {
   }
 }
 
+type SavedAnswer = { answer: string; reasoning: string | null };
+
+/**
+ * Stream what `generate` sends, then `save` the answer it returns (null for one
+ * that isn't complete). A visitor who leaves doesn't stop it: the question has
+ * already been paid for, so the answer is finished and saved for the next one.
+ */
+function streamAnswer(
+  generate: (send: (text: string) => void) => Promise<SavedAnswer | null>,
+  save: (answer: SavedAnswer) => Promise<void>,
+): Response {
+  const encoder = new TextEncoder();
+  // Enqueueing to or closing a stream the visitor cancelled throws.
+  let open = true;
+  const body = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const answer = await generate((text) => {
+        if (open) controller.enqueue(encoder.encode(text));
+      });
+      if (open) controller.close();
+      if (answer?.answer.trim()) await save(answer);
+    },
+    cancel() {
+      open = false;
+    },
+  });
+  return new Response(body, { headers: STREAM_HEADERS });
+}
+
 export const Route = createFileRoute('/api/answer')({
   component: () => null,
   server: {
@@ -255,6 +284,9 @@ export const Route = createFileRoute('/api/answer')({
           [parsed.translation, parsed.deepen ? 'deepen' : 'auto', parsed.q],
         )}`;
 
+        const saveAnswer = (answer: SavedAnswer) =>
+          cacheSet(cacheKey, JSON.stringify(answer), ANSWER_CACHE_TTL_SECONDS);
+
         const cached = await cacheGet(cacheKey);
         if (cached) {
           try {
@@ -330,108 +362,93 @@ They are currently reading the ${parsed.translation} translation. Find the actua
               generationDone = true;
             });
 
-          const digStream = new ReadableStream<Uint8Array>({
-            async start(controller) {
-              let answerText = '';
-              let reasoningText = '';
-              const emitReasoning = (line: string) => {
-                reasoningText += (reasoningText ? '\n' : '') + line;
-                controller.enqueue(
-                  encoder.encode(channelChunk('r', `${line}\n`)),
-                );
-              };
-              const deadline = Date.now() + 120_000;
-              const idle = (ms: number) =>
-                new Promise<'idle'>((resolve) => {
-                  setTimeout(() => resolve('idle'), ms);
-                });
-              // Route one fullStream part to its channel. Shared by the main
-              // loop and the final drain so the last delta is handled identically.
-              const handlePart = (
-                part: NonNullable<
-                  Awaited<ReturnType<typeof reader.read>>['value']
-                >,
-              ) => {
-                switch (part.type) {
-                  case 'tool-call':
-                    emitReasoning(describeToolCall(part.toolName, part.input));
-                    break;
-                  case 'tool-result':
-                    emitReasoning(
-                      describeToolResult(part.toolName, part.output),
-                    );
-                    break;
-                  case 'reasoning-delta':
-                    reasoningText += part.text;
-                    controller.enqueue(
-                      encoder.encode(channelChunk('r', part.text)),
-                    );
-                    break;
-                  case 'text-delta':
-                    answerText += part.text;
-                    controller.enqueue(
-                      encoder.encode(channelChunk('a', part.text)),
-                    );
-                    break;
-                  case 'error':
-                    console.warn(
-                      'lets.bible dig fullStream error part:',
-                      String(part.error),
-                    );
-                    break;
-                  default:
-                    break;
-                }
-              };
-              let pending = reader.read();
-              try {
-                while (true) {
-                  const res = await Promise.race([pending, idle(1_000)]);
-                  if (res === 'idle') {
-                    if (generationDone || Date.now() > deadline) break;
-                    continue;
-                  }
-                  if (res.done) break;
-                  handlePart(res.value);
-                  pending = reader.read();
-                }
-                // Final bounded drain: `finishReason` (→ generationDone) can
-                // resolve alongside the last delta still held in `pending`;
-                // without this that delta is dropped from BOTH the stream and the
-                // cached answer, truncating it. Keep reusing the same `pending`
-                // so no in-flight chunk is discarded.
-                const drainDeadline = Date.now() + 2_000;
-                while (Date.now() <= drainDeadline) {
-                  const res = await Promise.race([pending, idle(200)]);
-                  if (res === 'idle' || res.done) break;
-                  handlePart(res.value);
-                  pending = reader.read();
-                }
-              } catch (err) {
-                console.warn(
-                  'lets.bible dig stream read error (closing with partial):',
-                  err instanceof Error ? err.message : String(err),
-                );
+          return streamAnswer(async (send) => {
+            let answerText = '';
+            let reasoningText = '';
+            // Set by the last part, so only once every delta has been read.
+            let complete = false;
+            const emitReasoning = (line: string) => {
+              reasoningText += (reasoningText ? '\n' : '') + line;
+              send(channelChunk('r', `${line}\n`));
+            };
+            const deadline = Date.now() + 120_000;
+            const idle = (ms: number) =>
+              new Promise<'idle'>((resolve) => {
+                setTimeout(() => resolve('idle'), ms);
+              });
+            // Route one fullStream part to its channel. Shared by the main
+            // loop and the final drain so the last delta is handled identically.
+            const handlePart = (
+              part: NonNullable<
+                Awaited<ReturnType<typeof reader.read>>['value']
+              >,
+            ) => {
+              switch (part.type) {
+                case 'tool-call':
+                  emitReasoning(describeToolCall(part.toolName, part.input));
+                  break;
+                case 'tool-result':
+                  emitReasoning(describeToolResult(part.toolName, part.output));
+                  break;
+                case 'reasoning-delta':
+                  reasoningText += part.text;
+                  send(channelChunk('r', part.text));
+                  break;
+                case 'text-delta':
+                  answerText += part.text;
+                  send(channelChunk('a', part.text));
+                  break;
+                case 'finish':
+                  // Anything else stopped early: the token or step limit, a
+                  // filter, an error.
+                  complete = part.finishReason === 'stop';
+                  break;
+                case 'error':
+                  console.warn(
+                    'lets.bible dig fullStream error part:',
+                    String(part.error),
+                  );
+                  break;
+                default:
+                  break;
               }
-              controller.close();
-              void reader.cancel();
-              if (answerText.trim().length > 0) {
-                await cacheSet(
-                  cacheKey,
-                  JSON.stringify({
-                    answer: answerText,
-                    reasoning: reasoningText || null,
-                  }),
-                  ANSWER_CACHE_TTL_SECONDS,
-                );
+            };
+            let pending = reader.read();
+            try {
+              while (true) {
+                const res = await Promise.race([pending, idle(1_000)]);
+                if (res === 'idle') {
+                  if (generationDone || Date.now() > deadline) break;
+                  continue;
+                }
+                if (res.done) break;
+                handlePart(res.value);
+                pending = reader.read();
               }
-            },
-            cancel() {
-              void reader.cancel();
-            },
-          });
-
-          return new Response(digStream, { headers: STREAM_HEADERS });
+              // Final bounded drain: `finishReason` (→ generationDone) can
+              // resolve alongside the last delta still held in `pending`;
+              // without this that delta is dropped from BOTH the stream and the
+              // cached answer, truncating it. Keep reusing the same `pending`
+              // so no in-flight chunk is discarded.
+              const drainDeadline = Date.now() + 2_000;
+              while (Date.now() <= drainDeadline) {
+                const res = await Promise.race([pending, idle(200)]);
+                if (res === 'idle' || res.done) break;
+                handlePart(res.value);
+                pending = reader.read();
+              }
+            } catch (err) {
+              console.warn(
+                'lets.bible dig stream read error (closing with partial):',
+                err instanceof Error ? err.message : String(err),
+              );
+            }
+            // Rejects if the stream broke, which is already logged.
+            void reader.cancel().catch(() => {});
+            return complete
+              ? { answer: answerText, reasoning: reasoningText || null }
+              : null;
+          }, saveAnswer);
         }
 
         // ================= CHEAP PATH (topical) =================
@@ -443,11 +460,7 @@ They are currently reading the ${parsed.translation} translation. Find the actua
         );
         if (!answerable) {
           const message = "That's outside what I can help with here.";
-          await cacheSet(
-            cacheKey,
-            JSON.stringify({ answer: message, reasoning: null }),
-            ANSWER_CACHE_TTL_SECONDS,
-          );
+          await saveAnswer({ answer: message, reasoning: null });
           return new Response(message, { headers: STREAM_HEADERS });
         }
 
@@ -463,11 +476,7 @@ They are currently reading the ${parsed.translation} translation. Find the actua
         if (hits.length === 0) {
           const message =
             "I couldn't find anything in Scripture matching that. Try a different wording or a specific reference.";
-          await cacheSet(
-            cacheKey,
-            JSON.stringify({ answer: message, reasoning: null }),
-            ANSWER_CACHE_TTL_SECONDS,
-          );
+          await saveAnswer({ answer: message, reasoning: null });
           return new Response(message, { headers: STREAM_HEADERS });
         }
 
@@ -488,34 +497,27 @@ They are currently reading the ${parsed.translation} translation. Find the actua
           },
         });
 
-        // Tee the stream: forward tokens as they arrive AND accumulate the full
-        // text to cache once generation completes.
-        const stream = new ReadableStream<Uint8Array>({
-          async start(controller) {
-            let full = '';
-            try {
-              for await (const chunk of result.textStream) {
-                full += chunk;
-                controller.enqueue(encoder.encode(chunk));
-              }
-            } catch (err) {
-              console.error(
-                'lets.bible answer stream error:',
-                err instanceof Error ? err.message : String(err),
-              );
+        // Forward tokens as they arrive and collect the full text to save.
+        return streamAnswer(async (send) => {
+          let full = '';
+          try {
+            for await (const chunk of result.textStream) {
+              full += chunk;
+              send(chunk);
             }
-            controller.close();
-            if (full.trim().length > 0) {
-              await cacheSet(
-                cacheKey,
-                JSON.stringify({ answer: full, reasoning: null }),
-                ANSWER_CACHE_TTL_SECONDS,
-              );
-            }
-          },
-        });
-
-        return new Response(stream, { headers: STREAM_HEADERS });
+            // `textStream` just ends on a provider error or the token limit.
+            // Only 'stop' means the whole answer is here.
+            return (await result.finishReason) === 'stop'
+              ? { answer: full, reasoning: null }
+              : null;
+          } catch (err) {
+            console.error(
+              'lets.bible answer stream error:',
+              err instanceof Error ? err.message : String(err),
+            );
+            return null;
+          }
+        }, saveAnswer);
       },
     },
   },
