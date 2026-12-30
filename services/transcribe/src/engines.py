@@ -117,6 +117,12 @@ MAX_LATIN_IN_OTHER_SCRIPT = 0.4
 MAX_LOOPED_SHARE = 0.05
 
 
+# Raise it when what's done about a loop changes, so that words with one in them are
+# checked again. The first version, which wrote `loopsChecked`, kept a loop when
+# Whisper was stuck too.
+LOOP_CHECK = 2
+
+
 def looped_share(tokens: list[str]) -> float:
     """The share of tokens inside a loop."""
     looped = sum(after - first for first, after, _ in repeats(tokens))
@@ -192,8 +198,8 @@ def build_words_record(
         "languageClips": language_clips or [],
         # False when listening to the holes failed, so another run tries again.
         "holesFilled": holes_filled,
-        # The same for the loops. Missing from records made before they were.
-        "loopsChecked": loops_checked,
+        # The same for the loops, with which version of the check.
+        "loopCheck": LOOP_CHECK if loops_checked else None,
         "duration": duration,
         # Kept with the words, so a later run that reuses them still reports
         # how long they took and on what.
@@ -226,7 +232,7 @@ def reusable_words(record: Any, language: str | None) -> bool:
             else record.get("language") == language
         )
         and isinstance(record.get("words"), list)
-        and (record.get("loopsChecked") is True or not find_loops(record["words"]))
+        and (record.get("loopCheck") == LOOP_CHECK or not find_loops(record["words"]))
     )
 
 

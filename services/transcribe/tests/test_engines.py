@@ -102,11 +102,13 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
     assert not reusable_words({**record, "windowSeconds": 60}, "en")
     assert not reusable_words({**record, "holesFilled": False}, "en")
     # From before the loops were checked: only one with a loop has to be done again.
-    unchecked = {k: v for k, v in record.items() if k != "loopsChecked"}
+    unchecked = {k: v for k, v in record.items() if k != "loopCheck"}
     assert reusable_words(unchecked, "en")
     looped = {"words": say("no, " * 9)}
     assert not reusable_words({**unchecked, **looped}, "en")
-    assert not reusable_words({**record, **looped, "loopsChecked": False}, "en")
+    assert not reusable_words({**record, **looped, "loopCheck": None}, "en")
+    # From when a loop stayed if Whisper was stuck on it too.
+    assert not reusable_words({**unchecked, **looped, "loopsChecked": True}, "en")
     assert reusable_words({**record, **looped}, "en")
     assert not reusable_words(None, None)
     # An editor chose it, so it doesn't answer "detect the language".

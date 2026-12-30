@@ -37,7 +37,14 @@ from .engines import (
 )
 from .holes import Span, fill_hole, find_holes, has_speech, padded
 from .language import ClipLanguage, clips_to_check, identify_clip, language_of
-from .loops import find_loops, loop_span, replace_loop, without_repeated_marks
+from .loops import (
+    both_may_be_stuck,
+    find_loops,
+    hears_past_repeats,
+    loop_span,
+    replace_loop,
+    without_repeated_marks,
+)
 from .models import ModelManager
 from .pipeline import iter_whisper_segments
 from .punctuation import LANGUAGES as PUNCTUATION_LANGUAGES
@@ -157,7 +164,15 @@ def _whole_words(segment: Any) -> Any:
     return replace(segment, words=words)
 
 
-def hear_with_whisper(models: ModelManager, clip: Any, language: str) -> list[dict[str, Any]]:
+# The longest run of tokens that Whisper may write twice when it's asked again. That
+# leaves "great-great-great" a way out, into the words after it. Its own way out,
+# picking words at random, made up announcements over the music before a service.
+RETRY_NGRAM = 5
+
+
+def hear_with_whisper(
+    models: ModelManager, clip: Any, language: str, *, retry: bool = False
+) -> list[dict[str, Any]]:
     """Whisper's words for a short clip, timed from its start."""
     found, info = models.whisper.transcribe(
         clip,
@@ -167,6 +182,7 @@ def hear_with_whisper(models: ModelManager, clip: Any, language: str) -> list[di
         # Only its first answer. Given a chorus, that repeats, so by default it would
         # go on to pick words at random: "Thank you.", "Hallaloo".
         temperature=0.0,
+        no_repeat_ngram_size=RETRY_NGRAM if retry else 0,
         language=language,
     )
     segments = list(iter_whisper_segments(map(_whole_words, found)))
@@ -191,16 +207,26 @@ def redo_loops(
         told = language_of_loop(models, clip, language)
         # For `drop_stumbles`.
         mark = {} if told == language else {"language": told}
+        voice = speech_in(clip)
+        within = (span[0] - start, span[1] - start)
+        found = hear_with_whisper(models, clip, told)
+        looped = words[loop.first : loop.after]
+        past_repeats = False
+        if retried := both_may_be_stuck(found, within, looped, loop.phrase):
+            again = hear_with_whisper(models, clip, told, retry=True)
+            if past_repeats := hears_past_repeats(again, within, looped, loop.phrase, voice):
+                found = again
         heard = [
             {"word": w["word"], "start": start + w["start"], "end": start + w["end"], **mark}
-            for w in hear_with_whisper(models, clip, told)
+            for w in found
         ]
-        speech = [(start + a, start + b) for a, b in speech_in(clip)]
-        before, looped = len(words), loop.after - loop.first
-        words = replace_loop(words, loop, span, heard, speech)
+        speech = [(start + a, start + b) for a, b in voice]
+        before = len(words)
+        words = replace_loop(words, loop, span, heard, speech, past_repeats=past_repeats)
         logger.info(
             f"repeats at {span[0]:.0f}-{span[1]:.0f}s: "
-            f"{looped} words -> {len(words) - before + looped}"
+            f"{len(looped)} words -> {len(words) - before + len(looped)}"
+            f"{' (Whisper listened twice)' if retried else ''}"
         )
     return words, time.monotonic() - started
 

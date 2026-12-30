@@ -3,7 +3,15 @@ from __future__ import annotations
 import pytest
 
 from src.engines import transcript_problem
-from src.loops import find_loops, loop_span, replace_loop
+from src.loops import (
+    bare,
+    both_may_be_stuck,
+    find_loops,
+    hears_past_repeats,
+    loop_span,
+    may_be_stuck,
+    replace_loop,
+)
 
 
 def _words(text: str, start: float = 0.0, each: float = 0.5) -> list[dict]:
@@ -17,7 +25,7 @@ def _text(words: list[dict]) -> str:
     return " ".join(w["word"] for w in words)
 
 
-def _redo(before: str, stuck: str, after: str, heard: str, speech=None) -> str:
+def _redo(before: str, stuck: str, after: str, heard: str, speech=None, **options) -> str:
     """The transcript once Whisper has heard `heard` where the model was stuck."""
     words = _words(f"{before} {stuck} {after}")
     [loop] = find_loops(words)
@@ -26,7 +34,7 @@ def _redo(before: str, stuck: str, after: str, heard: str, speech=None) -> str:
     if speech is None:
         # For about as long as what's heard.
         speech = [(span[0], min(span[1], span[0] + max(2.0, len(listened) * 0.5)))]
-    out = replace_loop(words, loop, span, listened, speech)
+    out = replace_loop(words, loop, span, listened, speech, **options)
     assert all(a["end"] <= b["start"] + 1e-6 for a, b in zip(out, out[1:], strict=False))
     return _text(out)
 
@@ -309,6 +317,150 @@ def test_when_whisper_is_stuck_too_only_the_marks_go():
     stuck = "no, " * 40 + "no,,,,,,,, " + ", " * 50
     out = _redo("And", stuck, "then", "go go go go go go go")
     assert out == "And" + " no," * 41 + " , then"
+
+
+SCOUNDREL = "was a scoundrel, but he was one millionth of the scoundrel that I am."
+
+
+def test_real_repeats_are_kept_in_a_second_answer():
+    # BBC Sunday School, 2026-10-25: the loop hid 20 seconds of speech.
+    heard = f"my {'great, ' * 8}grandfather {SCOUNDREL}"
+    stuck = "great, " * 34
+    assert _redo("because,", stuck, "Like", heard, past_repeats=True) == f"because, {heard} Like"
+    # What was said just before the loop isn't new.
+    before = "He turned around and told everybody there"
+    heard = "turned around and told everybody there"
+    stuck = "holy, " * 10
+    assert _redo(before, stuck, "Amen.", heard, past_repeats=True) == f"{before} {stuck}Amen."
+    heard = f"{heard} {'holy, ' * 6}"
+    assert _redo(before, stuck, "Amen.", heard, past_repeats=True) == f"{before} {stuck}Amen."
+
+
+def test_a_laugh_does_not_cost_a_first_answer():
+    heard = "and he laughed ha-ha-ha-ha-ha-ha-ha at them because they were wrong"
+    words = _words("no, " * 40)
+    assert not may_be_stuck(_words(heard), (0.0, 20.0), words, ["no"])
+    assert _redo("Then,", "no, " * 40, "Amen.", heard) == f"Then, {heard} Amen."
+
+
+def test_repeats_in_a_first_answer_are_not_trusted():
+    heard, stuck = f"my {'great, ' * 8}grandfather {SCOUNDREL}", "great, " * 150
+    assert _redo("because,", stuck, "Like", heard) == f"because, {stuck}Like"
+
+
+@pytest.mark.parametrize(
+    ("looped", "heard", "asked"),
+    [
+        ("great, " * 150, "great, " * 150, True),
+        ("great, " * 150, f"because, you know, my {'great, ' * 40}", True),
+        # Whisper can write them as one word.
+        ("great, " * 150, f"because, you know, my {'great-' * 40}great", True),
+        # Stuck for only part of it.
+        ("no, " * 150, f"{SCOUNDREL} {SCOUNDREL} {'no, ' * 40}", True),
+        ("said, " * 200, "I'm sorry. " * 8, True),
+        # Splitting it at the hyphen makes the phrase too long to find.
+        ("no, " * 60, "He is our great high-priest and King forever. " * 7, True),
+        ("great, " * 150, SCOUNDREL, False),
+        ("great, " * 150, "", False),
+        # Both heard it, as often as people say things.
+        ("We love you, Lord. " * 8, "We love you, Lord. " * 8, False),
+        ("ha, " * 20, "ha-" * 19 + "ha", False),
+        # However much else it heard.
+        ("Hallelujah, " * 8, f"{'Hallelujah, ' * 6}praise the Lord all you people today", False),
+        ("trillion, " * 70, f"one in a {'trillion, ' * 24} {SCOUNDREL}", False),
+        ("trillion, " * 24, f"one in a {'trillion, ' * 24} chance", False),
+    ],
+)
+def test_when_whisper_is_asked_again(looped, heard, asked):
+    words = _words(looped)
+    [loop] = find_loops(words)
+    assert may_be_stuck(_words(heard), (0.0, 1000.0), words, loop.phrase) is asked
+
+
+@pytest.mark.parametrize(
+    ("times", "asked"),
+    # Up to 30 can be real, though Whisper runs away on it.
+    [(150, True), (24, False)],
+)
+def test_whisper_is_asked_again_only_when_both_may_be_stuck(times, asked):
+    looped = _words("holy, " * times)
+    assert both_may_be_stuck(_words("holy, " * 60), (0.0, 1000.0), looped, ["holy"]) is asked
+
+
+def test_what_whisper_hears_behind_a_run_of_marks_can_be_real():
+    marks = _words(", " * 20)
+    assert both_may_be_stuck(_words("holy, " * 60), (0.0, 1000.0), marks, [])
+    assert not both_may_be_stuck(_words("holy, " * 8), (0.0, 1000.0), marks, [])
+
+
+def test_only_what_is_heard_during_the_loop_counts_as_stuck():
+    heard = _words(f"{'amen, ' * 8}{SCOUNDREL}")
+    looped = _words("great, " * 40)
+    assert may_be_stuck(heard, (0.0, 1000.0), looped, ["great"])
+    assert not may_be_stuck(heard, (4.0, 1000.0), looped, ["great"])
+
+
+def _phrase(looped: str) -> list[str]:
+    return [bare(word) for word in looped.split()]
+
+
+def test_a_few_words_do_not_replace_a_short_repeat():
+    # Eight "yes"es, which Whisper first heard as "yeah".
+    heard = _words("Thank you very much.", 0.0, 0.6)
+    assert not hears_past_repeats(heard, (0.0, 2.4), _words("yes"), ["yes"], [(0.0, 2.4)])
+
+
+def test_a_second_answer_that_is_stuck_does_not_count():
+    different = " ".join(f"word{chr(97 + i // 26)}{chr(97 + i % 26)}" for i in range(60))
+    heard = _words(f"{different} {'no, ' * 80}", 0.0, 60 / 140)
+    assert not hears_past_repeats(heard, (0.0, 60.0), _words("great"), ["great"], [(0.0, 30.0)])
+    heard = _words(f"{different} {'no, ' * 8}", 0.0, 60 / 68)
+    assert not hears_past_repeats(heard, (0.0, 60.0), _words("great"), ["great"], [(0.0, 30.0)])
+    heard = _words(f"{different} {'great, ' * 20}", 0.0, 60 / 80)
+    assert hears_past_repeats(heard, (0.0, 60.0), _words("great"), ["great"], [(0.0, 30.0)])
+
+
+@pytest.mark.parametrize(
+    ("looped", "again", "believed"),
+    [
+        ("great", f"my {'great, ' * 8}grandfather {SCOUNDREL}", True),
+        ("great", "great, " * 30, False),
+        # Given a chorus.
+        ("hallelujah", "Thank you.", False),
+        ("hallelujah", "Hallelujah, " * 9 + "thank you.", False),
+        ("hallelujah", "Hallelujah, amen, hallelujah, Lord, " * 5 + "hallelujah", False),
+        (
+            "we love you lord",
+            "We love you, Lord. We love you, Jesus. We love you, God. We love you, Father.",
+            False,
+        ),
+        (
+            "our high-priest",
+            "our high-priest, Lord, our high-priest, yes, our high-priest, amen, our high-priest",
+            False,
+        ),
+        # Stuck on something else, and varying it.
+        (
+            "said",
+            "I'm sorry. I'm so sorry. I'm really sorry. I'm very sorry. I'm just sorry.",
+            False,
+        ),
+        ("no", "please subscribe to our channel and hit the bell now " * 3, False),
+        ("great", "", False),
+    ],
+)
+def test_a_second_answer_counts_only_with_speech_in_it(looped, again, believed):
+    speech = [(0.0, 5.0)]
+    heard = _words(again, 0.0, 12 / max(1, len(again.split())))
+    assert (
+        hears_past_repeats(heard, (0.0, 12.0), _words(looped), _phrase(looped), speech) is believed
+    )
+
+
+def test_a_second_answer_does_not_count_over_music():
+    # Whisper made this up; a voice was detected for 0.7 of 23 seconds.
+    heard = _words("It's an honor to be a part of this wonderful event. Thank you.")
+    assert not hears_past_repeats(heard, (0.0, 6.0), _words("no"), ["no"], [(0.0, 0.7)])
 
 
 def test_a_transcript_mostly_in_loops_still_goes_to_whisper_as_a_whole():

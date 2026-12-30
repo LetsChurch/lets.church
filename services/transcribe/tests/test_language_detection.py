@@ -414,6 +414,38 @@ def test_um_stays_in_the_words_of_another_language(monkeypatch) -> None:
     assert [w["word"] for w in speech.drop_stumbles(found)] == ["God", "has", *heard, "Amen."]
 
 
+@pytest.mark.parametrize(
+    ("again", "expected"),
+    [
+        ("my great, great grandfather was a scoundrel but he was one millionth of me", None),
+        # A chorus: the second answer to it is no better.
+        ("Thank you.", ["great,"] * 40),
+    ],
+)
+def test_whisper_listens_again_when_it_is_stuck_too(monkeypatch, again, expected) -> None:
+    texts = ["because", *["great,"] * 40, "Amen."]
+    words = [{"word": w, "start": i / 4, "end": (i + 1) / 4} for i, w in enumerate(texts)]
+    monkeypatch.setattr(speech, "load_audio", lambda _wav: [0.0] * 11 * speech.SAMPLE_RATE)
+    monkeypatch.setattr(speech, "speech_in", lambda _clip: [(0.0, 5.0)])
+    monkeypatch.setattr(speech, "language_of_loop", lambda *_a: "en")
+    tries = []
+
+    def hear(*_a: Any, retry: bool = False) -> list[dict[str, Any]]:
+        tries.append(retry)
+        # From the start of the loop, a quarter of a second into the clip.
+        heard = again.split() if retry else ["great,"] * 40
+        each = 10 / len(heard)
+        return [
+            {"word": w, "start": 0.25 + i * each, "end": 0.25 + (i + 1) * each}
+            for i, w in enumerate(heard)
+        ]
+
+    monkeypatch.setattr(speech, "hear_with_whisper", hear)
+    found, _ = speech.redo_loops(cast(Any, None), Path("a.wav"), "en", words)
+    assert tries == [False, True]
+    assert [w["word"] for w in found] == ["because", *(expected or again.split()), "Amen."]
+
+
 def test_a_run_of_marks_does_not_keep_a_hole_open(monkeypatch) -> None:
     clip = [0.0] * 30 * speech.SAMPLE_RATE
     monkeypatch.setattr(speech, "load_audio", lambda _wav: clip)

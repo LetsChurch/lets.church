@@ -41,6 +41,19 @@ MAX_SECONDS_UNTIMED = 30.0
 # 11 seconds it wrote only "Thank you."
 MIN_WORDS_PER_SECOND = 0.5
 
+# "A trillion, trillion, ..." 24 times is the most we've seen anyone say in a row.
+MAX_REAL_REPEATS = 30
+
+# Whisper isn't free to repeat itself in its second answer, so for a chorus that's
+# wrong. It takes this many different words to believe it, of all its words and for
+# each second: 0.56 and 1.1 where a loop hid 20 seconds of speech, and 0.37 of
+# "I'm so sorry. I'm really sorry. ...". And a voice for this much of the loop: 0.38
+# there, 0.03 over music.
+MIN_NEW_WORDS = 6
+MIN_NEW_SHARE = 0.4
+MIN_NEW_WORDS_PER_SECOND = 0.8
+MIN_VOICE = 0.2
+
 _NON_WORD = re.compile(r"[\W_]+")
 # "no,,,,,,,,"
 _REPEATED_MARK = re.compile(rf"([^\w\s])\1{{{MIN_REPEATS - 1},}}")
@@ -81,6 +94,77 @@ class Loop(NamedTuple):
 
 def _spoken(tokens: Sequence[str]) -> list[str]:
     return [t for token in tokens if (t := bare(token))]
+
+
+def _parts(words: list[Word]) -> list[str]:
+    """Whisper can write a repeat as one word: "great-great-great"."""
+    return _spoken([part for w in words for part in w["word"].split("-")])
+
+
+def _within(words: list[Word], span: Span) -> list[Word]:
+    return [w for w in words if span[0] < (w["start"] + w["end"]) / 2 < span[1]]
+
+
+def _runs(words: list[Word]) -> list[tuple[int, int, int]]:
+    # A phrase with a hyphen in it can be too long to find once it's split.
+    return repeats(_spoken([w["word"] for w in words])) + repeats(_parts(words))
+
+
+def _too_many(runs: list[tuple[int, int, int]]) -> bool:
+    return any(after - first > MAX_REAL_REPEATS * size for first, after, size in runs)
+
+
+def may_be_stuck(heard: list[Word], span: Span, looped: list[Word], phrase: list[str]) -> bool:
+    """Whether Whisper's answer repeats something during the span, and that isn't
+    just the loop's own, said as often as people do."""
+    heard = _within(heard, span)
+    known = {*phrase, *_parts(looped)}
+    if _too_many(_runs(heard)):
+        return True
+    tokens = _spoken([w["word"] for w in heard])
+    for first, after, size in repeats(tokens):
+        same = known.issuperset(tokens[first:after])
+        if not same and not (phrase and _alike(phrase, tokens[first : first + size])):
+            return True
+    return False
+
+
+def both_may_be_stuck(heard: list[Word], span: Span, looped: list[Word], phrase: list[str]) -> bool:
+    """When either has a repeat that people could have said, the loop stays."""
+    if not phrase:
+        return _too_many(_runs(_within(heard, span)))
+    return _too_many(_runs(looped)) and may_be_stuck(heard, span, looped, phrase)
+
+
+def _new_words(words: list[Word], looped: list[Word]) -> int:
+    """How many different words there are besides repeats and the looped words."""
+    parts = _parts(words)
+    repeated = {i for first, after, _ in repeats(parts, 2) for i in range(first, after)}
+    return len({p for i, p in enumerate(parts) if i not in repeated} - {*_parts(looped)})
+
+
+def _has_enough_new(words: list[Word], looped: list[Word], seconds: float) -> bool:
+    new = _new_words(words, looped)
+    return (
+        new >= MIN_NEW_WORDS
+        and new >= MIN_NEW_SHARE * len(_parts(words))
+        and new >= MIN_NEW_WORDS_PER_SECOND * seconds
+    )
+
+
+def hears_past_repeats(
+    words: list[Word], span: Span, looped: list[Word], phrase: list[str], speech: list[Span]
+) -> bool:
+    """Whether a second answer from Whisper has enough besides repeats and the
+    looped words for the loop to have hidden real speech. `speech` is when a voice
+    was detected. Each word counts once, since a model that's stuck can also vary its
+    phrase: "I'm sorry. I'm so sorry. I'm very sorry."."""
+    seconds = span[1] - span[0]
+    return (
+        not may_be_stuck(words, span, looped, phrase)
+        and _has_enough_new(_within(words, span), looped, seconds)
+        and speech_seconds(span, speech) >= MIN_VOICE * seconds
+    )
 
 
 def find_loops(words: list[Word]) -> list[Loop]:
@@ -193,12 +277,19 @@ def without_repeated_marks(words: list[Word]) -> list[Word]:
 
 
 def replace_loop(
-    words: list[Word], loop: Loop, span: Span, heard: list[Word], speech: list[Span]
+    words: list[Word],
+    loop: Loop,
+    span: Span,
+    heard: list[Word],
+    speech: list[Span],
+    *,
+    past_repeats: bool = False,
 ) -> list[Word]:
     """`words` with what Whisper heard in place of the loop, unless it's real or may
     be. `speech` is when a voice was detected. It misses most singing, so it says
     something only where it finds one, or where Whisper hears nothing either: then
-    nothing takes the loop's place."""
+    nothing takes the loop's place. With `past_repeats`, `hears_past_repeats` has
+    checked what repeats in it."""
     before, looped, after = words[: loop.first], words[loop.first : loop.after], words[loop.after :]
     start, end = span
     kept = [*before, *without_repeated_marks(looped), *after]
@@ -220,7 +311,8 @@ def replace_loop(
     replaced[split:split] = before[split:]
     tokens = _spoken([w["word"] for w in heard])
     voice = speech_seconds(span, speech)
-    if new := len(_spoken([w["word"] for w in replaced[split : len(replaced) - len(after)]])):
+    added = replaced[split : len(replaced) - len(after)]
+    if new := len(_spoken([w["word"] for w in added])):
         missed = new < voice * MIN_WORDS_PER_SECOND
     else:
         missed = not loop.phrase or (
@@ -228,6 +320,11 @@ def replace_loop(
         )
     # When Whisper gets stuck as well, neither can be trusted.
     said = len(_spoken([w["word"] for w in looped]))
-    if missed or repeats(tokens) or (loop.phrase and _is_real(loop.phrase, said, tokens)):
+    stuck = repeats(tokens) or _too_many(_runs(heard))
+    real = loop.phrase and _is_real(loop.phrase, said, tokens)
+    # A second answer has been checked for those, but some of it may be from outside
+    # the loop.
+    unproven = not _has_enough_new(added, looped, end - start) if past_repeats else stuck or real
+    if missed or unproven:
         return kept
     return replaced
