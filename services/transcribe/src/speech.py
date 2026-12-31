@@ -31,12 +31,14 @@ from .engines import (
     COHERE_TRANSCRIBE_2_SUPPORTED,
     WINDOW_SECONDS,
     build_words_record,
+    has_chinese,
     reusable_words,
     transcript_problem,
     words_key,
 )
 from .holes import Span, fill_hole, find_holes, has_speech, padded
 from .language import (
+    MIN_INTERPRETED_CLIPS,
     ClipLanguage,
     clips_to_check,
     identify_clip,
@@ -112,7 +114,13 @@ async def detect_language(models: ModelManager, wav_path: Path, audio: Any) -> H
         activity.logger.info(f"language check: {clip}: {clip.text[:120]!r}")
     activity.logger.info(f"language check: {language or 'unclear'} ({heard.seconds:.1f}s)")
     if language == "en":
-        return HeardLanguage(language, clips)
+        # In most clips, the model can leave a Chinese interpreter out.
+        interpreted = len(clips) >= MIN_INTERPRETED_CLIPS and any(
+            has_chinese(clip.text) for clip in clips
+        )
+        if interpreted:
+            activity.logger.info("interpreter check: English, interpreted into Chinese")
+        return HeardLanguage(language, clips, interpreted)
 
     told = await run_cohere_transcribe_2(models, wav_path, "en", spans, as_written=True)
     clips = [
@@ -120,7 +128,7 @@ async def detect_language(models: ModelManager, wav_path: Path, audio: Any) -> H
         for clip, words in zip(clips, told.results, strict=True)
     ]
 
-    def interpreted() -> bool:
+    def is_interpreted() -> bool:
         for clip in clips:
             text = clip.told_english or ""
             activity.logger.info(
@@ -129,7 +137,7 @@ async def detect_language(models: ModelManager, wav_path: Path, audio: Any) -> H
             )
         return preached_in_english(clips)
 
-    if await blocking(interpreted, "looking for an interpreter"):
+    if await blocking(is_interpreted, "looking for an interpreter"):
         activity.logger.info(f"interpreter check: English, interpreted ({told.seconds:.1f}s)")
         return HeardLanguage("en", clips, interpreted=True)
     activity.logger.info(f"interpreter check: no ({told.seconds:.1f}s)")

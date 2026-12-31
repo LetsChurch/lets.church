@@ -263,6 +263,24 @@ def build_words_record(
 # Of 5,300 sermons, four had Chinese among the English, in phrases of 20 characters and
 # more. Stray characters, for a "hmm", were alone.
 CHINESE_PHRASE = re.compile(r"[\u3400-\u9fff]{4,}")
+# Chinese, which has no word list in language.py, or spaces. With kana it's
+# Japanese, which is how the model writes Hebrew and Hindi.
+HAN = re.compile(r"[\u3400-\u9fff]")
+# Not "・", which Chinese puts in foreign names.
+KANA = re.compile(r"[\u3040-\u30fa\u30fc-\u30ff]")
+_KANA_OR_HANGUL = re.compile(r"[\u3040-\u30fa\u30fc-\u30ff\uac00-\ud7a3]")
+# Different ones, in 30 seconds. An interpreter says more, and a phrase that's quoted, or
+# "hallelujah" over and over, has fewer.
+MIN_CHINESE = 10
+
+
+def has_chinese(text: str) -> bool:
+    """Whether a clip of an English recording has a Chinese interpreter in it. Not by
+    the phrase, since the model can put a space after every character. Among Japanese
+    or Korean letters, it's what the model writes for Hebrew or Greek."""
+    characters = HAN.findall(text)
+    others = len(_KANA_OR_HANGUL.findall(text))
+    return len(set(characters)) >= MIN_CHINESE and others * 4 < len(characters)
 
 
 def _detected_as_now(record: dict[str, Any]) -> bool:
@@ -275,7 +293,11 @@ def _detected_as_now(record: dict[str, Any]) -> bool:
     # all, or half in Chinese.
     return all("toldEnglish" in clip for clip in clips) or (
         record.get("language") == "en"
-        and not any(CHINESE_PHRASE.search(clip.get("text") or "") for clip in clips)
+        and not any(
+            CHINESE_PHRASE.search(text) or has_chinese(text)
+            for clip in clips
+            if (text := clip.get("text"))
+        )
     )
 
 

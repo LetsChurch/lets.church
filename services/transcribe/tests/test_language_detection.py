@@ -239,6 +239,43 @@ def heard_in(monkeypatch, untold: str, told: str) -> tuple[speech.HeardLanguage,
     return heard, asked, "\n".join(logged)
 
 
+def test_one_clip_with_a_chinese_interpreter_is_enough(monkeypatch) -> None:
+    pytest.importorskip("wordfreq")
+    english = "And we know that all things work together for good to them that love God."
+
+    def heard(*clips: str) -> speech.HeardLanguage:
+        async def recognized(_models: Any, _wav: Any, language: Any, *_: Any, **_kw: Any) -> Any:
+            assert language is None
+            said = [[{"word": w, "start": 0.0, "end": 1.0} for w in c.split()] for c in clips]
+            return speech.Recognition(said, 1.0, False, False)
+
+        async def blocking(run: Any, _detail: str) -> Any:
+            return run()
+
+        logger = SimpleNamespace(info=lambda *_: None)
+        monkeypatch.setattr(speech, "activity", SimpleNamespace(logger=logger))
+        monkeypatch.setattr(speech, "run_cohere_transcribe_2", recognized)
+        monkeypatch.setattr(speech, "blocking", blocking)
+        monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 120.0 * len(clips) - 95)])
+        audio = [0.0] * 600 * speech.SAMPLE_RATE
+        return asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio))
+
+    chinese = "我们晓得万事都互相效力,叫爱神的人得益处"
+    # The model can also put a space after every character.
+    for said in (f"{chinese}。 {english}", chinese, " ".join(chinese), f"{chinese}の"):
+        assert heard(english, english, said, english, english)[::2] == ("en", True)
+    for said in (
+        "嗯",
+        "哈利路亚 " * 5,
+        "初めに、神は天地創造の業をなされた。人は神に似せて造られた。",
+        "太初有道道與神同在 태초에 말씀이 계시니라",
+    ):
+        clip = f"{said} {english}"
+        assert heard(english, english, clip, english, english)[::2] == ("en", False)
+    # Too little to say anything about a whole recording.
+    assert heard(f"{chinese}{f' {english}' * 12}")[::2] == ("en", False)
+
+
 GERMAN = "Und wir wissen, dass denen, die Gott lieben, alle Dinge zum Besten dienen."
 
 

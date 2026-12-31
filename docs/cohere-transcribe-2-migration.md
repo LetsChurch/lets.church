@@ -94,7 +94,8 @@ Known limits:
 When a preacher speaks English and an interpreter repeats each sentence, the transcript should
 be the English. The clips above can't be relied on to show that: Transcribe 2 often writes only the
 interpreter's language, and even translates the preacher into it. So unless the language is
-clearly English (in a Chinese phrase, each character counts as a word that isn't), it writes the same clips down again, this time told they're in English. It then
+clearly English (in a Chinese phrase, each character counts as a word that isn't), it writes the
+same clips down again, this time told they're in English. It then
 writes both speakers, and leaves a clip with no English in it as it was. The recording is in
 English with an interpreter when (`preached_in_english`):
 
@@ -106,6 +107,11 @@ English with an interpreter when (`preached_in_english`):
 Whisper then transcribes the whole recording, told it's in English, and leaves the interpreter out.
 Transcribe 2 mixes the two languages. Whisper can't use letters of other alphabets here
 (`non_latin_tokens`): where a sermon opened in Chinese, it wrote both languages down to the end.
+
+When the language is English, ten different Chinese characters in one of at least three clips are enough by
+themselves (`has_chinese`). In four sermons,
+Transcribe 2 left the interpreter out of the other four clips, then wrote Chinese in 18%
+to 37% of the paragraphs.
 
 The first condition is for languages Transcribe 2 doesn't know. Told English, it makes
 English-looking text of Swedish, with real English sentences here and there.

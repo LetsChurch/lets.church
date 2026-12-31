@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from .engines import CHINESE_PHRASE, COHERE_TRANSCRIBE_2_SUPPORTED
+from .engines import CHINESE_PHRASE, COHERE_TRANSCRIBE_2_SUPPORTED, HAN, KANA
 from .holes import Span
 
 # The model hears up to 35 seconds at a time, and picks one language for them.
@@ -178,13 +178,6 @@ _SENTENCES = re.compile(
 )
 
 
-# Chinese, which has no word list here, or spaces. With kana it's Japanese, which is how the
-# model writes Hebrew and Hindi.
-_HAN = re.compile(r"[\u3400-\u9fff]")
-# Not "・", which Chinese puts in foreign names.
-_KANA = re.compile(r"[\u3040-\u30fa\u30fc-\u30ff]")
-
-
 class Mixture(NamedTuple):
     """What a clip in more than one language is made of, as shares of its words."""
 
@@ -206,13 +199,13 @@ def mixture_of(text: str, frequency: Frequency = word_frequency) -> Mixture:
     real = 0.0
     different: set[str] = set()
     for sentence in _SENTENCES.split(text):
-        characters = _HAN.findall(sentence)
-        rest = _HAN.sub(" ", sentence)
+        characters = HAN.findall(sentence)
+        rest = HAN.sub(" ", sentence)
         found = identify_clip((0.0, 0.0), rest, frequency)
         different.update(characters, words_in(rest))
         total += found.words + len(characters)
         real += found.real_words * found.words
-        if not _KANA.search(sentence):
+        if not KANA.search(sentence):
             real += len(characters)
         if (
             found.language == "en"
