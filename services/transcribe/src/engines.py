@@ -215,14 +215,23 @@ def build_words_record(
     }
 
 
+# Of 5,300 sermons, four had Chinese among the English, in phrases of 20 characters and
+# more. Stray characters, for a "hmm", were alone.
+CHINESE_PHRASE = re.compile(r"[\u3400-\u9fff]{4,}")
+
+
 def _detected_as_now(record: dict[str, Any]) -> bool:
     # Without the clips, a small Whisper detected it, which heard Welsh and Arabic in
     # English.
     clips = record.get("languageClips")
     if record.get("languageDetected") is not True or not clips:
         return False
-    # From before the check for an interpreter: it could be in English after all.
-    return record.get("language") == "en" or all("toldEnglish" in clip for clip in clips)
+    # Otherwise from before the check for an interpreter: it could be in English after
+    # all, or half in Chinese.
+    return all("toldEnglish" in clip for clip in clips) or (
+        record.get("language") == "en"
+        and not any(CHINESE_PHRASE.search(clip.get("text") or "") for clip in clips)
+    )
 
 
 def reusable_words(record: Any, language: str | None) -> bool:

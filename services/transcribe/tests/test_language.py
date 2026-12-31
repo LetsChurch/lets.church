@@ -245,3 +245,14 @@ def test_the_real_word_lists() -> None:
 
 def test_a_foreign_name_in_chinese_isnt_japanese():
     assert mixture_of("約翰・加爾文是一位牧師。", frequency).real_words == 1
+
+
+def test_a_clip_half_in_chinese_isnt_clearly_english():
+    half = identify_clip(
+        (0, 30), f"{ENGLISH} 我們看見他的身份是何等的尊貴。他是神的兒子。", frequency
+    )
+    assert not half.is_clear
+    assert identify_clip((0, 30), ENGLISH, frequency).real_words == 1
+    assert half.different_words > 20
+    stray = identify_clip((0, 30), f"{ENGLISH} 嗯,嗯,嗯,嗯,嗯,嗯,嗯,嗯", frequency)
+    assert stray.words < half.words

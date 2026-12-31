@@ -13,7 +13,7 @@ each call site to keep step-by-step logging / progress / heartbeats local.
 from __future__ import annotations
 
 import dataclasses
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from typing import Any
 
 from .spacing import continues_word
@@ -34,6 +34,29 @@ def whisper_language_options(language: str | None) -> dict[str, Any]:
     if language:
         return {"language": language}
     return {"language_detection_segments": 5, "language_detection_threshold": 1.0}
+
+
+def non_latin_tokens(vocabulary: Mapping[str, int]) -> list[int]:
+    """Whisper's tokens for letters of other alphabets, for a recording that's to be
+    in English only. Told English, it still writes an interpreter down in Chinese when
+    one speaks before there's any English, and then goes on doing it.
+
+    The vocabulary spells a token's bytes as characters, as GPT-2's does.
+    """
+    printable = [*range(33, 127), *range(161, 173), *range(174, 256)]
+    others = (b for b in range(256) if b not in printable)
+    byte_of = {chr(b): b for b in printable} | {chr(256 + i): b for i, b in enumerate(others)}
+
+    def starts_other_letter(byte: int) -> bool:
+        # Below 0xC6 it's Latin, and 0xE2 is punctuation like the dash.
+        return 0xC6 <= byte <= 0xDF or byte in (0xE0, 0xE1) or byte >= 0xE3
+
+    return sorted(
+        token
+        for spelled, token in vocabulary.items()
+        if not spelled.startswith("<|")
+        and any(starts_other_letter(byte_of.get(c, 0)) for c in spelled)
+    )
 
 
 def iter_whisper_segments(segments_iter: Iterable[Any]) -> Iterator[dict[str, Any]]:

@@ -124,7 +124,9 @@ def test_retranscribing_gives_whisper_what_cohere_transcribe_2_cant_do(
 
 
 def test_whisper_does_an_interpreted_sermon_told_its_in_english(recognize) -> None:
-    whisper = activities._UseWhisper("preached in English with an interpreter", CLIPS, "en")
+    whisper = activities._UseWhisper(
+        "in English and another language by turns, for an interpreter", CLIPS, "en", only_latin=True
+    )
     for options in ({}, FORCED, {**FORCED, "languages": ["en"]}):
         assert recognize("en", interpreted=True, **options) == (whisper, [])
     left_out = recognize("en", interpreted=True, **FORCED, languages=["es"])[0]
@@ -568,8 +570,9 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, o
         return activities._Recognized([segment], "en", {"recognizeSeconds": 1.0}, 100.0)
 
     async def whisper(
-        *_args: Any, language: str | None, language_clips: Any, languages: Any
+        *_args: Any, language: str | None, language_clips: Any, languages: Any, only_latin: bool
     ) -> Any:
+        assert not only_latin
         given.append((language, language_clips))
         if languages is not None and "sv" not in languages:
             return activities._LeftOut("it is in sv")
@@ -707,6 +710,6 @@ def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, m
     )
     assert result == {
         "language": "en",
-        "skipped": "preached in English with an interpreter",
+        "skipped": "in English and another language by turns, for an interpreter",
         "useWhisper": True,
     }

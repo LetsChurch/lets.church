@@ -19,7 +19,7 @@ from collections import Counter
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
-from .engines import COHERE_TRANSCRIBE_2_SUPPORTED
+from .engines import CHINESE_PHRASE, COHERE_TRANSCRIBE_2_SUPPORTED
 from .holes import Span
 
 # The model hears up to 35 seconds at a time, and picks one language for them.
@@ -142,7 +142,9 @@ def identify_clip(clip: Span, text: str, frequency: Frequency = word_frequency) 
     Not the one with the most real words: the lists have common words of other
     languages too, and all of a short English text can be in the Vietnamese one.
     """
-    words = words_in(text)
+    # Each character of a Chinese phrase is a word, or a clip half in Chinese and half
+    # in English would be clearly English.
+    words = words_in(CHINESE_PHRASE.sub(lambda phrase: f" {' '.join(phrase[0])} ", text))
     if not words:
         return ClipLanguage(*clip, None, 0.0, 0, 0, text)
 
@@ -176,7 +178,7 @@ _SENTENCES = re.compile(
 )
 
 
-# Chinese, which has no word list here. With kana it's Japanese, which is how the
+# Chinese, which has no word list here, or spaces. With kana it's Japanese, which is how the
 # model writes Hebrew and Hindi.
 _HAN = re.compile(r"[\u3400-\u9fff]")
 # Not "・", which Chinese puts in foreign names.
@@ -234,7 +236,7 @@ def language_of(clips: list[ClipLanguage]) -> str | None:
 
 
 def preached_in_english(clips: list[ClipLanguage], frequency: Frequency = word_frequency) -> bool:
-    """Whether it's a sermon in English with an interpreter, rather than one in
+    """Whether it's in English and another language by turns, rather than only in
     another language, from what Transcribe 2 writes told nothing and told English.
 
     Told nothing, it can put a whole clip in the interpreter's language, or even
@@ -254,7 +256,7 @@ def preached_in_english(clips: list[ClipLanguage], frequency: Frequency = word_f
     ) and sum(m.english >= MIN_ENGLISH for m in told) * 2 > len(asked)
 
 
-INTERPRETED = "preached in English with an interpreter"
+INTERPRETED = "in English and another language by turns, for an interpreter"
 
 
 def why_unclear(clips: list[ClipLanguage]) -> str:

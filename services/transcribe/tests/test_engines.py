@@ -118,6 +118,12 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
     assert reusable_words(spanish, "es")
     checked = [{"language": "es", "toldEnglish": "Y Dios"}]
     assert reusable_words({**spanish, "languageClips": checked}, None)
+    # Taken for English when only the English words were counted.
+    half = [{"language": "en", "text": "He is the Son of God. 他是神的兒子。"}]
+    assert not reusable_words({**record, "languageClips": half}, None)
+    assert reusable_words(
+        {**record, "languageClips": [{"language": "en", "text": "嗯, yes"}]}, None
+    )
     # An editor chose it, so it doesn't answer "detect the language".
     chosen = {**record, "languageDetected": False}
     assert reusable_words(chosen, "en")

@@ -61,6 +61,7 @@ from .pipeline import (
     build_transcript_json,
     build_whisper_record,
     iter_whisper_segments,
+    non_latin_tokens,
     whisper_language_options,
 )
 from .punctuation import LANGUAGES as PUNCTUATION_LANGUAGES
@@ -132,6 +133,8 @@ class _UseWhisper(NamedTuple):
     # When that was clear, so that Whisper doesn't hear another: it takes some
     # accents for Welsh.
     language: str | None = None
+    # Leave out what's said in another alphabet.
+    only_latin: bool = False
 
 
 class _WhisperResult(NamedTuple):
@@ -206,7 +209,7 @@ async def _recognize_with_cohere_transcribe_2(
     if languages is not None and language not in languages:
         return _LeftOut(_left_out_reason(language))
     if interpreted:
-        return _UseWhisper(INTERPRETED, clips, language)
+        return _UseWhisper(INTERPRETED, clips, language, only_latin=True)
     if language not in enabled:
         return _UseWhisper(_cant_do_reason(language), clips, language)
     steps: dict[str, list[str]] = {}
@@ -273,6 +276,7 @@ async def _recognize_with_whisper(
     language: str | None,
     language_clips: list[ClipLanguage],
     languages: list[str] | None = None,
+    only_latin: bool = False,
 ) -> _WhisperResult | _LeftOut:
     """Whisper's segments with aligned word timings, unless `languages` leaves out
     the language it hears."""
@@ -283,6 +287,11 @@ async def _recognize_with_whisper(
         beam_size=5,
         vad_filter=True,
         word_timestamps=True,
+        # -1 stands for those it leaves out by default.
+        suppress_tokens=[
+            -1,
+            *(non_latin_tokens(models.whisper.hf_tokenizer.get_vocab()) if only_latin else []),
+        ],
         **whisper_language_options(language),
     )
 
@@ -514,6 +523,7 @@ async def transcribe(
                     language=language or recognized.language,
                     language_clips=recognized.language_clips,
                     languages=languages,
+                    only_latin=recognized.only_latin,
                 )
             if isinstance(whisper, _LeftOut):
                 return await left_out(

@@ -94,7 +94,7 @@ Known limits:
 When a preacher speaks English and an interpreter repeats each sentence, the transcript should
 be the English. The clips above can't be relied on to show that: Transcribe 2 often writes only the
 interpreter's language, and even translates the preacher into it. So unless the language is
-clearly English, it writes the same clips down again, this time told they're in English. It then
+clearly English (in a Chinese phrase, each character counts as a word that isn't), it writes the same clips down again, this time told they're in English. It then
 writes both speakers, and leaves a clip with no English in it as it was. The recording is in
 English with an interpreter when (`preached_in_english`):
 
@@ -104,7 +104,8 @@ English with an interpreter when (`preached_in_english`):
   sentences.
 
 Whisper then transcribes the whole recording, told it's in English, and leaves the interpreter out.
-Transcribe 2 mixes the two languages.
+Transcribe 2 mixes the two languages. Whisper can't use letters of other alphabets here
+(`non_latin_tokens`): where a sermon opened in Chinese, it wrote both languages down to the end.
 
 The first condition is for languages Transcribe 2 doesn't know. Told English, it makes
 English-looking text of Swedish, with real English sentences here and there.
@@ -118,8 +119,8 @@ English.
 
 Known limits:
 
-- It can't tell which of the two is preaching. A sermon in Spanish interpreted into English would
-  also come out in English only, from the interpreter.
+- It can't tell which of the two is preaching. A sermon in Chinese interpreted into English
+  also comes out in English only, from the interpreter, which is what most visitors read.
 - A recording with under a minute of speech has too few clips to be taken for interpreted.
 - An interpreted sermon with English in fewer than three clips keeps the interpreter's language.
   Setting `language_override` to `en` isn't enough: that skips this check, and Transcribe 2 mixes the
