@@ -48,6 +48,8 @@ from .engines import (
     COHERE_TRANSCRIBE_2,
     COHERE_TRANSCRIBE_2_SUPPORTED,
     WHISPER,
+    is_better_than_whisper,
+    is_still_stuck,
     parse_languages,
     transcript_problem,
     words_key,
@@ -69,6 +71,7 @@ from .segmentation import process_speaker_segments, split_punctuated_segments
 from .speech import (
     detect_language,
     fetch_wav,
+    finish_words,
     gpu_name,
     load_words_record,
     read_audio,
@@ -135,6 +138,11 @@ class _UseWhisper(NamedTuple):
     language: str | None = None
     # Leave out what's said in another alphabet.
     only_latin: bool = False
+    # What Transcribe 2 wrote, when that can't be trusted, and the seconds it took.
+    rejected: list[dict[str, Any]] = []
+    rejected_seconds: float = 0.0
+    # Whether they've been through `finish_words`, now or in an earlier run.
+    rejected_finished: bool = False
 
 
 class _WhisperResult(NamedTuple):
@@ -214,18 +222,20 @@ async def _recognize_with_cohere_transcribe_2(
         return _UseWhisper(_cant_do_reason(language), clips, language)
     steps: dict[str, list[str]] = {}
     holes_filled = loops_checked = False
+    finished = True
     if stored is not None:
-        words = stored["words"]
+        words, recognize_seconds = stored["words"], stored.get("recognizeSeconds") or 0.0
         activity.logger.info(f"using stored Transcribe 2 words: {len(words)}")
     else:
         try:
-            [words], recognize_seconds, holes_filled, loops_checked = await run_cohere_transcribe_2(
+            recognition = await run_cohere_transcribe_2(
                 models,
                 wav_path,
                 language,
                 on_progress=lambda f: progress.update(round(0.15 + f * 0.40, 4)),
                 steps=steps,
             )
+            [words], recognize_seconds, holes_filled, loops_checked, finished = recognition
         except CohereTranscribe2Error as err:
             if forced and not isinstance(err, UntimedWordsError):
                 raise
@@ -236,12 +246,19 @@ async def _recognize_with_cohere_transcribe_2(
 
     if problem := transcript_problem(words, language):
         activity.logger.warning(f"Transcribe 2 result rejected ({problem}); using Whisper")
-        return _UseWhisper(problem, clips, language)
+        return _UseWhisper(
+            problem,
+            clips,
+            language,
+            rejected=words,
+            rejected_seconds=recognize_seconds,
+            rejected_finished=finished,
+        )
 
     reused_seconds = 0.0
     if stored is not None:
         timings = words_timings(stored)
-        reused_seconds = stored.get("recognizeSeconds") or 0.0
+        reused_seconds = recognize_seconds
     else:
         timings = {"recognizeSeconds": recognize_seconds, "gpu": gpu_name()}
         # An archive copy, like Whisper's: not worth failing over.
@@ -262,6 +279,77 @@ async def _recognize_with_cohere_transcribe_2(
         except Exception as err:
             activity.logger.warning(f"failed to store Transcribe 2 words: {err}")
     return _Recognized(words_to_segments(words), language, timings, reused_seconds)
+
+
+async def _keep_over_whisper(
+    models: ModelManager,
+    wav_path: Path,
+    audio: Any,
+    ingest: tuple[Any, str],
+    s3_upload_key: str,
+    rejected: _UseWhisper,
+    whisper: list[dict[str, Any]],
+    *,
+    detected: bool,
+    forced: bool,
+) -> _Recognized | None:
+    """Transcribe 2's words after all, with their loops heard again, when Whisper has
+    missed most of the recording."""
+    words, language = rejected.rejected, rejected.language
+    heard = [w for segment in whisper for w in segment.get("words") or []]
+    if language is None or not is_better_than_whisper(
+        words, language, heard, len(audio) / SAMPLE_RATE
+    ):
+        return None
+    activity.logger.warning(
+        f"Whisper wrote only {len(heard)} words; keeping Transcribe 2's {len(words)}"
+    )
+    if rejected.rejected_finished:
+        # Twice, it could take real words for stumbles. And stored again, they'd lose how
+        # they came about.
+        if is_still_stuck(words):
+            return None
+        timings = {"recognizeSeconds": rejected.rejected_seconds, "gpu": gpu_name()}
+        return _Recognized(words_to_segments(words), language, timings, rejected.rejected_seconds)
+    steps: dict[str, list[str]] = {}
+    try:
+        [words], seconds, holes_filled, loops_checked, _ = await finish_words(
+            models,
+            wav_path,
+            language,
+            [words],
+            rejected.rejected_seconds,
+            whole=True,
+            steps=steps,
+        )
+        if not loops_checked:
+            raise CohereTranscribe2Error("Listening to the repeats again failed")
+    except CohereTranscribe2Error:
+        if forced:
+            raise
+        activity.logger.exception("can't finish Transcribe 2's words; using Whisper's")
+        return None
+    if is_still_stuck(words):
+        activity.logger.warning("it's still stuck; using Whisper's words")
+        return None
+    try:
+        await store_words_record(
+            *ingest,
+            s3_upload_key,
+            words,
+            language,
+            audio,
+            seconds,
+            detected=detected,
+            holes_filled=holes_filled,
+            loops_checked=loops_checked,
+            steps=steps,
+            language_clips=rejected.language_clips,
+        )
+    except Exception as err:
+        activity.logger.warning(f"failed to store Transcribe 2 words: {err}")
+    timings = {"recognizeSeconds": seconds, "gpu": gpu_name()}
+    return _Recognized(words_to_segments(words), language, timings, 0.0)
 
 
 async def _recognize_with_whisper(
@@ -529,16 +617,32 @@ async def transcribe(
                 return await left_out(
                     _LeftOut(f"{whisper.reason}. Whisper heard it: {recognized.reason}")
                 )
-            segments = whisper.segments
-            transcript_language = whisper.language
-            transcript_engine = WHISPER
             reused_seconds = 0.0
-            timings = {
-                "recognizeSeconds": whisper.recognize_seconds,
-                "alignSeconds": whisper.align_seconds,
-                "gpu": gpu_name(),
-                "model": models.whisper_model,
-            }
+            kept = await _keep_over_whisper(
+                models,
+                wav_path,
+                audio,
+                (ingest_s3, s3_ingest_bucket),
+                s3_upload_key,
+                recognized,
+                whisper.segments,
+                detected=language is None,
+                forced=engine == COHERE_TRANSCRIBE_2,
+            )
+            if kept is not None:
+                whisper_reason = None
+                segments, transcript_language, timings, reused_seconds = kept
+                transcript_engine = COHERE_TRANSCRIBE_2
+            else:
+                segments = whisper.segments
+                transcript_language = whisper.language
+                transcript_engine = WHISPER
+                timings = {
+                    "recognizeSeconds": whisper.recognize_seconds,
+                    "alignSeconds": whisper.align_seconds,
+                    "gpu": gpu_name(),
+                    "model": models.whisper_model,
+                }
         duration = len(audio) / SAMPLE_RATE
         await progress.update(0.65, force=True)
 
@@ -707,8 +811,8 @@ async def retranscribe_words(
 
     Changes nothing about the upload itself. Returns `wordsKey`, or `skipped`
     with the reason when the language isn't supported or the result can't be
-    trusted, with `useWhisper` as `transcribe` would, or when `languages` leaves
-    it out. Words from an earlier run (a dry run) are reused.
+    trusted, with `useWhisper` when `transcribe` would have Whisper try (it can still
+    keep these words over Whisper's), or when `languages` leaves it out. Words from an earlier run (a dry run) are reused.
     """
     started = time.monotonic()
     ingest = _ingest(storage_location)
@@ -747,7 +851,7 @@ async def retranscribe_words(
                 return {"language": spoken, "skipped": INTERPRETED, "useWhisper": True}
             steps: dict[str, list[str]] = {}
             try:
-                [words], seconds, holes_filled, loops_checked = await run_cohere_transcribe_2(
+                [words], seconds, holes_filled, loops_checked, _ = await run_cohere_transcribe_2(
                     models, wav_path, spoken, steps=steps
                 )
             except UntimedWordsError as err:

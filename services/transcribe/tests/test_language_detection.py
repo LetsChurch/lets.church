@@ -316,7 +316,7 @@ def test_the_words_before_each_cleanup_are_recorded(monkeypatch) -> None:
 
     monkeypatch.setattr(speech, "blocking", blocking)
     steps: dict[str, list[str]] = {}
-    [out], _, holes_filled, loops_checked = asyncio.run(
+    [out], _, holes_filled, loops_checked, _ = asyncio.run(
         speech.run_cohere_transcribe_2(cast(Any, models), Path("a.wav"), "en", steps=steps)
     )
     assert {step: " ".join(said) for step, said in steps.items()} == {
@@ -713,3 +713,92 @@ def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, m
         "skipped": "in English and another language by turns, for an interpreter",
         "useWhisper": True,
     }
+
+
+@pytest.fixture
+def keep(monkeypatch: pytest.MonkeyPatch):
+    said = [f"word{i}" for i in range(40)] + ["stuck"] * 13
+    words = [{"word": w, "start": i, "end": i + 1} for i, w in enumerate(said)]
+    stored: list[Any] = []
+
+    async def store(*args: Any, **_kw: Any) -> None:
+        stored.append(args[3])
+
+    logger = SimpleNamespace(warning=lambda *_: None, exception=lambda *_: None)
+    monkeypatch.setattr(activities, "activity", SimpleNamespace(logger=logger))
+    monkeypatch.setattr(activities, "store_words_record", store)
+    monkeypatch.setattr(activities, "gpu_name", lambda: "gpu")
+
+    def run(
+        whisper: int = 4,
+        *,
+        fails: bool = False,
+        loops_checked: bool = True,
+        forced: bool = False,
+        left: int = 1,
+        stuck: int = 13,
+        rejected_finished: bool = False,
+    ) -> tuple[Any, list[Any]]:
+        async def finish(*args: Any, **_kw: Any) -> Any:
+            if fails:
+                raise CohereTranscribe2Error("broken")
+            return speech.Recognition([args[3][0][: 40 + left]], args[4] + 1, True, loops_checked)
+
+        monkeypatch.setattr(activities, "finish_words", finish)
+        rejected = activities._UseWhisper(
+            "20% of words are a repeating loop",
+            CLIPS,
+            "en",
+            rejected=words[: 40 + stuck],
+            rejected_seconds=2.0,
+            rejected_finished=rejected_finished,
+        )
+        kept = asyncio.run(
+            activities._keep_over_whisper(
+                cast(Any, None),
+                Path("a.wav"),
+                [0.0] * 16000 * 60,
+                (None, "bucket"),
+                "key",
+                rejected,
+                [{"words": words[:whisper]}],
+                detected=True,
+                forced=forced,
+            )
+        )
+        return kept, stored
+
+    return run
+
+
+def test_words_rejected_for_a_loop_are_kept_when_whisper_misses_the_rest(keep) -> None:
+    kept, stored = keep()
+    assert kept.language == "en"
+    assert kept.timings == {"recognizeSeconds": 3.0, "gpu": "gpu"}
+    assert sum(len(s["words"]) for s in kept.segments) == 41
+    assert [len(words) for words in stored] == [41]
+
+
+def test_whispers_words_are_used_when_it_heard_the_recording(keep) -> None:
+    assert keep(30) == (None, [])
+
+
+def test_words_still_stuck_on_a_second_listen_arent_kept(keep) -> None:
+    assert keep(left=12)[0]
+    assert keep(left=13)[0] is None
+
+
+def test_words_that_were_already_finished_are_used_as_they_are(keep) -> None:
+    assert keep(rejected_finished=True)[0] is None
+    kept, stored = keep(rejected_finished=True, stuck=12, fails=True)
+    assert sum(len(s["words"]) for s in kept.segments) == 52
+    assert kept.reused_seconds == 2.0
+    assert stored == []
+
+
+@pytest.mark.parametrize("failure", [{"fails": True}, {"loops_checked": False}])
+def test_words_with_their_loops_still_in_arent_kept(keep, failure) -> None:
+    assert keep(**failure) == (None, [])
+    # A retranscription tries again later instead.
+    with pytest.raises(CohereTranscribe2Error):
+        keep(**failure, forced=True)

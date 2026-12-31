@@ -274,6 +274,15 @@ class Recognition(NamedTuple):
     # Whether these were listened to again; never for clips.
     holes_filled: bool
     loops_checked: bool
+    # False for the model's own words, which haven't been through `finish_words`.
+    finished: bool = True
+
+
+async def swap(park_whisper: Callable[[], None]) -> None:
+    try:
+        await swapping(park_whisper)
+    except Exception as exc:
+        raise CohereTranscribe2Error(f"Making room for Transcribe 2 failed: {exc}") from exc
 
 
 async def run_cohere_transcribe_2(
@@ -291,19 +300,9 @@ async def run_cohere_transcribe_2(
     `as_written`."""
     loop = asyncio.get_running_loop()
 
-    def record(step: str) -> None:
-        if steps is not None and results:
-            steps[step] = [w["word"] for w in results[0]]
-
     def report(fraction: float) -> None:
         if on_progress:
             asyncio.run_coroutine_threadsafe(on_progress(fraction), loop)
-
-    async def swap(park_whisper: Callable[[], None]) -> None:
-        try:
-            await swapping(park_whisper)
-        except Exception as exc:
-            raise CohereTranscribe2Error(f"Making room for Transcribe 2 failed: {exc}") from exc
 
     async with models.engines.cohere_transcribe_2(swap):
         results, seconds = await blocking(
@@ -312,15 +311,40 @@ async def run_cohere_transcribe_2(
             ),
             "transcribing with Transcribe 2",
         )
-    holes_filled = loops_checked = False
+    as_heard = Recognition(
+        results, seconds, holes_filled=False, loops_checked=False, finished=False
+    )
     if language is None or as_written:
-        return Recognition(results, seconds, holes_filled, loops_checked)
-    if clips is None:
+        return as_heard
+    if clips is None and find_loops(results[0]) and transcript_problem(results[0], language):
+        # The caller asks the same and has Whisper do the whole recording. With
+        # words added or cleaned away, it could get another answer.
+        return as_heard
+    return await finish_words(
+        models, wav_path, language, results, seconds, whole=clips is None, steps=steps
+    )
+
+
+async def finish_words(
+    models: ModelManager,
+    wav_path: Path,
+    language: str,
+    results: list[list[dict[str, Any]]],
+    seconds: float,
+    *,
+    whole: bool,
+    steps: dict[str, list[str]] | None = None,
+) -> Recognition:
+    """Transcribe 2's words with what it got stuck on or skipped heard again, for a
+    `whole` recording, and without its false breaks and stumbles."""
+
+    def record(step: str) -> None:
+        if steps is not None and results:
+            steps[step] = [w["word"] for w in results[0]]
+
+    holes_filled = loops_checked = False
+    if whole:
         loops_checked = not find_loops(results[0])
-        if not loops_checked and transcript_problem(results[0], language):
-            # The caller asks the same and has Whisper do the whole recording. With
-            # words added or cleaned away, it could get another answer.
-            return Recognition(results, seconds, holes_filled, loops_checked)
         # Before the holes: what the model missed while stuck isn't one yet.
         if not loops_checked:
             # As for the holes, a failure isn't worth another.

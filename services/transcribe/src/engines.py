@@ -129,21 +129,11 @@ def looped_share(tokens: list[str]) -> float:
     return looped / len(tokens) if tokens else 0.0
 
 
-def transcript_problem(words: Iterable[dict[str, Any]], language: str) -> str | None:
-    """Why a Transcribe 2 transcript can't be trusted, or None if it can.
-
-    Given audio it can't handle, the model answers with fluent text in another
-    language or script, or loops on a phrase, and reports no error: Koine Greek
-    lessons came back with Chinese and Korean characters in them.
-    """
-    text = [w["word"] for w in words]
-    tokens = [t for w in text if (t := bare(w))]
-    if not tokens:
-        return "no words"
-
+def script_problem(words: Iterable[dict[str, Any]], language: str) -> str | None:
+    """Why the letters can't be the language's, or None if they can."""
     expected = _SCRIPTS.get(language, ("LATIN",))
     counts = {"expected": 0, "latin": 0, "foreign": 0}
-    for char in "".join(text):
+    for char in "".join(w["word"] for w in words):
         if not char.isalpha():
             continue
         script = unicodedata.name(char, "").split(" ")[0]
@@ -159,11 +149,66 @@ def transcript_problem(words: Iterable[dict[str, Any]], language: str) -> str | 
             return f"{counts['foreign'] / letters:.0%} of letters are in another script"
         if counts["latin"] / letters > MAX_LATIN_IN_OTHER_SCRIPT:
             return f"{counts['latin'] / letters:.0%} of letters are Latin, not {language}"
+    return None
 
+
+def transcript_problem(words: list[dict[str, Any]], language: str) -> str | None:
+    """Why a Transcribe 2 transcript can't be trusted, or None if it can.
+
+    Given audio it can't handle, the model answers with fluent text in another
+    language or script, or loops on a phrase, and reports no error: Koine Greek
+    lessons came back with Chinese and Korean characters in them.
+    """
+    tokens = [t for w in words if (t := bare(w["word"]))]
+    if not tokens:
+        return "no words"
+
+    if problem := script_problem(words, language):
+        return problem
     share = looped_share(tokens)
     if share > MAX_LOOPED_SHARE:
         return f"{share:.0%} of words are a repeating loop"
     return None
+
+
+# To be kept anyway, a looping transcript needs this many words outside the loops, in
+# all and by the minute, and no more than this share in them: with nobody speaking, the
+# model writes little else.
+MIN_WORDS_TO_KEEP = 20
+MIN_WORDS_PER_MINUTE_TO_KEEP = 10
+MAX_LOOPED_TO_KEEP = 0.35
+# What's still said this many times in a row after a second listen isn't a chorus.
+MAX_REPEATS_TO_KEEP = 12
+
+
+def _outside_loops(words: Iterable[dict[str, Any]]) -> tuple[int, float]:
+    """How many words aren't in a loop, and the share that is."""
+    tokens = [t for w in words if (t := bare(w["word"]))]
+    share = looped_share(tokens)
+    return round(len(tokens) * (1 - share)), share
+
+
+def is_better_than_whisper(
+    words: list[dict[str, Any]], language: str, whisper: list[dict[str, Any]], duration: float
+) -> bool:
+    """Whether to keep a transcript that was rejected for its loops alone, because
+    Whisper has written less than half as many words, loops aside.
+
+    Whisper is given only what sounds like speech to a voice detector. In an old
+    recording of a funeral, that was 27 seconds of 48 minutes.
+    """
+    if script_problem(words, language):
+        return False
+    said, looped = _outside_loops(words)
+    enough = max(MIN_WORDS_TO_KEEP, MIN_WORDS_PER_MINUTE_TO_KEEP * duration / 60)
+    if said < enough or looped > MAX_LOOPED_TO_KEEP:
+        return False
+    return _outside_loops(whisper)[0] * 2 < said
+
+
+def is_still_stuck(words: list[dict[str, Any]]) -> bool:
+    tokens = [t for w in words if (t := bare(w["word"]))]
+    return bool(repeats(tokens, MAX_REPEATS_TO_KEEP + 1))
 
 
 def words_key(s3_upload_key: str) -> str:

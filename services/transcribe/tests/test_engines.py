@@ -4,6 +4,7 @@ from src.engines import (
     MAX_SEGMENT_SECONDS,
     MODEL,
     build_words_record,
+    is_better_than_whisper,
     looped_share,
     model_revision,
     parse_languages,
@@ -136,3 +137,32 @@ def test_the_model_is_full_unless_dev_asks_for_nano():
     assert model_revision("nano") == models["nano"]["revision"]
     with pytest.raises(ValueError, match="full, nano"):
         model_revision("Nano")
+
+
+LOOPING = " ".join(f"word{i}" for i in range(40)) + " and so" * 8
+
+
+def test_a_looping_transcript_is_kept_when_whisper_missed_most_of_the_recording() -> None:
+    looping = say(LOOPING)
+    assert transcript_problem(looping, "en")
+    heard = [f"word{i}" for i in range(21)]
+    assert is_better_than_whisper(looping, "en", say(" ".join(heard[:19])), 60)
+    # The words in a loop don't count, neither here nor in Whisper's.
+    assert not is_better_than_whisper(looping, "en", say(" ".join(heard)), 60)
+    assert is_better_than_whisper(looping, "en", say(" ".join(heard[:19]) + " thank you" * 200), 60)
+    # In an hour, 40 words are more likely made up.
+    assert not is_better_than_whisper(looping, "en", [], 3600)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "안녕하세요 반갑습니다 " * 20,
+        # Over music or noise, with nobody speaking.
+        "I'm going to be here " + "no, " * 6,
+        " ".join(f"word{i}" for i in range(40)) + " no," * 150,
+    ],
+)
+def test_nonsense_isnt_kept_however_little_whisper_wrote(text: str) -> None:
+    assert not is_better_than_whisper(say(text), "en", [], 60)

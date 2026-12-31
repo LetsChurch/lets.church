@@ -174,6 +174,19 @@ the noise before a service it wrote "I'm gonna be honest with you" 13 times. A
 transcript with more than 5% of its words in loops goes to Whisper as a whole
 (`transcript_problem`), but these were a smaller share, and commas didn't count.
 
+Whisper is given only what sounds like speech to a voice detector, which in an old recording
+can be next to nothing: 27 seconds of a 48-minute funeral. So when Whisper writes less than half
+as many words as Transcribe 2, not counting loops in either, Transcribe 2's are kept, with the
+loops heard again as below (`_keep_over_whisper`). The funeral has 4,260 words that way, and had
+77 from Whisper. It's not for a transcript in another script. And since the model makes up little
+but loops over music or noise, nor for one with:
+
+- more than 35% of its words in loops, or a phrase more than 12 times in a row after the second
+  listen;
+- under 20 words outside the loops, or under 10 a minute.
+
+A dry run doesn't have Whisper transcribe, so it lists these as Whisper's.
+
 So `redo_loops` (`services/transcribe/src/speech.py`) has the large Whisper listen
 again to each stretch where a phrase of up to 8 words, or a punctuation mark, comes
 6 times or more in a row (`src/loops.py`). It runs for new uploads and
