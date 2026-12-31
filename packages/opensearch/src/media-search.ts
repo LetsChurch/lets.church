@@ -1,3 +1,4 @@
+import { hasUnspaced } from '@letschurch/util/word-spacing';
 import { z } from 'zod';
 
 import {
@@ -14,6 +15,7 @@ import {
   originalParagraphQuery,
   originalSnippet,
   showOriginals,
+  STOP_WORDS,
 } from './original-words';
 
 export { MEDIA_INDEX, RRF_PIPELINE, SPEAKER_VECTOR_INDEX };
@@ -87,6 +89,44 @@ const KNN_K = 50;
 // results and a far more relevant facet set. Applied only to the set-defining
 // clauses (multi_match + nested match), not the phrase boosts.
 const LEXICAL_QUERY_ANALYZER = 'stop';
+
+// The words of "約翰福音3:16" and "耶穌,grace". "ー" is in both kana.
+const CJK = String.raw`\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー`;
+const CJK_OR_OTHER_WORD = new RegExp(
+  String.raw`[[${CJK}]&&\p{L}]+|[\p{L}--[${CJK}]][[\p{L}\p{M}\p{N}'’]--[${CJK}]]*`,
+  'gv',
+);
+
+/** Any of the fields has enough of the query's words. */
+function matchWords(query: string, fields: string[]): OsQuery {
+  const words = (text: string): OsQuery => ({
+    multi_match: {
+      query: text,
+      fields,
+      minimum_should_match: '2<70%',
+      analyzer: LEXICAL_QUERY_ANALYZER,
+    },
+  });
+  if (!hasUnspaced(query)) return words(query);
+  // Chinese and Japanese are indexed by the character, so a word is a phrase.
+  // Without what the analyzer drops, such as "3:16", or cuts, such as "G12": it
+  // would match nothing, and count as a word that's missing.
+  const terms = (query.match(CJK_OR_OTHER_WORD) ?? []).filter(
+    (t) => !/\p{N}/u.test(t) && !STOP_WORDS.has(t.toLowerCase()),
+  );
+  // "〇" is no letter. Without a clause, every upload would match.
+  if (terms.length === 0) return words(query);
+  return {
+    bool: {
+      should: terms.map((term) =>
+        hasUnspaced(term)
+          ? { multi_match: { query: term, type: 'phrase', fields } }
+          : words(term),
+      ),
+      minimum_should_match: '2<70%',
+    },
+  };
+}
 
 // Paragraph-level semantic signal via EXACT cosine, not ANN kNN. Approximate
 // nested `paragraphs.embedding` kNN forced faiss to load a ~100GB HNSW graph
@@ -685,22 +725,15 @@ export function buildMediaHybridBody({
 
   // (1) BM25 lexical
   const lexicalShould: OsQuery[] = [
-    {
-      multi_match: {
-        query: trimmed,
-        fields: DOC_LEXICAL_FIELDS,
-        analyzer: LEXICAL_QUERY_ANALYZER,
-        // Require a real term overlap (matches the nested paragraph clause's
-        // rule): `multi_match` defaults to OR, so without this a single stray
-        // common word ("term") matches a whole doc — off-topic/gibberish queries
-        // then surface loose OR-token noise. On the hybrid path the kNN relevance
-        // probe used to suppress that; the lexical instant-results path (no
-        // probe) relies on this floor instead. `2<70%`: ≤2 terms → all required,
-        // >2 → 70% (stopwords already dropped by the `stop` analyzer). Applied to
-        // both the result query and the facet query so facets match the results.
-        minimum_should_match: '2<70%',
-      },
-    },
+    // Require a real term overlap (matches the nested paragraph clause's
+    // rule): `multi_match` defaults to OR, so without this a single stray
+    // common word ("term") matches a whole doc — off-topic/gibberish queries
+    // then surface loose OR-token noise. On the hybrid path the kNN relevance
+    // probe used to suppress that; the lexical instant-results path (no
+    // probe) relies on this floor instead. `2<70%`: ≤2 terms → all required,
+    // >2 → 70% (stopwords already dropped by the `stop` analyzer). Applied to
+    // both the result query and the facet query so facets match the results.
+    matchWords(trimmed, DOC_LEXICAL_FIELDS),
     {
       nested: {
         path: 'paragraphs',
@@ -713,16 +746,11 @@ export function buildMediaHybridBody({
         // queries (5 words → 3, 10 → 7). The `stop` analyzer removes stopwords
         // from the query first, so they no longer count toward the total (or
         // scan their huge posting lists — see LEXICAL_QUERY_ANALYZER).
-        query: scopeToSpeaker({
-          // `textEn`: the English translation of a non-English paragraph
-          // (absent otherwise), so English queries find those sermons too.
-          multi_match: {
-            query: trimmed,
-            fields: ['paragraphs.text', 'paragraphs.textEn'],
-            minimum_should_match: '2<70%',
-            analyzer: LEXICAL_QUERY_ANALYZER,
-          },
-        }),
+        // `textEn`: the English translation of a non-English paragraph
+        // (absent otherwise), so English queries find those sermons too.
+        query: scopeToSpeaker(
+          matchWords(trimmed, ['paragraphs.text', 'paragraphs.textEn']),
+        ),
         // Score the doc by its single best-matching paragraph, not the average:
         // a video with one paragraph that nails the query shouldn't be diluted
         // by its many other, weakly-matching paragraphs.
@@ -882,16 +910,11 @@ export function buildMediaSnippetBody(
     {
       nested: {
         path: 'paragraphs',
-        query: scopeToSpeaker({
-          // `textEn`: the English translation of a non-English paragraph
-          // (absent otherwise), so English queries find those sermons too.
-          multi_match: {
-            query: trimmed,
-            fields: ['paragraphs.text', 'paragraphs.textEn'],
-            minimum_should_match: '2<70%',
-            analyzer: LEXICAL_QUERY_ANALYZER,
-          },
-        }),
+        // `textEn`: the English translation of a non-English paragraph
+        // (absent otherwise), so English queries find those sermons too.
+        query: scopeToSpeaker(
+          matchWords(trimmed, ['paragraphs.text', 'paragraphs.textEn']),
+        ),
         score_mode: 'max',
         inner_hits: paragraphInnerHits(PARA_BM25, innerHitsSize, highlight),
       },
@@ -1395,35 +1418,23 @@ export function buildMediaFacetBody(
   }
 
   const should: OsQuery[] = [
-    {
-      multi_match: {
-        query: trimmed,
-        fields: DOC_LEXICAL_FIELDS,
-        analyzer: LEXICAL_QUERY_ANALYZER,
-        // Require a real term overlap (matches the nested paragraph clause's
-        // rule): `multi_match` defaults to OR, so without this a single stray
-        // common word ("term") matches a whole doc — off-topic/gibberish queries
-        // then surface loose OR-token noise. On the hybrid path the kNN relevance
-        // probe used to suppress that; the lexical instant-results path (no
-        // probe) relies on this floor instead. `2<70%`: ≤2 terms → all required,
-        // >2 → 70% (stopwords already dropped by the `stop` analyzer). Applied to
-        // both the result query and the facet query so facets match the results.
-        minimum_should_match: '2<70%',
-      },
-    },
+    // Require a real term overlap (matches the nested paragraph clause's
+    // rule): `multi_match` defaults to OR, so without this a single stray
+    // common word ("term") matches a whole doc — off-topic/gibberish queries
+    // then surface loose OR-token noise. On the hybrid path the kNN relevance
+    // probe used to suppress that; the lexical instant-results path (no
+    // probe) relies on this floor instead. `2<70%`: ≤2 terms → all required,
+    // >2 → 70% (stopwords already dropped by the `stop` analyzer). Applied to
+    // both the result query and the facet query so facets match the results.
+    matchWords(trimmed, DOC_LEXICAL_FIELDS),
     {
       nested: {
         path: 'paragraphs',
-        query: scopeToSpeaker({
-          // `textEn`: the English translation of a non-English paragraph
-          // (absent otherwise), so English queries find those sermons too.
-          multi_match: {
-            query: trimmed,
-            fields: ['paragraphs.text', 'paragraphs.textEn'],
-            minimum_should_match: '2<70%',
-            analyzer: LEXICAL_QUERY_ANALYZER,
-          },
-        }),
+        // `textEn`: the English translation of a non-English paragraph
+        // (absent otherwise), so English queries find those sermons too.
+        query: scopeToSpeaker(
+          matchWords(trimmed, ['paragraphs.text', 'paragraphs.textEn']),
+        ),
         score_mode: 'max',
       },
     },

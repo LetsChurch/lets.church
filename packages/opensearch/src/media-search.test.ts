@@ -10,6 +10,7 @@ import {
   buildMediaFacetBody,
   buildMediaHybridBody,
   buildMediaLexicalRequest,
+  buildMediaSnippetBody,
   MEDIA_INDEX,
   mergeParagraphSnippets,
   type MediaFacetKey,
@@ -458,6 +459,42 @@ describe('English translations of metadata', () => {
     ).filter((c) => c.type === 'phrase');
     expect(phrases).toContainEqual(
       expect.objectContaining({ fields: ['title', 'titleEn'] }),
+    );
+  });
+
+  // Results, their passages and the facets have to find the same sermons.
+  it.each([
+    ['results', buildMediaHybridBody],
+    [
+      'passages',
+      (args: BuildMediaSearchArgs) => buildMediaSnippetBody(args, ['a']),
+    ],
+    ['facets', buildMediaFacetBody],
+  ])('looks for Chinese words as phrases in the %s', (_name, build) => {
+    const fields = ['paragraphs.text', 'paragraphs.textEn'];
+    const body = (lexicalText: string) =>
+      JSON.stringify(build({ lexicalText }));
+    const phrase = (query: string) =>
+      JSON.stringify({ multi_match: { query, type: 'phrase', fields } });
+    expect(body('耶穌基督，grace')).toContain(phrase('耶穌基督'));
+    expect(body('耶穌基督，grace')).toContain('"query":"grace","fields"');
+    expect(body('grace')).not.toContain('phrase');
+    expect(body('約翰福音3:16')).toContain(
+      `"should":[${phrase('約翰福音')}],"minimum_should_match"`,
+    );
+    expect(body('G12 教會')).toContain(
+      `"should":[${phrase('教會')}],"minimum_should_match"`,
+    );
+    expect(body('耶穌,恩典')).toContain(
+      `"should":[${phrase('耶穌')},${phrase('恩典')}],"minimum_should_match"`,
+    );
+    expect(body('ハレルヤー')).toContain(phrase('ハレルヤー'));
+    expect(body("don't 恩典")).toContain(`"query":"don't","fields"`);
+    expect(body('〇')).not.toContain('"should":[],');
+    expect(body('〇')).toContain('"query":"〇","fields"');
+    // The analyzer would leave nothing of these to match.
+    expect(body('the 恩典 3:16')).toContain(
+      `"should":[${phrase('恩典')}],"minimum_should_match"`,
     );
   });
 });
