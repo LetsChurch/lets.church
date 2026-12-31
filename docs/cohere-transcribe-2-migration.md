@@ -21,8 +21,7 @@ the transcribe worker's four steps:
 Transcribe 2 [tells the language](#language) too, from clips of the recording. The large
 Whisper loads only to transcribe what Transcribe 2 can't, or for a stretch where
 Transcribe 2 [got stuck](#loops). We accept ar, de, el, en, es, fr, it, ko, nl, pl, pt and
-vi. The model also knows ja and zh, but times them by character, and our transcripts join
-words with spaces.
+vi. The model also knows ja and zh, but times them by character.
 
 ## Language
 
@@ -90,14 +89,53 @@ Known limits:
 - A recording that switches languages too often for most clips to be clearly in one goes to
   Whisper.
 
+### Sermons with an interpreter
+
+When a preacher speaks English and an interpreter repeats each sentence, the transcript should
+be the English. The clips above can't be relied on to show that: Transcribe 2 often writes only the
+interpreter's language, and even translates the preacher into it. So unless the language is
+clearly English, it writes the same clips down again, this time told they're in English. It then
+writes both speakers, and leaves a clip with no English in it as it was. The recording is in
+English with an interpreter when (`preached_in_english`):
+
+- in at least four of the five clips, both times, 90% of the words are real words of the
+  language of their sentence, and
+- in more than half of the clips, told English, at least a fifth of the words are in English
+  sentences.
+
+Whisper then transcribes the whole recording, told it's in English, and leaves the interpreter out.
+Transcribe 2 mixes the two languages.
+
+The first condition is for languages Transcribe 2 doesn't know. Told English, it makes
+English-looking text of Swedish, with real English sentences here and there.
+
+Tried on 2026-12-30 on 76 recordings in German, Dutch, Spanish, Chinese and Swedish: 27 of the
+28 with an interpreter were found, and none of the 48 without one was taken for English. Of the
+26 in Swedish, none had more than three clips of real words when the model was told nothing.
+Another ten or so in seven other languages had no English in what the model wrote. It adds the
+same two and a half minutes of audio again, and only for recordings that aren't clearly in
+English.
+
+Known limits:
+
+- It can't tell which of the two is preaching. A sermon in Spanish interpreted into English would
+  also come out in English only, from the interpreter.
+- A recording with under a minute of speech has too few clips to be taken for interpreted.
+- An interpreted sermon with English in fewer than three clips keeps the interpreter's language.
+  Setting `language_override` to `en` isn't enough: that skips this check, and Transcribe 2 mixes the
+  two. Whisper has to do it as well, which only a channel can be set to (`always_whisper`).
+- A recording mostly in English where the language is already clear isn't checked, so
+  Transcribe 2 writes the interpreter down too.
+
 ### Finding out why
 
 - The worker logs a `language check` line for each clip, with its time, likeliest language, share
-  of real words and the start of its text, then the answer. When Whisper takes over, `using
+  of real words and the start of its text, then the answer, and `interpreter check` lines for
+  the same clips told English. When Whisper takes over, `using
   Whisper:` has the reason.
 - The same clips, with their whole text, stay with the source file in the ingest bucket, as
   `languageClips`: in `.cohere-transcribe-2.json.gz`, or `.whisper.json.gz` when Whisper took
-  the recording. It's empty when an editor chose the language. An upload
+  the recording. `toldEnglish` is what the second check wrote. It's empty when an editor chose the language. An upload
   that a run leaves out keeps neither file, only the shares, in the reason on its row.
 - For a retranscription, the reason is on its row on the **Retranscribe** page.
 

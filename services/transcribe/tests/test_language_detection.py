@@ -40,11 +40,12 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
         fails: bool | Exception = False,
         language: str | None = None,
         detect: Any = None,
+        interpreted: bool = False,
         **forced: Any,
     ) -> tuple[Any, Any]:
-        async def detects(*_args: Any) -> tuple[str | None, list[ClipLanguage]]:
+        async def detects(*_args: Any) -> speech.HeardLanguage:
             assert language is None, "an editor's language needs no detecting"
-            return detected, CLIPS
+            return speech.HeardLanguage(detected, CLIPS, interpreted)
 
         async def cohere_transcribe_2(_models: Any, _wav: Any, spoken: str, **_kw: Any) -> Any:
             told.append(spoken)
@@ -122,6 +123,14 @@ def test_retranscribing_gives_whisper_what_cohere_transcribe_2_cant_do(
     assert result == activities._UseWhisper(reason, CLIPS, detected)
 
 
+def test_whisper_does_an_interpreted_sermon_told_its_in_english(recognize) -> None:
+    whisper = activities._UseWhisper("preached in English with an interpreter", CLIPS, "en")
+    for options in ({}, FORCED, {**FORCED, "languages": ["en"]}):
+        assert recognize("en", interpreted=True, **options) == (whisper, [])
+    left_out = recognize("en", interpreted=True, **FORCED, languages=["es"])[0]
+    assert left_out == activities._LeftOut("it is in en, which this run leaves out")
+
+
 def test_says_whether_a_language_is_off_or_unsupported(recognize) -> None:
     assert recognize("es")[0].reason == "Transcribe 2 is off for es"
     assert recognize(None, language="sv")[0].reason == "Transcribe 2 doesn't support sv"
@@ -187,7 +196,7 @@ def test_the_language_comes_from_clips_across_the_recording(monkeypatch) -> None
     monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 100.0)])
     audio = [0.0] * 100 * speech.SAMPLE_RATE
     detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
-    language, clips = asyncio.run(detect)
+    language, clips, _ = asyncio.run(detect)
     assert language == "en"
     [(told, spans)] = asked
     assert told is None
@@ -200,8 +209,52 @@ def test_the_language_comes_from_clips_across_the_recording(monkeypatch) -> None
     asked.clear()
     monkeypatch.setattr(speech, "speech_in", lambda _audio: [])
     detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
-    assert asyncio.run(detect) == (None, [])
+    assert asyncio.run(detect) == (None, [], False)
     assert asked == []
+
+
+def heard_in(monkeypatch, untold: str, told: str) -> tuple[speech.HeardLanguage, list[Any], str]:
+    pytest.importorskip("wordfreq")
+    logged: list[str] = []
+    asked: list[Any] = []
+
+    async def recognized(_models: Any, _wav: Any, language: Any, spans: Any, **options: Any) -> Any:
+        asked.append((language, options))
+        text = untold if language is None else told
+        said = [{"word": w, "start": 0.0, "end": 1.0} for w in text.split()]
+        return speech.Recognition([said for _ in spans], 1.0, False, False)
+
+    async def blocking(run: Any, _detail: str) -> Any:
+        return run()
+
+    logger = SimpleNamespace(info=logged.append)
+    monkeypatch.setattr(speech, "activity", SimpleNamespace(logger=logger))
+    monkeypatch.setattr(speech, "run_cohere_transcribe_2", recognized)
+    monkeypatch.setattr(speech, "blocking", blocking)
+    monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 600.0)])
+    audio = [0.0] * 600 * speech.SAMPLE_RATE
+    heard = asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio))
+    return heard, asked, "\n".join(logged)
+
+
+GERMAN = "Und wir wissen, dass denen, die Gott lieben, alle Dinge zum Besten dienen."
+
+
+def test_an_interpreted_sermon_is_in_english(monkeypatch) -> None:
+    both = f"And we know that all things work together for good. {GERMAN}"
+    heard, asked, logged = heard_in(monkeypatch, GERMAN, both)
+    assert (heard.language, heard.interpreted) == ("en", True)
+    assert [clip.record()["toldEnglish"] for clip in heard.clips] == [both] * 5
+    # Cleaned up, the words would lose sentence ends that this needs.
+    assert asked == [(None, {}), ("en", {"as_written": True})]
+    assert "interpreter check: 45-75s told English: 43% English, 100% real words" in logged
+    assert "interpreter check: English, interpreted (1.0s)" in logged
+
+
+def test_a_sermon_in_one_other_language_is_not_interpreted(monkeypatch) -> None:
+    heard, _, logged = heard_in(monkeypatch, GERMAN, GERMAN)
+    assert (heard.language, heard.interpreted) == ("de", False)
+    assert logged.endswith("interpreter check: no (1.0s)")
 
 
 def test_a_broken_punctuation_model_fails_as_cohere_transcribe_2(monkeypatch) -> None:
@@ -620,7 +673,7 @@ def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, m
         return None
 
     async def unclear(*_args: Any) -> Any:
-        return None, CLIPS
+        return speech.HeardLanguage(None, CLIPS)
 
     for name, fake in {
         "_ingest": lambda _location: (None, "bucket"),
@@ -640,5 +693,20 @@ def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, m
     assert result == {
         "language": None,
         "skipped": f"not clearly a language Transcribe 2 knows (real words: de 60%){more}",
+        "useWhisper": True,
+    }
+
+    async def interpreted(*_args: Any) -> Any:
+        return speech.HeardLanguage("en", CLIPS, interpreted=True)
+
+    monkeypatch.setattr(activities, "detect_language", interpreted)
+    result = asyncio.run(
+        ActivityEnvironment().run(
+            activities.retranscribe_words, "upload", "key", "test", None, languages
+        )
+    )
+    assert result == {
+        "language": "en",
+        "skipped": "preached in English with an interpreter",
         "useWhisper": True,
     }

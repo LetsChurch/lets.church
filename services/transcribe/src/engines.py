@@ -215,6 +215,16 @@ def build_words_record(
     }
 
 
+def _detected_as_now(record: dict[str, Any]) -> bool:
+    # Without the clips, a small Whisper detected it, which heard Welsh and Arabic in
+    # English.
+    clips = record.get("languageClips")
+    if record.get("languageDetected") is not True or not clips:
+        return False
+    # From before the check for an interpreter: it could be in English after all.
+    return record.get("language") == "en" or all("toldEnglish" in clip for clip in clips)
+
+
 def reusable_words(record: Any, language: str | None) -> bool:
     """Whether a stored record is what transcribing again would give."""
     return (
@@ -224,13 +234,7 @@ def reusable_words(record: Any, language: str | None) -> bool:
         and record.get("punctuationRevision") == MODEL["punctuation"]["revision"]
         and record.get("windowSeconds") == WINDOW_SECONDS
         and record.get("holesFilled") is True
-        and (
-            # Without the clips, a small Whisper detected it, which heard Welsh and
-            # Arabic in English.
-            record.get("languageDetected") is True and bool(record.get("languageClips"))
-            if language is None
-            else record.get("language") == language
-        )
+        and (_detected_as_now(record) if language is None else record.get("language") == language)
         and isinstance(record.get("words"), list)
         and (record.get("loopCheck") == LOOP_CHECK or not find_loops(record["words"]))
     )

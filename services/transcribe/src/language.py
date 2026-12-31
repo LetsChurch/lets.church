@@ -41,6 +41,18 @@ MIN_CLEAR_CLIPS = 0.75
 # lists are mostly foreign words and typos.
 MIN_FREQUENCY = 2.5
 
+# A shorter sentence can be real words of a few languages, so it says little about
+# which one it's in.
+MIN_SENTENCE_WORDS = 4
+# Of a clip's words, for the preacher to be speaking English in it. Measured on
+# 2026-12-30: nearly all of an interpreted sermon's clips had 23% or more, and in
+# 45 recordings in one other language there was none at all.
+MIN_ENGLISH = 0.2
+
+# Fewer say too little about a whole recording: one English sentence in a short
+# video in Spanish would have all of it translated.
+MIN_INTERPRETED_CLIPS = 3
+
 # How common a word is in a language, on the Zipf scale; 0 when it isn't in it.
 Frequency = Callable[[str, str], float]
 
@@ -64,6 +76,9 @@ class ClipLanguage(NamedTuple):
     words: int
     different_words: int
     text: str
+    # What Transcribe 2 writes when it's told the clip is in English. Only asked when
+    # the recording isn't clearly in English.
+    told_english: str | None = None
 
     @property
     def is_clear(self) -> bool:
@@ -82,6 +97,7 @@ class ClipLanguage(NamedTuple):
             "words": self.words,
             "differentWords": self.different_words,
             "text": self.text,
+            **({} if self.told_english is None else {"toldEnglish": self.told_english}),
         }
 
 
@@ -149,6 +165,64 @@ def identify_clip(clip: Span, text: str, frequency: Frequency = word_frequency) 
     )
 
 
+# After a sentence, or between Latin letters and those of another script: an
+# interpreter starts when the preacher stops, whether or not there's a period.
+# Kana and Han, Hangul, Arabic and Greek.
+_OTHER_SCRIPT = r"\u3040-\u9fff\uac00-\ud7af\u0620-\u06ff\u0370-\u03ff\u1f00-\u1fff"
+_SENTENCES = re.compile(
+    r"(?<=[.?!…。？！؟۔;\u037e])\s*"
+    rf"|(?<=[{_OTHER_SCRIPT}])[\s,，、،]*(?=[A-Za-z])"
+    rf"|(?<=[A-Za-z,.])\s*(?=[{_OTHER_SCRIPT}])"
+)
+
+
+# Chinese, which has no word list here. With kana it's Japanese, which is how the
+# model writes Hebrew and Hindi.
+_HAN = re.compile(r"[\u3400-\u9fff]")
+# Not "・", which Chinese puts in foreign names.
+_KANA = re.compile(r"[\u3040-\u30fa\u30fc-\u30ff]")
+
+
+class Mixture(NamedTuple):
+    """What a clip in more than one language is made of, as shares of its words."""
+
+    english: float
+    # Real words of the language of the sentence they're in.
+    real_words: float
+    different_words: int
+
+    @property
+    def is_clear(self) -> bool:
+        return self.different_words >= MIN_WORDS and self.real_words >= MIN_REAL_WORDS
+
+    def __str__(self) -> str:
+        return f"{self.english:.0%} English, {self.real_words:.0%} real words"
+
+
+def mixture_of(text: str, frequency: Frequency = word_frequency) -> Mixture:
+    total = english = 0
+    real = 0.0
+    different: set[str] = set()
+    for sentence in _SENTENCES.split(text):
+        characters = _HAN.findall(sentence)
+        rest = _HAN.sub(" ", sentence)
+        found = identify_clip((0.0, 0.0), rest, frequency)
+        different.update(characters, words_in(rest))
+        total += found.words + len(characters)
+        real += found.real_words * found.words
+        if not _KANA.search(sentence):
+            real += len(characters)
+        if (
+            found.language == "en"
+            and found.words >= MIN_SENTENCE_WORDS
+            and found.real_words >= MIN_REAL_WORDS
+        ):
+            english += found.words
+    if not total:
+        return Mixture(0.0, 0.0, 0)
+    return Mixture(english / total, real / total, len(different))
+
+
 def language_of(clips: list[ClipLanguage]) -> str | None:
     """The language that more than half of the clips are in, when nearly all of
     them are clearly in some language."""
@@ -157,6 +231,30 @@ def language_of(clips: list[ClipLanguage]) -> str | None:
         return None
     [(language, count)] = clear.most_common(1)
     return language if count * 2 > len(clips) else None
+
+
+def preached_in_english(clips: list[ClipLanguage], frequency: Frequency = word_frequency) -> bool:
+    """Whether it's a sermon in English with an interpreter, rather than one in
+    another language, from what Transcribe 2 writes told nothing and told English.
+
+    Told nothing, it can put a whole clip in the interpreter's language, or even
+    translate the preacher into it. Told English, it writes what each of them says,
+    and leaves a clip with no English in it as it was. The exception is a language it
+    doesn't know: Swedish then looks like English, but not all of it is real words,
+    either way.
+    """
+    asked = [c for c in clips if c.told_english is not None]
+    if len(asked) < MIN_INTERPRETED_CLIPS:
+        return False
+    told = [mixture_of(c.told_english or "", frequency) for c in asked]
+    untold = [mixture_of(c.text, frequency) for c in asked]
+    return all(
+        sum(m.is_clear for m in mixtures) >= MIN_CLEAR_CLIPS * len(asked)
+        for mixtures in (told, untold)
+    ) and sum(m.english >= MIN_ENGLISH for m in told) * 2 > len(asked)
+
+
+INTERPRETED = "preached in English with an interpreter"
 
 
 def why_unclear(clips: list[ClipLanguage]) -> str:

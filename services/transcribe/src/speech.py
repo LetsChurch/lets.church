@@ -36,7 +36,14 @@ from .engines import (
     words_key,
 )
 from .holes import Span, fill_hole, find_holes, has_speech, padded
-from .language import ClipLanguage, clips_to_check, identify_clip, language_of
+from .language import (
+    ClipLanguage,
+    clips_to_check,
+    identify_clip,
+    language_of,
+    mixture_of,
+    preached_in_english,
+)
 from .loops import (
     both_may_be_stuck,
     find_loops,
@@ -76,16 +83,22 @@ def speech_in(audio: Any) -> list[Span]:
     ]
 
 
-async def detect_language(
-    models: ModelManager, wav_path: Path, audio: Any
-) -> tuple[str | None, list[ClipLanguage]]:
-    """The language to tell Transcribe 2, or None when it isn't clearly one it
-    knows; and the clips that says so (see language.py)."""
+class HeardLanguage(NamedTuple):
+    # The one to tell Transcribe 2, or None when it isn't clearly one it knows.
+    language: str | None
+    # What says so (see language.py).
+    clips: list[ClipLanguage]
+    # In English with an interpreter. That's for Whisper, told English: it leaves the
+    # interpreter out, where Transcribe 2 mixes the two.
+    interpreted: bool = False
+
+
+async def detect_language(models: ModelManager, wav_path: Path, audio: Any) -> HeardLanguage:
     duration = len(audio) / SAMPLE_RATE
     spans = await blocking(lambda: clips_to_check(speech_in(audio), duration), "finding speech")
     if not spans:
         activity.logger.info("language check: no speech")
-        return None, []
+        return HeardLanguage(None, [])
     heard = await run_cohere_transcribe_2(models, wav_path, None, spans)
     clips = await blocking(
         lambda: [
@@ -98,7 +111,29 @@ async def detect_language(
     for clip in clips:
         activity.logger.info(f"language check: {clip}: {clip.text[:120]!r}")
     activity.logger.info(f"language check: {language or 'unclear'} ({heard.seconds:.1f}s)")
-    return language, clips
+    if language == "en":
+        return HeardLanguage(language, clips)
+
+    told = await run_cohere_transcribe_2(models, wav_path, "en", spans, as_written=True)
+    clips = [
+        clip._replace(told_english=" ".join(w["word"] for w in words))
+        for clip, words in zip(clips, told.results, strict=True)
+    ]
+
+    def interpreted() -> bool:
+        for clip in clips:
+            text = clip.told_english or ""
+            activity.logger.info(
+                f"interpreter check: {clip.start:.0f}-{clip.end:.0f}s told English: "
+                f"{mixture_of(text)}; told nothing: {mixture_of(clip.text)}: {text[:120]!r}"
+            )
+        return preached_in_english(clips)
+
+    if await blocking(interpreted, "looking for an interpreter"):
+        activity.logger.info(f"interpreter check: English, interpreted ({told.seconds:.1f}s)")
+        return HeardLanguage("en", clips, interpreted=True)
+    activity.logger.info(f"interpreter check: no ({told.seconds:.1f}s)")
+    return HeardLanguage(language, clips)
 
 
 def fill_holes(
@@ -248,10 +283,12 @@ async def run_cohere_transcribe_2(
     clips: list[tuple[float, float]] | None = None,
     on_progress: Callable[[float], Coroutine[Any, Any, None]] | None = None,
     steps: dict[str, list[str]] | None = None,
+    as_written: bool = False,
 ) -> Recognition:
     """Transcribe 2's words for each clip, or for the whole file. The words of the
     first clip after each step but the last go into `steps`. Only clips can be
-    without a language, and those get the model's words as they are."""
+    without a language, and those get the model's words as they are, like any
+    `as_written`."""
     loop = asyncio.get_running_loop()
 
     def record(step: str) -> None:
@@ -276,7 +313,7 @@ async def run_cohere_transcribe_2(
             "transcribing with Transcribe 2",
         )
     holes_filled = loops_checked = False
-    if language is None:
+    if language is None or as_written:
         return Recognition(results, seconds, holes_filled, loops_checked)
     if clips is None:
         loops_checked = not find_loops(results[0])

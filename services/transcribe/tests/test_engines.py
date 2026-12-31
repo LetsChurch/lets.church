@@ -111,6 +111,13 @@ def test_words_are_reused_only_when_transcribing_again_would_give_them():
     assert not reusable_words({**unchecked, **looped, "loopsChecked": True}, "en")
     assert reusable_words({**record, **looped}, "en")
     assert not reusable_words(None, None)
+    # From before the check for an interpreter, a sermon in English could be stored in
+    # the interpreter's language.
+    spanish = {**record, "language": "es"}
+    assert not reusable_words(spanish, None)
+    assert reusable_words(spanish, "es")
+    checked = [{"language": "es", "toldEnglish": "Y Dios"}]
+    assert reusable_words({**spanish, "languageClips": checked}, None)
     # An editor chose it, so it doesn't answer "detect the language".
     chosen = {**record, "languageDetected": False}
     assert reusable_words(chosen, "en")

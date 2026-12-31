@@ -13,6 +13,8 @@ from src.language import (
     clips_to_check,
     identify_clip,
     language_of,
+    mixture_of,
+    preached_in_english,
     why_unclear,
     word_frequency,
     words_in,
@@ -116,6 +118,63 @@ def test_nearly_all_clips_have_to_be_clear(texts, language) -> None:
     assert language_of([identify(text) for text in texts]) == language
 
 
+def interpreted(*clips: tuple[str, str]) -> bool:
+    """From what's written told nothing and told English."""
+    return preached_in_english(
+        [identify(untold)._replace(told_english=told) for untold, told in clips], frequency
+    )
+
+
+BOTH = f"{ENGLISH}. {SPANISH}."
+CHINESE = "我們曉得萬事都互相效力，叫愛神的人得益處。"
+
+
+def test_an_interpreter_is_heard_beside_the_preacher() -> None:
+    assert interpreted(*[(BOTH, BOTH)] * 5)
+    # Told nothing, the model can write only the interpreter's language.
+    assert interpreted(*[(SPANISH, BOTH)] * 5)
+    assert interpreted(*[(SPANISH, BOTH)] * 3, *[(SPANISH, SPANISH)] * 2)
+    # Not in most of it: it could be a guest, or a song.
+    assert not interpreted(*[(SPANISH, BOTH)] * 2, *[(SPANISH, SPANISH)] * 3)
+    assert not interpreted(*[(SPANISH, SPANISH)] * 5)
+    assert interpreted(*[(CHINESE, f"{ENGLISH} {CHINESE}")] * 5)
+    assert not interpreted(*[(CHINESE, CHINESE)] * 5)
+
+
+def test_a_language_the_model_does_not_know_is_not_interpreted() -> None:
+    # Told English, it makes English of some of it.
+    assert not interpreted(*[(SWEDISH, BOTH)] * 5)
+    assert not interpreted(*[(SPANISH, f"{ENGLISH}. {SWEDISH}.")] * 5)
+    assert not interpreted(*[(SPANISH, BOTH)] * 3, *[(SWEDISH, SWEDISH)] * 2)
+    assert interpreted(*[(SPANISH, BOTH)] * 4, (SWEDISH, SWEDISH))
+    # Too few words to say anything.
+    assert not interpreted(*[("Dios", "God work together for good")] * 5)
+    assert not interpreted(*[(SPANISH, "God work together for good")] * 5)
+    assert interpreted(*[(SPANISH, BOTH)] * 3)
+    assert not interpreted(*[(SPANISH, BOTH)] * 2)
+    assert not interpreted()
+    # Not asked.
+    assert not preached_in_english([identify(BOTH)] * 5, frequency)
+
+
+def test_a_clip_in_two_languages_is_measured_by_sentence() -> None:
+    assert mixture_of(BOTH, frequency) == (15 / 31, 1.0, 27)
+    assert mixture_of(SPANISH, frequency)[:2] == (0.0, 1.0)
+    # "all" and "for" are English, but too short to say who is speaking.
+    assert mixture_of(f"All for. {SPANISH}.", frequency).english == 0.0
+    assert mixture_of(f"{SPANISH}؟ {ENGLISH}", frequency) == mixture_of(BOTH, frequency)
+    switched = mixture_of(f"{ENGLISH} {KOREAN} {ENGLISH}, {KOREAN}", frequency)
+    assert switched[:2] == (pytest.approx(30 / (30 + 2 * len(words_in(KOREAN)))), 1.0)
+    # Chinese has no word list, but its characters count, without a period between.
+    mixed = mixture_of(f"{CHINESE} {ENGLISH} {CHINESE}", frequency)
+    assert mixed.english == pytest.approx(15 / 53)
+    assert mixed.real_words == 1.0
+    # That's how the model writes Hebrew.
+    assert mixture_of("ガドル神ムオド", frequency).real_words == 0.0
+    assert mixture_of("", frequency) == (0.0, 0.0, 0)
+    assert str(mixture_of(BOTH, frequency)) == "48% English, 100% real words"
+
+
 def test_says_what_it_heard() -> None:
     clips = [identify(ENGLISH), identify(SWEDISH), identify(HEBREW)]
     assert why_unclear(clips) == (
@@ -132,6 +191,7 @@ def test_says_what_it_heard() -> None:
         "differentWords": 12,
         "text": SWEDISH,
     }
+    assert clips[1]._replace(told_english="").record()["toldEnglish"] == ""
 
 
 def test_clips_are_spread_over_the_speech_not_the_recording() -> None:
@@ -181,3 +241,7 @@ def test_the_real_word_lists() -> None:
     assert identify_clip((0.0, 30.0), contractions).real_words == 1.0
     assert not identify_clip((0.0, 30.0), SWEDISH).is_clear
     assert not identify_clip((0.0, 30.0), HEBREW).is_clear
+
+
+def test_a_foreign_name_in_chinese_isnt_japanese():
+    assert mixture_of("約翰・加爾文是一位牧師。", frequency).real_words == 1

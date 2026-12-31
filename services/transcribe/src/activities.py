@@ -54,7 +54,7 @@ from .engines import (
     words_timings,
     words_to_segments,
 )
-from .language import ClipLanguage, why_unclear
+from .language import INTERPRETED, ClipLanguage, why_unclear
 from .locations import LEGACY_STORAGE_LOCATION, read_bucket_config
 from .models import ModelManager, get_model_manager
 from .pipeline import (
@@ -192,9 +192,10 @@ async def _recognize_with_cohere_transcribe_2(
     if stored is not None:
         language = stored["language"]
     clips: list[ClipLanguage] = []
+    interpreted = False
     if language is None:
         try:
-            language, clips = await detect_language(models, wav_path, audio)
+            language, clips, interpreted = await detect_language(models, wav_path, audio)
         except Exception:
             if forced:
                 raise
@@ -204,6 +205,8 @@ async def _recognize_with_cohere_transcribe_2(
             return _UseWhisper(why_unclear(clips), clips)
     if languages is not None and language not in languages:
         return _LeftOut(_left_out_reason(language))
+    if interpreted:
+        return _UseWhisper(INTERPRETED, clips, language)
     if language not in enabled:
         return _UseWhisper(_cant_do_reason(language), clips, language)
     steps: dict[str, list[str]] = {}
@@ -720,9 +723,9 @@ async def retranscribe_words(
         try:
             wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
             audio = await read_audio(wav_path)
-            spoken, clips = language, []
+            spoken, clips, interpreted = language, [], False
             if spoken is None:
-                spoken, clips = await detect_language(models, wav_path, audio)
+                spoken, clips, interpreted = await detect_language(models, wav_path, audio)
             if spoken is None:
                 reason = why_unclear(clips)
                 if languages is not None:
@@ -730,6 +733,8 @@ async def retranscribe_words(
                 return {"language": None, "skipped": reason, "useWhisper": True}
             if skipped := skip(spoken):
                 return skipped
+            if interpreted:
+                return {"language": spoken, "skipped": INTERPRETED, "useWhisper": True}
             steps: dict[str, list[str]] = {}
             try:
                 [words], seconds, holes_filled, loops_checked = await run_cohere_transcribe_2(
