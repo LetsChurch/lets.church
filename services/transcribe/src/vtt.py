@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .spacing import close_up, join_words
+
 # Max wall-clock duration of a single VTT cue. Sentences longer than this are
 # split at word boundaries so subtitles don't linger on screen. Display-only —
 # the JSON/plaintext keep full paragraph structure.
@@ -62,7 +64,7 @@ def cue_chunks(seg: dict[str, Any], max_seconds: float) -> list[tuple[float, flo
 
     words = seg.get("words") or []
     if end - start <= max_seconds or not words:
-        return [(start, end, text)]
+        return [(start, end, close_up(text))]
 
     cues: list[tuple[float, float, str]] = []
     chunk: list[dict[str, Any]] = []
@@ -73,7 +75,7 @@ def cue_chunks(seg: dict[str, Any], max_seconds: float) -> list[tuple[float, flo
                 (
                     chunk_start,
                     float(chunk[-1]["end"]),
-                    " ".join(str(x["word"]).strip() for x in chunk).strip(),
+                    join_words(str(x["word"]).strip() for x in chunk).strip(),
                 )
             )
             chunk = []
@@ -84,7 +86,7 @@ def cue_chunks(seg: dict[str, Any], max_seconds: float) -> list[tuple[float, flo
             (
                 chunk_start,
                 float(chunk[-1]["end"]),
-                " ".join(str(x["word"]).strip() for x in chunk).strip(),
+                join_words(str(x["word"]).strip() for x in chunk).strip(),
             )
         )
     return cues
@@ -117,5 +119,5 @@ def segments_to_plaintext(segments: list[dict[str, Any]]) -> str:
     """Paragraphs joined with \\n\\n, sentences within paragraph joined with spaces."""
     paragraphs = group_paragraphs(segments)
     return "\n\n".join(
-        " ".join(str(s.get("text", "")).strip() for s in para).strip() for para in paragraphs
+        join_words(str(s.get("text", "")).strip() for s in para).strip() for para in paragraphs
     ).strip()

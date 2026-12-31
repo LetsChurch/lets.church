@@ -1,4 +1,5 @@
 import { searchTerms } from '@letschurch/util/original-words';
+import { findUnspaced } from '@letschurch/util/word-spacing';
 import { atom } from 'nanostores';
 import PLazy from 'p-lazy';
 
@@ -60,6 +61,17 @@ async function buildTextSearch(
 const splitWords = (text: string) =>
   text.toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? [];
 
+// FlexSearch only finds the start of a word, and Chinese has no spaces.
+function findInText(
+  term: string,
+  paragraphs: TranscriptParagraph[],
+): number[] | null {
+  if (findUnspaced([], term) === null) return null;
+  return paragraphs.flatMap((p, i) =>
+    findUnspaced(p.words, term)?.length ? [i] : [],
+  );
+}
+
 /** The same search without FlexSearch: slower, but needs nothing loaded. */
 function scanText(paragraphs: TranscriptParagraph[]): SearchIndex['findText'] {
   const words = paragraphs.map((p) => splitWords(p.text));
@@ -115,7 +127,7 @@ export async function performSearch(
   // A paragraph has to have every word, in its text or in a passage: "John
   // logos" finds both.
   const found = searchTerms(query).map((term) => {
-    const ids = new Set(findText(term));
+    const ids = new Set(findInText(term, paragraphs) ?? findText(term));
     for (const { id, passages } of originals) {
       if (passages.some((passage) => isTypedAs(passage, term))) ids.add(id);
     }

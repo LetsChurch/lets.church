@@ -1,7 +1,11 @@
 import {
+  areUnspaced,
+  wordsJoinWithoutSpace,
+} from '@letschurch/util/word-spacing';
+
+import {
   type TranscriptAnnotation,
   type TranscriptParagraph,
-  wordsJoinWithoutSpace,
 } from '@/components/transcript-paragraphs';
 import { touches, unionMeta } from '@/util/bible-ref-groups';
 import {
@@ -77,7 +81,7 @@ function buildExcerpt(
 ): ScriptureExcerpt {
   const words = paragraph.words;
   // Join words with spaces, except where faster-whisper split a hyphenated
-  // word into two tokens — keep those glued (see wordsJoinWithoutSpace).
+  // word into two tokens, or the language has none.
   const join = (lo: number, hi: number) => {
     let out = '';
     for (let i = lo; i < hi; i++) {
@@ -109,9 +113,9 @@ function buildExcerpt(
   const trail = join(end, hi);
 
   return {
-    before: `${lo > 0 ? '… ' : ''}${lead}${lead ? ' ' : ''}`,
+    before: `${lo > 0 ? '… ' : ''}${lead}${areUnspaced(lead, span) || !lead ? '' : ' '}`,
     span,
-    after: `${trail ? ' ' : ''}${trail}${hi < words.length ? ' …' : ''}`,
+    after: `${areUnspaced(span, trail) || !trail ? '' : ' '}${trail}${hi < words.length ? ' …' : ''}`,
   };
 }
 

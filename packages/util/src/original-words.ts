@@ -199,7 +199,9 @@ export const COMMON_ENGLISH = new Set(
 export function searchTerms(query: string): string[] {
   const terms = query
     // Also "El-Shaddai", "λόγος/word" and "H3068,H3069", but not "1:1-14".
-    .split(/[\s\u05BE]+|(?<=[\p{L}\p{M}\p{N}])[-‐-―/,;]+(?=\p{L})/u)
+    .split(
+      /[\s\u05BE、，。！？；：]+|(?<=[\p{L}\p{M}\p{N}])[-‐-―/,;]+(?=\p{L})/u,
+    )
     .filter((term) => /[\p{L}\p{N}]/u.test(term));
   return terms.some(strongsOf)
     ? terms.filter(

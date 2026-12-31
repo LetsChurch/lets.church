@@ -3,6 +3,7 @@ import type {
   OriginalLanguage,
   OriginalPassage,
 } from '@letschurch/util/original-words';
+import { joinWords } from '@letschurch/util/word-spacing';
 import {
   createContext,
   Fragment,
@@ -199,7 +200,7 @@ export function OriginalPhrase({
 }) {
   const handle = useContext(HandleContext);
   // Punctuation stays with the English sentence around it.
-  const all = heard.map((w) => w.word).join(' ');
+  const all = joinWords(heard.map((w) => w.word));
   const before = /^[^\p{L}\p{N}]+/u.exec(all)?.[0] ?? '';
   const after = /[^\p{L}\p{M}\p{N}]+$/u.exec(all)?.[0] ?? '';
   const spelled = all.slice(before.length, all.length - after.length);

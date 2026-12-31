@@ -564,6 +564,7 @@ async def transcribe(
                     threshold=sentence_threshold,
                     paragraph_threshold=paragraph_threshold,
                     paragraph_target_chars=paragraph_target_chars,
+                    language=transcript_language,
                 ),
                 heartbeat=activity.heartbeat,
                 detail="segmenting sentences",

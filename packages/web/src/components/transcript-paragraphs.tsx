@@ -7,6 +7,12 @@ import {
 } from '@letschurch/util/original-words';
 import { keywordKey } from '@letschurch/util/singularize';
 import {
+  areUnspaced,
+  findUnspaced,
+  isHyphenated,
+  joinWords,
+} from '@letschurch/util/word-spacing';
+import {
   IconBible,
   IconCheck,
   IconChevronDown,
@@ -75,25 +81,15 @@ export function keywordLabel(words: ReadonlyArray<{ word: string }>): {
   key: string;
   text: string;
 } {
-  const text = words
-    .map((w) => stripWordPunctuation(w.word))
-    .filter((w) => w.length > 0)
-    .join(' ')
+  const text = joinWords(
+    words.map((w) => stripWordPunctuation(w.word)).filter((w) => w.length > 0),
+  )
     // "Holy Spirit's work" highlights the keyword "Holy Spirit".
     .replace(/['’]s?$/, '');
   return {
     key: keywordKey(text.toLowerCase().split(' ')).join(' '),
     text,
   };
-}
-
-// faster-whisper sometimes splits a hyphenated word into two timed tokens
-// ("co" + "-labor"); they're stored verbatim, so naively joining words
-// with spaces strands the hyphen ("co -labor"). Treat a token that starts
-// with a hyphen+letter (or a previous token ending in letter+hyphen) as a
-// continuation, so the pair renders glued ("co-labor").
-export function wordsJoinWithoutSpace(prev: string, next: string): boolean {
-  return /\p{L}-$/u.test(prev) || /^-\p{L}/u.test(next);
 }
 
 export type TranscriptWord = { word: string; start: number; end: number };
@@ -784,6 +780,14 @@ const ParagraphView = memo(function ParagraphView({
   highlightTerms: string[];
 }) {
   const { outline, chunks, pills, repeats, originals } = index;
+  // Nothing between two Chinese characters.
+  const spaceAfter = (i: number) =>
+    areUnspaced(
+      paragraph.words[i]?.word ?? '',
+      paragraph.words[i + 1]?.word ?? '',
+    )
+      ? null
+      : ' ';
 
   // The chunk keys of the reference link (if any) the cursor is over. Drives
   // the inline highlight across every chunk whose `key` matches —
@@ -809,8 +813,11 @@ const ParagraphView = memo(function ParagraphView({
       const w = paragraph.words[i];
       if (w && highlightPattern.test(w.word)) set.add(i);
     }
+    for (const term of highlightTerms) {
+      for (const i of findUnspaced(paragraph.words, term) ?? []) set.add(i);
+    }
     return set;
-  }, [paragraph.words, highlightPattern]);
+  }, [paragraph.words, highlightPattern, highlightTerms]);
   // The passages it matches, by their first word.
   const matchedOriginals = useMemo(() => {
     const set = new Set<number>();
@@ -923,7 +930,7 @@ const ParagraphView = memo(function ParagraphView({
                 const gluedToPrev =
                   i > 0 &&
                   !groups.at(-1)?.original &&
-                  wordsJoinWithoutSpace(chunkWords[i - 1]?.word ?? '', w.word);
+                  isHyphenated(chunkWords[i - 1]?.word ?? '', w.word);
                 if (gluedToPrev && groups.length > 0) {
                   groups[groups.length - 1]?.words.push(w);
                 } else {
@@ -946,7 +953,8 @@ const ParagraphView = memo(function ParagraphView({
                           [...matchSet].some(covers)
                         }
                         onSeek={() => onSeek(group.words[0]?.start ?? 0)}
-                      />{' '}
+                      />
+                      {spaceAfter(endWord - 1)}
                     </Fragment>
                   );
                 }
@@ -962,7 +970,6 @@ const ParagraphView = memo(function ParagraphView({
                     />
                   );
                 });
-                // Trailing space separates this group from the next word.
                 return (
                   <Fragment
                     key={`${chunk.startIdx + group.offset}-${group.words[0]?.start}`}
@@ -971,7 +978,10 @@ const ParagraphView = memo(function ParagraphView({
                       <span className="whitespace-nowrap">{buttons}</span>
                     ) : (
                       buttons
-                    )}{' '}
+                    )}
+                    {spaceAfter(
+                      chunk.startIdx + group.offset + group.words.length - 1,
+                    )}
                   </Fragment>
                 );
               });

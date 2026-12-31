@@ -7,6 +7,7 @@ import type {
   StudyGuideContent,
   StudyGuideRef,
 } from '@letschurch/temporal/util/study-guide';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 
@@ -519,7 +520,7 @@ export async function getTranscript(
       startSec: p.start,
       endSec: p.end,
       speaker: p.speakerName,
-      text: p.text,
+      text: closeUp(p.text),
       url: timestampUrl(input.id, p.start),
     })),
     outline,

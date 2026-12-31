@@ -1,5 +1,6 @@
 import { Annotation, db, TranscriptParagraph } from '@letschurch/db';
 import type { MediaSegment } from '@letschurch/opensearch';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { and, eq, inArray } from 'drizzle-orm';
 
 import {
@@ -73,7 +74,7 @@ export async function getVerseParagraphsByUpload(
     list.push({
       start: row.start * 1000,
       end: row.end * 1000,
-      text: escapeHtml(row.text),
+      text: escapeHtml(closeUp(row.text)),
     });
     out.set(row.uploadRecordId, list);
   }

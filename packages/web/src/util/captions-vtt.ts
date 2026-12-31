@@ -1,10 +1,13 @@
+import { joinWords } from '@letschurch/util/word-spacing';
+
 import type { TranscriptWordRow } from './transcript-translation';
 
 // Caption cues end at a sentence or after this many words, like the worker's
 // own VTT (services/transcribe caps cues per sentence).
 const MAX_CUE_WORDS = 14;
-// Includes the Greek question mark (`;`, U+037E), Arabic `؟` and CJK `。！？`.
-const SENTENCE_END = /[.!?…;\u037e؟。！？]["'”’)\]」』]*$/u;
+// Includes the Greek question mark (`;`, U+037E) and the marks the worker ends
+// sentences with in other scripts (services/transcribe/src/segmentation.py).
+const SENTENCE_END = /[.!?…;\u037e؟۔।॥。｡！？።፧։။។៕]["'”’)\]」』]*$/u;
 
 function timestamp(seconds: number): string {
   const ms = Math.max(0, Math.round(seconds * 1000));
@@ -26,9 +29,7 @@ export function paragraphsToVtt(
       const first = cue[0];
       const last = cue.at(-1);
       if (first && last) {
-        const text = cue
-          .map((w) => w.word)
-          .join(' ')
+        const text = joinWords(cue.map((w) => w.word))
           // A cue line can't contain "-->", and WebVTT reads `<` as a cue
           // tag and `&` as an entity, so escape them.
           .replaceAll('-->', '→')

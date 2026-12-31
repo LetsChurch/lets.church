@@ -236,6 +236,32 @@ describe('buildScriptureIndex', () => {
     ]);
   });
 
+  test('puts no spaces around a reference in Chinese', () => {
+    const [group] = buildScriptureIndex([
+      {
+        ...paragraph(10, []),
+        words: [...'我們讀約翰福音的時候'].map((word) => ({
+          word,
+          start: 10,
+          end: 11,
+        })),
+        annotations: [
+          {
+            kind: 'BIBLE',
+            startWord: 3,
+            endWord: 7,
+            metadata: { book: 'John', chapter: 3 } as never,
+          },
+        ],
+      },
+    ]);
+    expect(group.occurrences[0].excerpt).toEqual({
+      before: '我們讀',
+      span: '約翰福音',
+      after: '的時候',
+    });
+  });
+
   test('drops annotations whose book is not in the canonical table', () => {
     const groups = buildScriptureIndex([
       paragraph(10, [

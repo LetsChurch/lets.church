@@ -1,4 +1,5 @@
 import type { LcS3Client } from '@letschurch/s3';
+import { closeUp } from '@letschurch/util/word-spacing';
 
 import type { MarkedWord } from './original-language';
 import { endsSentence, type RewordParagraph, wordsText } from './reword';
@@ -110,12 +111,12 @@ export function transcriptFiles(
       );
       for (const cue of chunks) {
         cues.push(
-          `${timestamp(cue[0]?.start ?? 0)} --> ${timestamp(cue.at(-1)?.end ?? 0)}\n${wordsText(cue)}\n`,
+          `${timestamp(cue[0]?.start ?? 0)} --> ${timestamp(cue.at(-1)?.end ?? 0)}\n${closeUp(wordsText(cue))}\n`,
         );
       }
     }
   }
-  const txt = paragraphs.map((p) => wordsText(p.words)).join('\n\n');
+  const txt = paragraphs.map((p) => closeUp(wordsText(p.words))).join('\n\n');
   return {
     json: JSON.stringify({
       language,

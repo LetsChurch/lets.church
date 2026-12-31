@@ -93,6 +93,7 @@ it('splits a search into words', () => {
     'עַל',
     'פְּנֵי',
   ]);
+  expect(searchTerms('耶穌，恩典、logos')).toEqual(['耶穌', '恩典', 'logos']);
   expect(searchTerms(' ... ')).toEqual([]);
 });
 

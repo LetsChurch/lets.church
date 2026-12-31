@@ -1,4 +1,5 @@
 import { db } from '@letschurch/db';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { createFileRoute } from '@tanstack/react-router';
 
 import { IncomingIdSchema, OutgoingIdSchema } from '@/schemas/common';
@@ -85,7 +86,7 @@ export const Route = createFileRoute('/media/$mediaId/transcript.json')({
             start: ms(p.start),
             end: ms(p.end),
             speaker: p.speakerName,
-            text: p.text,
+            text: closeUp(p.text),
             words: p.words.map((w) => ({
               word: w.word,
               start: ms(w.start),

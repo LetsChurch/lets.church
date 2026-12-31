@@ -13,7 +13,7 @@ const PARAGRAPH_TARGET_CHARS = 200;
 const EDGE_MARKS = /^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu;
 // Marks the model may put at the end of a word. Quotation marks aren't among
 // them: it only sees one passage, so it can open one that never closes.
-const EDITABLE = /[.,;:?!…–—।॥۔؟،؛።፧፣፤։。！？、，-]+/gu;
+const EDITABLE = /[.,;:?!…–—।॥۔؟،؛።፧፣፤։။၊។៕。｡！？、，-]+/gu;
 const marksOf = (text: string) => (text.match(EDITABLE) ?? []).join('');
 // Also "l'hébreu", which Whisper gives as "l" and "'hébreu".
 const JOINED = /(?<=\d):(?=\d)|(?<=\p{L})'(?=\p{L})/u;

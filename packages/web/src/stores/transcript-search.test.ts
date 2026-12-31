@@ -47,6 +47,8 @@ const paragraphs = [
   ]),
   paragraph('John wrote his word down in 3:16.', 1),
   paragraph('Nothing to see.', 2),
+  // Whisper's words are single characters.
+  paragraph('我們 的 主 耶 穌, 基 督 就 是 道。', 3),
 ];
 const search = async (query: string) => {
   await performSearch(query, paragraphs);
@@ -82,6 +84,11 @@ describe.each([
     ['wrote logos', []],
     ['3:16', [1]],
     ['noth', [2]],
+    ['耶穌', [3]],
+    ['主耶穌基督', [3]],
+    ['耶穌 道', [3]],
+    ['耶穌 word', []],
+    ['聖靈', []],
     ['...', []],
     ['  ', []],
   ])('finds %s', async (query, expected) => {

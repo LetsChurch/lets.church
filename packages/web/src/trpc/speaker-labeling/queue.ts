@@ -17,6 +17,7 @@ import {
   UploadRecord,
 } from '@letschurch/db';
 import { suggestSpeakersByEmbedding } from '@letschurch/opensearch';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -360,7 +361,7 @@ export async function collectUnlabeledSegments(
       g.embeddings.push(p.speakerEmbedding);
     }
     if (!g.sampleText && p.text.trim().length > 40) {
-      g.sampleText = p.text.trim().slice(0, SAMPLE_TEXT_MAX);
+      g.sampleText = closeUp(p.text.trim()).slice(0, SAMPLE_TEXT_MAX);
     }
   }
 

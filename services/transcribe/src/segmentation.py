@@ -30,16 +30,30 @@ def _normalize(word: str) -> str:
 
 
 # What a sentence can't end with, though the splitter sometimes ends one there.
-_DANGLING_RE = re.compile(r"[,:\-–—]+$")
-_ENDED_RE = re.compile(r"[.!?;…][\"'”’)\]]*$")
+_DANGLING_RE = re.compile(r"[,:\-–—，、：،၊]+$")
+# Chinese, Hindi, Arabic, Urdu, Ethiopic, Armenian, Burmese and Khmer have marks of their own.
+_SENTENCE_END_RE = re.compile(r"[.?!…。？！｡।॥؟۔።፧։။។៕][\"'”’)\]」』）]*$")
+_ENDED_RE = re.compile(rf"(?:[;\u037e；؛][\"'”’)\]」』）]*$|{_SENTENCE_END_RE.pattern})")
 
 
-def end_sentence(text: str) -> str:
+# Chinese and Japanese, Hindi, Burmese, and Khmer.
+_PERIODS = (
+    (re.compile(r"[\u3040-\u30ff\u3400-\u9fff\uf900-\ufaff]$"), "。"),
+    (re.compile(r"[\u0900-\u097f]$"), "।"),
+    (re.compile(r"[\u1000-\u109f]$"), "။"),
+    (re.compile(r"[\u1780-\u17ff]$"), "។"),
+)
+
+
+def end_sentence(text: str, language: str = "") -> str:
     """The sentence with a final period, unless it has an ending of its own.
     Never "writes,." or '."."'."""
     if _ENDED_RE.search(text):
         return text
-    return (_DANGLING_RE.sub("", text).rstrip() or text) + "."
+    text = _DANGLING_RE.sub("", text).rstrip() or text
+    if language == "mr":  # In Hindi's letters, but with a period.
+        return text + "."
+    return text + next((mark for script, mark in _PERIODS if script.search(text)), ".")
 
 
 def group_consecutive_by_speaker(segments: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -68,6 +82,7 @@ def sentences_to_segments(
     paragraphs: list[list[str]],
     words: list[dict[str, Any]],
     speaker: Any,
+    language: str = "",
 ) -> list[dict[str, Any]]:
     """Map wtpsplit's paragraph/sentence split back onto the original words.
 
@@ -84,7 +99,7 @@ def sentences_to_segments(
             text = sentence.strip()
             if not text:
                 continue
-            text = end_sentence(text)
+            text = end_sentence(text, language)
             sentences.append(
                 {
                     "text": text,
@@ -227,9 +242,6 @@ def merge_paragraphs_by_chars(
             current_chars += text_len + 1
 
 
-_SENTENCE_END_RE = re.compile(r"[.?!…][\"'”’)\]]*$")
-
-
 def split_punctuated_segments(
     segments: list[dict[str, Any]], language: str, paragraph_target_chars: int = 0
 ) -> list[dict[str, Any]]:
@@ -274,6 +286,7 @@ def process_speaker_segments(
     threshold: float = 0.4,
     paragraph_threshold: float = 0.5,
     paragraph_target_chars: int = 0,
+    language: str = "",
 ) -> list[dict[str, Any]]:
     """Re-segment by speaker turn through wtpsplit; preserve per-word timings.
 
@@ -323,7 +336,7 @@ def process_speaker_segments(
             processed.extend(group_segments)
             continue
 
-        produced = sentences_to_segments(paragraphs, words, speaker)
+        produced = sentences_to_segments(paragraphs, words, speaker, language)
         if produced:
             # Char-count merge runs PER speaker group — bridging the
             # group boundary would silently glue together two speakers'

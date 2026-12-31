@@ -6,6 +6,7 @@ import {
   parseOriginal,
   strongsOf,
 } from '@letschurch/util/original-words';
+import { endsUnspaced, startsUnspaced } from '@letschurch/util/word-spacing';
 
 import type { OsQuery } from './client';
 import { ENGLISH_LOOKALIKES } from './english-lookalikes';
@@ -91,7 +92,7 @@ export const originalsField = (parts: OriginalPart[]): string =>
   [...new Set(parts.flatMap((part) => part.keys?.flat() ?? []))].join(' ');
 
 // What OpenSearch's `stop` analyzer leaves out of the English search.
-const STOP_WORDS = new Set(
+export const STOP_WORDS = new Set(
   'a an and are as at be but by for if in into is it no not of on or such that the their then there these they this to was will with'.split(
     ' ',
   ),
@@ -231,22 +232,34 @@ export function originalSnippet(
     }
     return shown;
   };
-  const before = around([...parts.slice(0, at)].reverse(), (text) =>
-    text.slice(text.indexOf(' ', text.length - CONTEXT_CHARS) + 1),
-  ).reverse();
-  const after = around(parts.slice(at + 1), (text) =>
-    text.slice(0, text.lastIndexOf(' ', CONTEXT_CHARS)),
-  );
+  // Chinese has no spaces to cut at, except beside the phrase.
+  const before = around([...parts.slice(0, at)].reverse(), (text) => {
+    const from = Math.max(0, text.length - CONTEXT_CHARS);
+    const space = text.indexOf(' ', from);
+    return text.slice(
+      space === -1 || space > from + CONTEXT_CHARS / 2 ? from : space + 1,
+    );
+  }).reverse();
+  const after = around(parts.slice(at + 1), (text) => {
+    const space = text.lastIndexOf(' ', CONTEXT_CHARS);
+    return text.slice(0, space < CONTEXT_CHARS / 2 ? CONTEXT_CHARS : space);
+  });
   const phrase = parts[at];
   return [...before, phrase ? show(phrase) : '', ...after].join('').trim();
 }
 
-/** Matches it between words: not "ho" in "whom", nor "am" in "&amp;". */
-const wholeWords = (text: string) =>
-  new RegExp(
-    `(?<![\\p{L}\\p{M}\\p{N}&])${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{M}\\p{N}])`,
+/**
+ * Matches it between words: not "ho" in "whom", nor "am" in "&amp;". Chinese and
+ * Japanese have nothing between theirs.
+ */
+const wholeWords = (text: string) => {
+  const before = startsUnspaced(text) ? '' : '(?<![\\p{L}\\p{M}\\p{N}&])';
+  const after = endsUnspaced(text) ? '' : '(?![\\p{L}\\p{M}\\p{N}])';
+  return new RegExp(
+    `${before}${text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}${after}`,
     'u',
   );
+};
 
 /**
  * A snippet of the text as heard, with its phrases in their own letters. One

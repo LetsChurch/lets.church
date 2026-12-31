@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 
+import { endsSentence } from './reword';
 import { applyTouchUp, cutParagraphs } from './touch-up';
 
 const timed = (text: string) =>
@@ -53,6 +54,7 @@ test.each([
   ['about 50% maybe', 'about 50%, maybe', 'about 50%, maybe'],
   ['it is 100%. of', 'it is 100% of', 'it is 100% of'],
   ['the (few) who', 'the (few), who', 'the (few), who'],
+  ['ក។ ខ គ។', 'ក ខ គ។', 'ក ខ គ។'],
   ["the disciples' boat", "the disciples', boat", "the disciples', boat"],
 ])('%s + %s', (from, to, expected) => {
   expect(apply(from, to).text).toBe(expected);
@@ -123,4 +125,10 @@ describe('other languages', () => {
     const long = timed(`${'शब्द '.repeat(50)}अंत। नया`);
     expect(cutParagraphs(long).map((p) => p.length)).toEqual([51, 1]);
   });
+});
+
+// So paragraphs can end where the worker ends a sentence
+// (services/transcribe/src/segmentation.py).
+test.each([...'.?!…。？！｡।॥؟۔።፧։။។៕'])('%s ends a sentence', (mark) => {
+  expect(endsSentence(`a${mark}`)).toBe(true);
 });

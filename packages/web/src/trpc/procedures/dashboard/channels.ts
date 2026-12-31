@@ -35,6 +35,7 @@ import {
   makeRestoreTranscriptWorkflowId,
   makeRetranscribeUploadWorkflowId,
 } from '@letschurch/temporal/workflow-ids';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { TRPCError } from '@trpc/server';
 import {
   and,
@@ -1719,7 +1720,7 @@ export const channelRouter = router({
           end: p.end,
           speaker: p.speaker,
           effectiveLabel: overrideByParagraphId.get(p.id) ?? p.speaker,
-          text: p.text,
+          text: closeUp(p.text),
         })),
         attributions,
       };

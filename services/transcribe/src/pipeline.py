@@ -16,6 +16,8 @@ import dataclasses
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from .spacing import continues_word
+
 
 def whisper_language_options(language: str | None) -> dict[str, Any]:
     """faster-whisper's language arguments: forced to `language` when given.
@@ -27,7 +29,7 @@ def whisper_language_options(language: str | None) -> dict[str, Any]:
     odd count keeps a two-language split from tying (a tie goes to the opening
     language). Forcing "en" for everything made it translate non-English
     sermons into English instead of transcribing them, so a language is only
-    forced when an editor set one for the upload.
+    forced when an editor set one for the upload or it was clear (language.py).
     """
     if language:
         return {"language": language}
@@ -45,6 +47,12 @@ def iter_whisper_segments(segments_iter: Iterable[Any]) -> Iterator[dict[str, An
     for seg in segments_iter:
         words: list[dict[str, Any]] = []
         for w in seg.words or []:
+            if words and w.word and continues_word(words[-1]["word"], w.word):
+                last = words[-1]
+                last["word"] += w.word.strip()
+                last["end"] = round(w.end, 3)
+                last["probability"] = min(last["probability"], round(w.probability, 4))
+                continue
             words.append(
                 {
                     "word": w.word.strip() if w.word else "",

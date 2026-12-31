@@ -60,6 +60,29 @@ test('ends cues at Greek and CJK sentence marks', () => {
   expect(cues).toEqual(['Τι είναι;', '你好。', 'Amen']);
 });
 
+test('ends cues at the marks of Hindi and Urdu', () => {
+  const words = ['वह', 'है।', 'ہے۔', 'Amen'].map((word, i) => ({
+    word,
+    start: i,
+    end: i + 1,
+  }));
+  const cues = paragraphsToVtt([{ words }]).split('\n\n').slice(1);
+  expect(cues.map((cue) => cue.split('\n')[1]?.trim())).toEqual([
+    'वह है।',
+    'ہے۔',
+    'Amen',
+  ]);
+});
+
+test('writes Chinese without spaces', () => {
+  const words = ['神', '愛', '世人,', '甚至', 'Amen.'].map((word, i) => ({
+    word,
+    start: i,
+    end: i + 1,
+  }));
+  expect(paragraphsToVtt([{ words }])).toContain('\n神愛世人, 甚至 Amen.\n');
+});
+
 test('escapes cue tag and entity characters', () => {
   const vtt = paragraphsToVtt([
     {

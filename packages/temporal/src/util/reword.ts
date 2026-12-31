@@ -254,7 +254,8 @@ const GAP_SECONDS = 10;
 const DROPPED_WORDS = 8;
 const GAP_PARAGRAPH_CHARS = 400;
 // Also Hindi's, Urdu's, Arabic's, Amharic's, Armenian's and full-width marks.
-const SENTENCE_END = /[.!?…।॥۔؟።፧։。！？][\p{Pe}\p{Pf}"']*$/u;
+// All that the worker ends sentences with (services/transcribe/src/segmentation.py).
+const SENTENCE_END = /[.!?…।॥۔؟።፧։။។៕。｡！？][\p{Pe}\p{Pf}"']*$/u;
 
 // "J. C. Ryle", "Dr. Sproul" and "9 a.m."; the same list as in
 // services/transcribe/src/punctuation.py. "I." alone is the pronoun.

@@ -146,6 +146,27 @@ describe('snippets', () => {
     expect(shown.length).toBeLessThan(150);
   });
 
+  it('keeps a short start whole', () => {
+    const two = [
+      { text: 'Everyone knows the word for God is ' },
+      { ...phrase, keys: [['theos']] },
+      { text: ' and then he goes on to talk about the ' },
+      phrase,
+    ];
+    expect(originalSnippet(two, 'logos', null)).toMatch(/^(Everyone )?knows /);
+  });
+
+  it('cuts long Chinese without a space to cut at', () => {
+    const long = [
+      { text: `${'前'.repeat(200)} ` },
+      phrase,
+      { text: ` ${'後'.repeat(200)}` },
+    ];
+    const shown = originalSnippet(long, 'logos', null) ?? '';
+    expect(shown).toMatch(/^前{59,} λόγος σὰρξ 後{59,}$/);
+    expect(shown.length).toBeLessThan(150);
+  });
+
   it('shows the original in other snippets when its place is clear', () => {
     expect(
       showOriginals('<mark>says</mark> hallagos sarks,', parts, toHtml),
@@ -153,6 +174,15 @@ describe('snippets', () => {
     const twice = [...parts, { text: ' hallagos sarks' }];
     expect(showOriginals('hallagos sarks', twice, toHtml)).toBe(
       'hallagos sarks',
+    );
+    // Nothing is between words in Chinese.
+    const chinese = [
+      { text: '神的' },
+      { ...phrase, heard: '罗格斯' },
+      { text: '就是道' },
+    ];
+    expect(showOriginals('神的罗格斯就是道', chinese, null)).toBe(
+      '神的λόγος σὰρξ就是道',
     );
   });
 

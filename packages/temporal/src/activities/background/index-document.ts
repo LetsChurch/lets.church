@@ -26,6 +26,7 @@ import {
   SPEAKER_VECTOR_INDEX,
 } from '@letschurch/opensearch';
 import { encodeKnnFloatVector } from '@letschurch/util/server/knn-vector';
+import { closeUp } from '@letschurch/util/word-spacing';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import { groupBy, invariant } from 'es-toolkit';
 
@@ -488,7 +489,7 @@ async function getDocument(
               order: p.order,
               start: p.start,
               end: p.end,
-              text: p.text,
+              text: closeUp(p.text),
             })),
           ),
           documentId,
@@ -507,7 +508,14 @@ async function getDocument(
       const partsByOrder = new Map(
         paragraphs.map((p) => [
           p.order,
-          splitOriginals(p.text, originalsByParagraph[p.id] ?? []),
+          // Closed up like the text below, which the snippet is matched to.
+          splitOriginals(p.text, originalsByParagraph[p.id] ?? [])?.map(
+            ({ text, heard, ...part }) => ({
+              ...part,
+              text: closeUp(text),
+              ...(heard === undefined ? {} : { heard: closeUp(heard) }),
+            }),
+          ) ?? null,
         ]),
       );
 
@@ -565,7 +573,7 @@ async function getDocument(
               // No speaker vector here: voice-match suggestions run off the flat
               // `lc_speaker_vectors` index instead, so storing 192-dim vectors
               // per paragraph would be pure bloat.
-              text: p.text,
+              text: closeUp(p.text),
               textEn: englishByParagraph.get(p.id) ?? null,
               ...(parts
                 ? { originals: originalsField(parts), originalParts: parts }
