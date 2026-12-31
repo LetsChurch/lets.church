@@ -257,6 +257,10 @@ too few breaks, trusts the ones it's given and fixes none of these. So:
    A new upload shows the uncorrected transcript until then; one with a finished
    transcript of the same file keeps showing that, with its annotations.
 
+   A passage that the model refuses, or gives back with other words, is tried once more with
+   `OPENROUTER_ANNOTATE_FALLBACK_MODEL`, for its punctuation only. If that fails too, or takes two
+   minutes, it stays as it was.
+
 To see what each step changed in a transcript, a site admin can open **Transcript
 Steps** in the **Admin actions** menu on the upload's page. It reads the files kept next to the
 source: `.cohere-transcribe-2.json.gz` has the words before steps 1 to 3 (`steps`) and

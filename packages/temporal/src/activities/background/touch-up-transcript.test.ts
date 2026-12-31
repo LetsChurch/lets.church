@@ -53,7 +53,10 @@ vi.mock('../../storage/locate', () => ({
     },
   }),
 }));
-vi.mock('../../util/llm', () => ({ ANNOTATE_MODEL: 'openai/test-model' }));
+vi.mock('../../util/llm', () => ({
+  ANNOTATE_MODEL: 'openai/test-model',
+  ANNOTATE_FALLBACK_MODEL: 'other/test-model',
+}));
 vi.mock('./annotate-transcript-split', () => ({
   describeProgram: () => 'Channel: C',
   isPermanentCallFailure: (err: Error) => err.message === 'refused',
@@ -240,7 +243,42 @@ test('leaves the transcript of a file that replaced this one alone', async () =>
   expect(mocks.putFile).not.toHaveBeenCalled();
 });
 
-test('a passage the model refuses stays as it was', async () => {
+test('asks another model when the first refuses', async () => {
+  mocks.runCall.mockRejectedValueOnce(new Error('refused'));
+  await expect(
+    touchUpTranscript('u', 'u/transcript.json', 'k'),
+  ).resolves.toEqual({ touchedUp: true });
+  expect(written()['u/transcript.txt']).toBe(EDITED);
+  const [first, second] = mocks.runCall.mock.calls;
+  expect(first[1]).toBe('openai/test-model');
+  expect(first[2]).toMatchObject({ serviceTier: 'flex' });
+  expect(second[1]).toBe('other/test-model');
+  expect(second[2]).toMatchObject({
+    via: 'openrouter',
+    serviceTier: undefined,
+  });
+});
+
+test("takes only the other model's punctuation", async () => {
+  mocks.runCall.mockRejectedValueOnce(new Error('refused'));
+  mocks.runCall.mockResolvedValueOnce({
+    text: `${EDITED}\nMISHEARD:\nregular -> regulate`,
+    costUsd: 0,
+  });
+  await touchUpTranscript('u', 'u/transcript.json', 'k');
+  expect(written()['u/transcript.txt']).toBe(EDITED);
+});
+
+test("doesn't wait for the other model to work again", async () => {
+  mocks.runCall
+    .mockRejectedValueOnce(new Error('refused'))
+    .mockRejectedValueOnce(new Error('no credit'));
+  await expect(
+    touchUpTranscript('u', 'u/transcript.json', 'k'),
+  ).resolves.toMatchObject({ touchedUp: true, problem: expect.any(String) });
+});
+
+test('a passage both models refuse stays as it was', async () => {
   mocks.runCall.mockRejectedValue(new Error('refused'));
   // Its only one, so it's also reported.
   await expect(
@@ -253,7 +291,7 @@ test('a passage the model refuses stays as it was', async () => {
     "I'm. In regular contact.\n\nYes. in Mark 3 28",
   );
   // Remembered, should another passage make the activity try again.
-  expect(mocks.giveUpOn).toHaveBeenCalledOnce();
+  expect(mocks.giveUpOn).toHaveBeenCalledTimes(2);
   // A retry, when the worker stopped before its answer arrived.
   mocks.body = written()['u/transcript.json'];
   await expect(

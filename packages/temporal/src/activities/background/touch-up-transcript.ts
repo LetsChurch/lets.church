@@ -6,7 +6,7 @@ import pMap from 'p-map';
 
 import { uploadRecordLocation } from '../../storage/locate';
 import { whileHeartbeating } from '../../util/heartbeat';
-import { ANNOTATE_MODEL } from '../../util/llm';
+import { ANNOTATE_FALLBACK_MODEL, ANNOTATE_MODEL } from '../../util/llm';
 import logger from '../../util/logger';
 import {
   correctMisheard,
@@ -155,6 +155,17 @@ function windowCall(
   };
 }
 
+const FALLBACK_TIMEOUT_MS = 2 * 60_000;
+
+function cancellationSignal(): AbortSignal | undefined {
+  try {
+    return Context.current().cancellationSignal;
+  } catch {
+    // The admin's evaluation page, or a script.
+    return undefined;
+  }
+}
+
 type Edited = {
   punctuated: Paragraph[];
   corrected: Paragraph[];
@@ -198,15 +209,49 @@ export async function runTouchUp(
     async (start): Promise<Edited> => {
       const target = before.slice(start, start + WINDOW_PARAGRAPHS);
       const call = windowCall(before, start, metadata);
+      const ask = async (
+        model: string,
+        options: Partial<Parameters<typeof runCall>[2]> = {},
+      ) => {
+        try {
+          return await runCall(
+            call,
+            model,
+            { ...callOptions, fallbackModel: null, ...options },
+            completed,
+            starts.length,
+          );
+        } catch (err) {
+          if (isPermanentCallFailure(err)) {
+            giveUpOn(call, model, err, completed);
+          }
+          throw err;
+        }
+      };
       try {
-        const result = await runCall(
-          call,
-          ANNOTATE_MODEL,
-          // A refused passage isn't worth another model's price.
-          { ...callOptions, fallbackModel: null },
-          completed,
-          starts.length,
-        );
+        const result = await ask(ANNOTATE_MODEL).catch(async (err: unknown) => {
+          // Refused, or it wouldn't keep the words. In a short transcript, one
+          // such passage is most of it.
+          if (!ANNOTATE_FALLBACK_MODEL || !isPermanentCallFailure(err)) {
+            throw err;
+          }
+          const cancelled = cancellationSignal();
+          const second = await ask(ANNOTATE_FALLBACK_MODEL, {
+            via: 'openrouter',
+            serviceTier: undefined,
+            signal: AbortSignal.any([
+              AbortSignal.timeout(FALLBACK_TIMEOUT_MS),
+              ...(cancelled ? [cancelled] : []),
+            ]),
+          }).catch(() => {
+            cancelled?.throwIfAborted();
+            // Its provider being down, or out of credit, isn't worth waiting for.
+            throw err;
+          });
+          // Only its punctuation: the rules for the words that it says were
+          // misheard were measured on the first model's.
+          return { ...second, text: splitAnswer(second.text).passage };
+        });
         costUsd += result.costUsd ?? 0;
         return editParagraphs(
           target,
@@ -217,7 +262,6 @@ export async function runTouchUp(
       } catch (err) {
         if (isPermanentCallFailure(err)) {
           lost += 1;
-          giveUpOn(call, ANNOTATE_MODEL, err, completed);
         } else {
           errors.push(err);
         }
