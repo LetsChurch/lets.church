@@ -540,6 +540,24 @@ M4 Pro in Docker:
 with one phrase, which it took for English. It makes `full`'s
 mistakes at pauses ("never want to just. Freely give"), which `tiny.en` doesn't.
 
+### Jobs at once
+
+A transcription downloads, converts, uses the GPU and uploads, and about a third of
+its time isn't on the GPU. So a worker can take several jobs at once
+(`MAX_CONCURRENT_ACTIVITY_TASK_EXECUTIONS`), and one downloads or uploads while
+another is on the GPU. Only one is on it at a time, by priority and then in the order
+they ask, though none is passed over for good (`src/gpu_turn.py`), so the models and the memory they need stay as with one job.
+The log says when each turn starts, how long the job waited, and how long it took.
+
+From the step times of 815 uploads in the archive run (2027-01-01), a simulation puts
+two jobs at 1.3 to 1.5 times the speed of one, depending on the GPU, and three at 1.3
+to 1.6; a fourth adds nothing. Letting one job's speakers be worked out while
+another is transcribed would add up to another tenth, but needs more memory.
+
+A job can wait behind a long one while another GPU is free, so its time limit allows
+six more hours for that. A worker that's told to stop finishes the job on its GPU and
+hands the others back, for another worker to start over.
+
 ### GPU memory
 
 Cards with at least 24 GB (the 5090s) keep both speech models loaded. Smaller ones (the
@@ -650,7 +668,8 @@ starts a new workflow history, and only then waits for all that are in progress.
 hold a background worker slot for up to an hour while it waits on the LLM, and prod
 has 32 slots (8 workers of 4) for everything. An upload in `full` is on a GPU for
 about a quarter of its time, so 24 should keep all five GPUs busy. To go faster, add
-workers and pass a higher `concurrency`.
+workers or [jobs per worker](#jobs-at-once), and pass a higher `concurrency`: about 32
+for three jobs each. A run that's going keeps the one it started with.
 
 Replacing an upload's file stops any retranscription of the old one.
 

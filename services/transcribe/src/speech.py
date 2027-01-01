@@ -36,6 +36,7 @@ from .engines import (
     transcript_problem,
     words_key,
 )
+from .gpu_turn import GpuTurn
 from .holes import Span, fill_hole, find_holes, has_speech, padded
 from .language import (
     MIN_INTERPRETED_CLIPS,
@@ -72,6 +73,28 @@ async def blocking(fn: Callable[[], Any], detail: str) -> Any:
     return await run_blocking_with_heartbeat(fn, heartbeat=activity.heartbeat, detail=detail)
 
 
+class Saving:
+    """Archive copies that upload while the job goes on, so the GPU doesn't wait for
+    storage. They aren't worth failing a transcription over."""
+
+    def __init__(self) -> None:
+        self._tasks: list[asyncio.Task[None]] = []
+
+    def start(self, what: str, upload: Coroutine[Any, Any, Any]) -> None:
+        async def save() -> None:
+            try:
+                await upload
+            except Exception as err:
+                activity.logger.warning(f"failed to store {what}: {err}")
+
+        self._tasks.append(asyncio.create_task(save()))
+
+    async def finish(self) -> None:
+        # Cancelled, it still waits for them all: with exceptions, `gather` would stop at
+        # the first, and an upload could outlive the job.
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+
+
 def swapping(fn: Callable[[], None]) -> Awaitable[None]:
     return blocking(fn, "swapping models")
 
@@ -95,12 +118,15 @@ class HeardLanguage(NamedTuple):
     interpreted: bool = False
 
 
-async def detect_language(models: ModelManager, wav_path: Path, audio: Any) -> HeardLanguage:
+async def detect_language(
+    models: ModelManager, wav_path: Path, audio: Any, turn: GpuTurn
+) -> HeardLanguage:
     duration = len(audio) / SAMPLE_RATE
     spans = await blocking(lambda: clips_to_check(speech_in(audio), duration), "finding speech")
     if not spans:
         activity.logger.info("language check: no speech")
         return HeardLanguage(None, [])
+    await turn.take()
     heard = await run_cohere_transcribe_2(models, wav_path, None, spans)
     clips = await blocking(
         lambda: [
@@ -434,7 +460,10 @@ async def store_words_record(
     total_seconds: float | None = None,
     steps: dict[str, list[str]] | None = None,
     language_clips: list[ClipLanguage] | None = None,
+    saving: Saving | None = None,
 ) -> dict[str, Any]:
+    """With `saving`, the upload goes on in the background. The record is of the words as
+    they are now: later steps add to them."""
     record = build_words_record(
         words,
         language,
@@ -449,7 +478,7 @@ async def store_words_record(
         language_clips=[clip.record() for clip in language_clips or []],
     )
     body = gzip.compress(json.dumps(record, ensure_ascii=False).encode())
-    await blocking(
+    storing = blocking(
         lambda: s3.put_object(
             Bucket=bucket,
             Key=words_key(s3_upload_key),
@@ -458,6 +487,10 @@ async def store_words_record(
         ),
         "storing words",
     )
+    if saving is None:
+        await storing
+    else:
+        saving.start("Transcribe 2 words", storing)
     return record
 
 

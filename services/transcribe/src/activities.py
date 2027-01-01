@@ -24,15 +24,18 @@ redoing older transcripts in place (docs/cohere-transcribe-2-migration.md).
 from __future__ import annotations
 
 import asyncio
+import gc
 import gzip
 import json
 import logging
 import os
 import time
+import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
+import torch
 from temporalio import activity
 
 from .activity_runtime import (
@@ -56,6 +59,7 @@ from .engines import (
     words_timings,
     words_to_segments,
 )
+from .gpu_turn import GpuTurn, WorkerStoppingError
 from .language import INTERPRETED, ClipLanguage, why_unclear
 from .locations import LEGACY_STORAGE_LOCATION, read_bucket_config
 from .models import ModelManager, get_model_manager
@@ -69,6 +73,7 @@ from .pipeline import (
 from .punctuation import LANGUAGES as PUNCTUATION_LANGUAGES
 from .segmentation import process_speaker_segments, split_punctuated_segments
 from .speech import (
+    Saving,
     detect_language,
     fetch_wav,
     finish_words,
@@ -166,6 +171,41 @@ def _count_words(segments: list[dict[str, Any]]) -> int:
     return sum(len(seg.get("words") or []) for seg in segments)
 
 
+def _gpu_turn(models: ModelManager) -> GpuTurn:
+    return models.gpu.turn(
+        activity.heartbeat,
+        activity.logger.info,
+        activity.wait_for_worker_shutdown,
+        activity.info().priority.priority_key,
+    )
+
+
+async def _free_gpu_after(exc: BaseException | None) -> None:
+    """The next job needs the memory that a failed call's frames hold on to."""
+
+    def free() -> None:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+    while exc is not None:
+        traceback.clear_frames(exc.__traceback__)
+        exc = exc.__cause__ or exc.__context__
+    try:
+        await run_blocking_with_heartbeat(
+            free, heartbeat=activity.heartbeat, detail="freeing memory"
+        )
+    except Exception:
+        # It can fail the way the call did, which is the error to report.
+        activity.logger.exception("can't free the GPU's memory")
+
+
+def _hand_back_if_stopping() -> None:
+    """It wouldn't get a turn on the GPU, so there's no use in getting it ready."""
+    if activity.is_worker_shutdown():
+        raise WorkerStoppingError("the worker is stopping")
+
+
 async def _recognize_with_cohere_transcribe_2(
     models: ModelManager,
     wav_path: Path,
@@ -173,6 +213,8 @@ async def _recognize_with_cohere_transcribe_2(
     ingest: tuple[Any, str],
     s3_upload_key: str,
     progress: ThrottledProgressUpdater,
+    turn: GpuTurn,
+    saving: Saving,
     *,
     language: str | None,
     engine: str | None,
@@ -206,7 +248,9 @@ async def _recognize_with_cohere_transcribe_2(
     interpreted = False
     if language is None:
         try:
-            language, clips, interpreted = await detect_language(models, wav_path, audio)
+            language, clips, interpreted = await detect_language(models, wav_path, audio, turn)
+        except WorkerStoppingError:
+            raise
         except Exception:
             if forced:
                 raise
@@ -227,6 +271,7 @@ async def _recognize_with_cohere_transcribe_2(
         words, recognize_seconds = stored["words"], stored.get("recognizeSeconds") or 0.0
         activity.logger.info(f"using stored Transcribe 2 words: {len(words)}")
     else:
+        await turn.take()
         try:
             recognition = await run_cohere_transcribe_2(
                 models,
@@ -275,6 +320,7 @@ async def _recognize_with_cohere_transcribe_2(
                 loops_checked=loops_checked,
                 steps=steps,
                 language_clips=clips,
+                saving=saving,
             )
         except Exception as err:
             activity.logger.warning(f"failed to store Transcribe 2 words: {err}")
@@ -289,6 +335,7 @@ async def _keep_over_whisper(
     s3_upload_key: str,
     rejected: _UseWhisper,
     whisper: list[dict[str, Any]],
+    saving: Saving,
     *,
     detected: bool,
     forced: bool,
@@ -345,6 +392,7 @@ async def _keep_over_whisper(
             loops_checked=loops_checked,
             steps=steps,
             language_clips=rejected.language_clips,
+            saving=saving,
         )
     except Exception as err:
         activity.logger.warning(f"failed to store Transcribe 2 words: {err}")
@@ -360,6 +408,7 @@ async def _recognize_with_whisper(
     s3_upload_key: str,
     progress: ThrottledProgressUpdater,
     work_dir: Path,
+    saving: Saving,
     *,
     language: str | None,
     language_clips: list[ClipLanguage],
@@ -370,17 +419,22 @@ async def _recognize_with_whisper(
     the language it hears."""
     activity.heartbeat("transcribing")
     started = time.monotonic()
-    segments_iter, info = models.whisper.transcribe(
-        str(wav_path),
-        beam_size=5,
-        vad_filter=True,
-        word_timestamps=True,
-        # -1 stands for those it leaves out by default.
-        suppress_tokens=[
-            -1,
-            *(non_latin_tokens(models.whisper.hf_tokenizer.get_vocab()) if only_latin else []),
-        ],
-        **whisper_language_options(language),
+    # In threads, each step of it, to let the worker's other jobs go on meanwhile.
+    segments_iter, info = await run_blocking_with_heartbeat(
+        lambda: models.whisper.transcribe(
+            str(wav_path),
+            beam_size=5,
+            vad_filter=True,
+            word_timestamps=True,
+            # -1 stands for those it leaves out by default.
+            suppress_tokens=[
+                -1,
+                *(non_latin_tokens(models.whisper.hf_tokenizer.get_vocab()) if only_latin else []),
+            ],
+            **whisper_language_options(language),
+        ),
+        heartbeat=activity.heartbeat,
+        detail="transcribing",
     )
 
     # Before anything is transcribed or stored: Whisper does that as it's read.
@@ -402,14 +456,17 @@ async def _recognize_with_whisper(
     # iter_whisper_segments yields each segment as a dict; we accumulate
     # while emitting progress so the worker doesn't block on a final
     # `await` after the entire (potentially long) transcription completes.
-    for seg in iter_whisper_segments(recording(segments_iter)):
+    heard = iter_whisper_segments(recording(segments_iter))
+    frac = 0.0
+    # faster-whisper transcribes lazily as this iterator is drained, so each
+    # `next()` is real work.
+    while seg := await run_blocking_with_heartbeat(
+        lambda: next(heard, None),
+        heartbeat=activity.heartbeat,
+        detail=f"transcribing {frac:.0%}",
+    ):
         segments.append(seg)
         frac = min(seg["end"] / duration, 1.0)
-        # faster-whisper transcribes lazily as this iterator is drained, so
-        # each `next()` is real work — heartbeat per segment (unlike the
-        # throttled progress signal, this keeps the 600s timeout at bay for
-        # multi-hour audio).
-        activity.heartbeat(f"transcribing {frac:.0%}")
         await progress.update(round(0.15 + frac * 0.40, 4))
 
     recognize_seconds = time.monotonic() - started
@@ -438,10 +495,9 @@ async def _recognize_with_whisper(
             ).encode()
         )
     )
-    # An archive copy: failing to store it shouldn't fail (and redo the
-    # GPU pass of) a transcription that worked.
-    try:
-        await run_blocking_with_heartbeat(
+    saving.start(
+        whisper_key,
+        run_blocking_with_heartbeat(
             lambda: ingest_s3.upload_file(
                 str(whisper_path),
                 s3_ingest_bucket,
@@ -450,10 +506,8 @@ async def _recognize_with_whisper(
             ),
             heartbeat=activity.heartbeat,
             detail="uploading whisper output",
-        )
-        activity.logger.info(f"uploaded {whisper_key}")
-    except Exception as err:
-        activity.logger.warning(f"failed to upload {whisper_key}: {err}")
+        ),
+    )
     raw_segments.clear()
 
     # CTC forced alignment refines whisper's word_timestamps to true
@@ -531,7 +585,12 @@ async def transcribe(
     progress = ThrottledProgressUpdater(upload_record_id)
 
     models = get_model_manager()
-    work_dir = attempt_work_dir(work_dir_base, upload_record_id, attempt=activity.info().attempt)
+    turn = _gpu_turn(models)
+    saving = Saving()
+    info = activity.info()
+    work_dir = attempt_work_dir(
+        work_dir_base, upload_record_id, run_id=info.workflow_run_id, attempt=info.attempt
+    )
     download_path = work_dir / "download"
     wav_path = work_dir / "audio.wav"
 
@@ -543,6 +602,7 @@ async def transcribe(
     )
 
     try:
+        _hand_back_if_stopping()
         work_dir.mkdir(parents=True, exist_ok=True)
         await run_blocking_with_heartbeat(
             lambda: ingest_s3.download_file(s3_ingest_bucket, s3_upload_key, str(download_path)),
@@ -553,6 +613,7 @@ async def transcribe(
         activity.logger.info(f"downloaded {size_mb:.2f} MB")
         await progress.update(0.05)
 
+        _hand_back_if_stopping()
         await run_blocking_with_heartbeat(
             lambda: convert_to_wav(download_path, wav_path),
             heartbeat=activity.heartbeat,
@@ -566,6 +627,7 @@ async def transcribe(
         await progress.update(0.15)
 
         async def left_out(why: _LeftOut) -> dict[str, Any]:
+            turn.release()
             # It keeps its old transcript, which is complete.
             await update_upload_record(
                 upload_record_id, {"transcribingStartedAt": None, "transcribingProgress": 1.0}
@@ -582,12 +644,16 @@ async def transcribe(
             (ingest_s3, s3_ingest_bucket),
             s3_upload_key,
             progress,
+            turn,
+            saving,
             language=language,
             engine=engine,
             languages=languages,
         )
         if isinstance(recognized, _LeftOut):
             return await left_out(recognized)
+        # Everything from here to the paragraphs is on the GPU.
+        await turn.take()
         whisper_reason = None
         if isinstance(recognized, _Recognized):
             segments = recognized.segments
@@ -608,6 +674,7 @@ async def transcribe(
                     s3_upload_key,
                     progress,
                     work_dir,
+                    saving,
                     language=language or recognized.language,
                     language_clips=recognized.language_clips,
                     languages=languages,
@@ -626,6 +693,7 @@ async def transcribe(
                 s3_upload_key,
                 recognized,
                 whisper.segments,
+                saving,
                 detected=language is None,
                 forced=engine == COHERE_TRANSCRIBE_2,
             )
@@ -686,6 +754,7 @@ async def transcribe(
                 heartbeat=activity.heartbeat,
                 detail="segmenting sentences",
             )
+        turn.release()
         paragraph_count = sum(1 for s in segments if s.get("is_paragraph_start"))
         activity.logger.info(
             f"segmentation done: segments {before} -> {len(segments)}, paragraphs={paragraph_count}"
@@ -718,29 +787,25 @@ async def transcribe(
         # 6. Upload artifacts to the public bucket (matches the TS transcribe
         # activity — these need to be served to the front-end). The original
         # ingest object stays where it was; we only write transcripts to public.
-        activity.heartbeat("uploading transcript")
         transcript_key = f"{upload_record_id}/transcript.vtt"
         transcript_json_key = f"{upload_record_id}/transcript.json"
         transcript_txt_key = f"{upload_record_id}/transcript.txt"
         # The JSON first: `publishStoredTranscript` goes by it to tell whether any of
         # them were replaced.
-        public_s3.upload_file(
-            str(json_path),
-            s3_public_bucket,
-            transcript_json_key,
-            ExtraArgs={"ContentType": "application/json"},
-        )
-        public_s3.upload_file(
-            str(vtt_path),
-            s3_public_bucket,
-            transcript_key,
-            ExtraArgs={"ContentType": "text/vtt"},
-        )
-        public_s3.upload_file(
-            str(txt_path),
-            s3_public_bucket,
-            transcript_txt_key,
-            ExtraArgs={"ContentType": "text/plain; charset=utf-8"},
+        uploads = [
+            (json_path, transcript_json_key, "application/json"),
+            (vtt_path, transcript_key, "text/vtt"),
+            (txt_path, transcript_txt_key, "text/plain; charset=utf-8"),
+        ]
+
+        def upload() -> None:
+            for path, key, content_type in uploads:
+                public_s3.upload_file(
+                    str(path), s3_public_bucket, key, ExtraArgs={"ContentType": content_type}
+                )
+
+        await run_blocking_with_heartbeat(
+            upload, heartbeat=activity.heartbeat, detail="uploading transcript"
         )
         activity.logger.info(
             f"uploaded: {transcript_key}, {transcript_json_key}, {transcript_txt_key}"
@@ -765,11 +830,18 @@ async def transcribe(
                 "audioSeconds": duration,
                 # As if it had recognized the speech itself, so the time can be
                 # compared with Whisper's.
-                "totalSeconds": time.monotonic() - started + reused_seconds,
+                "totalSeconds": time.monotonic() - started - turn.waited_seconds + reused_seconds,
             },
         }
-    except Exception:
+    except WorkerStoppingError:
+        # Nothing has gone wrong; another worker starts it over. Meanwhile it still counts
+        # as being transcribed, or the upload could be moved or announced.
+        activity.logger.info("handing the job back: the worker is stopping")
+        raise
+    except Exception as exc:
         activity.logger.exception("transcribe failed")
+        await _free_gpu_after(exc)
+        turn.release()
         # Reset both timestamps so the upload doesn't look like it succeeded.
         # Retranscribing, the old transcript is still good, and without a finish
         # time it would drop off the page and out of search.
@@ -782,7 +854,11 @@ async def transcribe(
             activity.logger.exception("failed to reset transcribing timestamps")
         raise
     finally:
-        cleanup_attempt_work_dir(work_dir)
+        turn.release()
+        try:
+            await saving.finish()
+        finally:
+            cleanup_attempt_work_dir(work_dir)
 
 
 def _ingest(location_id: str) -> tuple[Any, str]:
@@ -795,7 +871,10 @@ def _retranscribe_dir(upload_record_id: str) -> Path:
     # Apart from `transcribe`'s, which may be running for the same upload.
     base = Path(os.environ.get("TRANSCRIBE_WORKING_DIRECTORY", "/data/transcribe"))
     return attempt_work_dir(
-        str(base / "retranscribe" / info.activity_type), upload_record_id, attempt=info.attempt
+        str(base / "retranscribe" / info.activity_type),
+        upload_record_id,
+        run_id=info.workflow_run_id,
+        attempt=info.attempt,
     )
 
 
@@ -817,6 +896,7 @@ async def retranscribe_words(
     started = time.monotonic()
     ingest = _ingest(storage_location)
     models = get_model_manager()
+    turn = _gpu_turn(models)
 
     def skip(found: str) -> dict[str, Any] | None:
         if languages is not None and found not in languages:
@@ -839,7 +919,7 @@ async def retranscribe_words(
             audio = await read_audio(wav_path)
             spoken, clips, interpreted = language, [], False
             if spoken is None:
-                spoken, clips, interpreted = await detect_language(models, wav_path, audio)
+                spoken, clips, interpreted = await detect_language(models, wav_path, audio, turn)
             if spoken is None:
                 reason = why_unclear(clips)
                 if languages is not None:
@@ -850,12 +930,14 @@ async def retranscribe_words(
             if interpreted:
                 return {"language": spoken, "skipped": INTERPRETED, "useWhisper": True}
             steps: dict[str, list[str]] = {}
+            await turn.take()
             try:
                 [words], seconds, holes_filled, loops_checked, _ = await run_cohere_transcribe_2(
                     models, wav_path, spoken, steps=steps
                 )
             except UntimedWordsError as err:
                 return {"language": spoken, "skipped": str(err), "useWhisper": True}
+            turn.release()
             record = await store_words_record(
                 *ingest,
                 s3_upload_key,
@@ -866,11 +948,15 @@ async def retranscribe_words(
                 detected=language is None,
                 holes_filled=holes_filled,
                 loops_checked=loops_checked,
-                total_seconds=time.monotonic() - started,
+                total_seconds=time.monotonic() - started - turn.waited_seconds,
                 steps=steps,
                 language_clips=clips,
             )
+        except Exception as exc:
+            await _free_gpu_after(exc)
+            raise
         finally:
+            turn.release()
             cleanup_attempt_work_dir(work_dir)
 
     if skipped := skip(record["language"]):
@@ -896,12 +982,19 @@ async def retranscribe_clips(
     trusted comes back empty, which keeps the long pass's words.
     """
     ingest = _ingest(storage_location)
+    models = get_model_manager()
+    turn = _gpu_turn(models)
     work_dir = _retranscribe_dir(upload_record_id)
     try:
         wav_path = await fetch_wav(s3_upload_key, ingest, work_dir)
+        await turn.take()
         results, *_ = await run_cohere_transcribe_2(
-            get_model_manager(), wav_path, language, [(start, end) for start, end in clips]
+            models, wav_path, language, [(start, end) for start, end in clips]
         )
         return [[] if transcript_problem(words, language) else words for words in results]
+    except Exception as exc:
+        await _free_gpu_after(exc)
+        raise
     finally:
+        turn.release()
         cleanup_attempt_work_dir(work_dir)

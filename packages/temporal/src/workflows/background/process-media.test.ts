@@ -438,18 +438,22 @@ describe('processMediaWorkflow when annotation fails', () => {
     const scaled = mocks.proxyOptions.filter(
       (o) => o.startToCloseTimeout === '574 minutes',
     );
-    // transcode + createThumbnails, and transcribe.
-    expect(scaled).toHaveLength(3);
+    // transcode + createThumbnails.
+    expect(scaled).toHaveLength(2);
+    // transcribe, which can also wait six hours for its GPU.
+    expect(mocks.proxyOptions).toContainEqual(
+      expect.objectContaining({ startToCloseTimeout: '934 minutes' }),
+    );
   });
 
-  test('gives transcode and createThumbnails the 4K budget, and transcribe the media limit', async () => {
+  test('gives transcode and createThumbnails the 4K budget, and transcribe the media limit and the wait for a GPU', async () => {
     mocks.probe.mockResolvedValue(probe4k('3180'));
 
     await processMediaWorkflow('upload-1');
 
     const timeouts = mocks.proxyOptions.map((o) => o.startToCloseTimeout);
     expect(timeouts.filter((t) => t === '325 minutes')).toHaveLength(2);
-    expect(timeouts.filter((t) => t === '180 minutes')).toHaveLength(1);
+    expect(timeouts.filter((t) => t === '540 minutes')).toHaveLength(1);
   });
 
   test('runs started before the patch still fail the run', async () => {

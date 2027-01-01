@@ -169,10 +169,14 @@ type TranscribeActivities = {
   >;
 };
 
+// A worker takes a job or two ahead of its GPU, and the time limit runs while they
+// wait for the ones before them, which can be all-day recordings.
+const GPU_WAIT_MINUTES = 6 * 60;
+
 function transcribeFor(probeRes: Probe, inRun: boolean) {
   return proxyActivities<TranscribeActivities>({
     cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-    startToCloseTimeout: `${mediaTimeoutMinutes(probeRes)} minutes`,
+    startToCloseTimeout: `${mediaTimeoutMinutes(probeRes) + GPU_WAIT_MINUTES} minutes`,
     heartbeatTimeout: '10 minutes',
     taskQueue: TRANSCRIBE_QUEUE,
     retry: inRun ? OUTAGE_RETRY : { maximumAttempts: WORKER_ACTIVITY_ATTEMPTS },

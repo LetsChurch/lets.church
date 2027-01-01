@@ -29,7 +29,8 @@ async def run_blocking_with_heartbeat(
             done, _ = await asyncio.wait({shielded}, timeout=interval_s)
         except asyncio.CancelledError as exc:
             if pending_cancel is None:
-                pending_cancel = exc
+                # Its frames hold the call, and so what the call fails with.
+                pending_cancel = exc.with_traceback(None)
             if current_task is not None:
                 current_task.uncancel()
             heartbeat(detail)
@@ -39,19 +40,26 @@ async def run_blocking_with_heartbeat(
         if shielded in done:
             break
 
-    if pending_cancel is not None:
-        try:
-            shielded.result()
-        except BaseException:
-            pass
-        raise pending_cancel
+    try:
+        if pending_cancel is not None:
+            try:
+                shielded.result()
+            except BaseException:
+                pass
+            raise pending_cancel
+        return shielded.result()
+    finally:
+        # An error refers to this frame, and these to the error. In that circle, the
+        # memory of a failed GPU call would wait for a garbage collection.
+        del future, shielded, done, pending_cancel
 
-    return shielded.result()
 
-
-def attempt_work_dir(work_dir_base: str, upload_record_id: str, *, attempt: int) -> Path:
-    """Return the work directory isolated to one Temporal activity attempt."""
-    return Path(work_dir_base) / upload_record_id / f"attempt-{attempt}"
+def attempt_work_dir(
+    work_dir_base: str, upload_record_id: str, *, run_id: str | None, attempt: int
+) -> Path:
+    """Return the work directory isolated to one Temporal activity attempt. Two workflows
+    can be on the same upload, such as when its file is replaced, in the same worker."""
+    return Path(work_dir_base) / upload_record_id / f"{run_id}-attempt-{attempt}"
 
 
 def cleanup_attempt_work_dir(work_dir: Path) -> None:

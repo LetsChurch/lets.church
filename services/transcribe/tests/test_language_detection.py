@@ -21,10 +21,15 @@ from temporalio.testing import ActivityEnvironment  # noqa: E402
 
 from src import activities, speech  # noqa: E402
 from src.cohere_transcribe_2 import CohereTranscribe2Error, UntimedWordsError  # noqa: E402
+from src.gpu_turn import GpuTurn, GpuTurns, WorkerStoppingError  # noqa: E402
 from src.language import ClipLanguage  # noqa: E402
 from src.residency import EngineResidency
 
 CLIPS = [ClipLanguage(0.0, 30.0, "de", 0.6, 50, 40, "Utan Jakob folde")]
+
+
+def a_turn() -> GpuTurn:
+    return GpuTurns().turn(lambda _detail: None, lambda _line: None, asyncio.Event().wait)
 
 
 @pytest.fixture
@@ -67,6 +72,8 @@ def recognize(monkeypatch: pytest.MonkeyPatch):
                 (None, "bucket"),
                 "key",
                 activities.ThrottledProgressUpdater("upload"),
+                a_turn(),
+                speech.Saving(),
                 language=language,
                 **{"engine": None, **forced},
             )
@@ -93,6 +100,14 @@ def test_an_editors_language_skips_detection(recognize) -> None:
     result, told = recognize("sv", language="en")
     assert told == ["en"]
     assert result.language == "en"
+
+
+def test_a_stopping_worker_doesnt_send_the_job_to_whisper(recognize) -> None:
+    async def stopping(*_args: Any) -> Any:
+        raise WorkerStoppingError("the worker is stopping")
+
+    with pytest.raises(WorkerStoppingError):
+        recognize(None, detect=stopping)
 
 
 @pytest.mark.parametrize(("detected", "fails"), [(None, False), ("es", False), ("en", True)])
@@ -197,7 +212,7 @@ def test_the_language_comes_from_clips_across_the_recording(monkeypatch) -> None
     monkeypatch.setattr(speech, "blocking", blocking)
     monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 100.0)])
     audio = [0.0] * 100 * speech.SAMPLE_RATE
-    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
+    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio, a_turn())
     language, clips, _ = asyncio.run(detect)
     assert language == "en"
     [(told, spans)] = asked
@@ -210,7 +225,7 @@ def test_the_language_comes_from_clips_across_the_recording(monkeypatch) -> None
 
     asked.clear()
     monkeypatch.setattr(speech, "speech_in", lambda _audio: [])
-    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio)
+    detect = speech.detect_language(cast(Any, models), Path("a.wav"), audio, a_turn())
     assert asyncio.run(detect) == (None, [], False)
     assert asked == []
 
@@ -235,7 +250,7 @@ def heard_in(monkeypatch, untold: str, told: str) -> tuple[speech.HeardLanguage,
     monkeypatch.setattr(speech, "blocking", blocking)
     monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 600.0)])
     audio = [0.0] * 600 * speech.SAMPLE_RATE
-    heard = asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio))
+    heard = asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio, a_turn()))
     return heard, asked, "\n".join(logged)
 
 
@@ -258,7 +273,7 @@ def test_one_clip_with_a_chinese_interpreter_is_enough(monkeypatch) -> None:
         monkeypatch.setattr(speech, "blocking", blocking)
         monkeypatch.setattr(speech, "speech_in", lambda _audio: [(0.0, 120.0 * len(clips) - 95)])
         audio = [0.0] * 600 * speech.SAMPLE_RATE
-        return asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio))
+        return asyncio.run(speech.detect_language(cast(Any, None), Path("a.wav"), audio, a_turn()))
 
     chinese = "我们晓得万事都互相效力,叫爱神的人得益处"
     # The model can also put a space after every character.
@@ -636,6 +651,7 @@ def test_the_whole_activity_finishes_with_either_engine(monkeypatch, tmp_path, o
         yield
 
     models = SimpleNamespace(
+        gpu=GpuTurns(),
         engines=SimpleNamespace(whisper=loaded),
         diarizer=SimpleNamespace(diarize=lambda _audio, segments: (["SPEAKER_00"], {})),
         sat=None,
@@ -697,6 +713,7 @@ def test_whisper_stops_at_a_language_the_run_leaves_out(monkeypatch, tmp_path) -
             "key",
             activities.ThrottledProgressUpdater("upload"),
             tmp_path,
+            speech.Saving(),
             language=None,
             language_clips=[],
             languages=["en"],
@@ -717,7 +734,7 @@ def test_a_dry_run_says_when_whisper_decides(monkeypatch, tmp_path, languages, m
 
     for name, fake in {
         "_ingest": lambda _location: (None, "bucket"),
-        "get_model_manager": lambda: None,
+        "get_model_manager": lambda: SimpleNamespace(gpu=GpuTurns()),
         "load_words_record": nothing,
         "fetch_wav": nothing,
         "read_audio": nothing,
@@ -799,6 +816,7 @@ def keep(monkeypatch: pytest.MonkeyPatch):
                 "key",
                 rejected,
                 [{"words": words[:whisper]}],
+                speech.Saving(),
                 detected=True,
                 forced=forced,
             )

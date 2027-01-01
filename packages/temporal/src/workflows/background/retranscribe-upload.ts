@@ -121,9 +121,9 @@ type RetranscribeActivities = {
 const { retranscribe_words, retranscribe_clips } =
   proxyActivities<RetranscribeActivities>({
     cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-    // Far longer than the longest upload takes. The worker stops a model that
+    // Far longer than the longest upload takes, even after a wait for the GPU. The worker stops a model that
     // hangs, and the heartbeat catches a worker that's gone.
-    startToCloseTimeout: '6 hours',
+    startToCloseTimeout: '12 hours',
     heartbeatTimeout: '10 minutes',
     taskQueue: TRANSCRIBE_QUEUE,
     retry: OUTAGE_RETRY,

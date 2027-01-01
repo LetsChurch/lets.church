@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import threading
+import weakref
 
 import pytest
 
@@ -154,10 +156,11 @@ def test_repeated_cancellation_is_drained_without_finishing_early():
 
 
 def test_attempt_work_directories_are_distinct_and_cleanup_is_isolated(tmp_path):
-    first = attempt_work_dir(str(tmp_path), "upload-123", attempt=1)
-    second = attempt_work_dir(str(tmp_path), "upload-123", attempt=2)
+    first = attempt_work_dir(str(tmp_path), "upload-123", run_id="run", attempt=1)
+    second = attempt_work_dir(str(tmp_path), "upload-123", run_id="run", attempt=2)
+    other = attempt_work_dir(str(tmp_path), "upload-123", run_id="other", attempt=1)
 
-    assert first != second
+    assert len({first, second, other}) == 3
     assert first.parent == second.parent
     first.mkdir(parents=True)
     second.mkdir()
@@ -169,3 +172,46 @@ def test_attempt_work_directories_are_distinct_and_cleanup_is_isolated(tmp_path)
 
     assert not first.exists()
     assert second_marker.read_text() == "second"
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_failed_calls_memory_is_free_at_once(cancelled):
+    class Tensor:
+        pass
+
+    held: list[weakref.ref[Tensor]] = []
+    started, release = threading.Event(), threading.Event()
+
+    def fail():
+        tensor = Tensor()
+        held.append(weakref.ref(tensor))
+        started.set()
+        release.wait(5)
+        raise RuntimeError("out of memory")
+
+    async def scenario():
+        async def job():
+            try:
+                await run_blocking_with_heartbeat(
+                    fail, heartbeat=lambda _detail: None, detail="failing", interval_s=0.01
+                )
+            except asyncio.CancelledError:
+                # While it's still being raised, as when a job gives up its turn.
+                return held[0]() is None
+            except RuntimeError:
+                pass
+            return held[0]() is None
+
+        task = asyncio.create_task(job())
+        await asyncio.to_thread(started.wait, 5)
+        if cancelled:
+            task.cancel()
+            await asyncio.sleep(0.05)
+        release.set()
+        return await task
+
+    gc.disable()
+    try:
+        assert asyncio.run(scenario())
+    finally:
+        gc.enable()

@@ -18,6 +18,7 @@ from .alignment import AlignModel, load_align_model
 from .cohere_transcribe_2 import CohereTranscribe2
 from .diarization import TitanetDiarizer
 from .engines import MODEL
+from .gpu_turn import GpuTurns
 from .punctuation import PunctuationModel
 from .residency import EngineResidency, keep_both_loaded
 
@@ -35,6 +36,7 @@ class ModelManager:
         align_enabled: bool = True,
     ):
         self.device = device
+        self.gpu = GpuTurns()
 
         logger.info(f"Loading faster-whisper model: {whisper_model} ({device}/{compute_type})")
         self.whisper = WhisperModel(whisper_model, device=device, compute_type=compute_type)
