@@ -55,7 +55,12 @@ export function getRouter() {
       posthog.captureException(error);
     },
     Wrap: ({ children }) => (
-      <TrpcProvider queryClient={context.queryClient}>{children}</TrpcProvider>
+      <TrpcProvider
+        queryClient={context.queryClient}
+        trpcClient={context.trpcClient}
+      >
+        {children}
+      </TrpcProvider>
     ),
   });
 

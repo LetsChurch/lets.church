@@ -19,7 +19,10 @@ export function getRouter() {
     scrollRestoration: true,
     context,
     Wrap: ({ children }) => (
-      <TrpcProvider queryClient={context.queryClient}>
+      <TrpcProvider
+        queryClient={context.queryClient}
+        trpcClient={context.trpcClient}
+      >
         <LocalSync>{children}</LocalSync>
       </TrpcProvider>
     ),

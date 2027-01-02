@@ -85,44 +85,53 @@ const STREAMING_PATHS = new Set([
   'dashboard.admin.evaluateLlmModel',
 ]);
 
-export const trpcClient = createTRPCClient<AppRouter>({
-  links: [
-    splitLink({
-      condition: (op) => STREAMING_PATHS.has(op.path),
-      // One call per request: a batch shares a single HTTP request, so
-      // aborting one answer (a new query, StrictMode's remount) couldn't stop
-      // it server-side.
-      true: httpBatchStreamLink({ ...sharedLinkOpts, maxItems: 1 }),
-      false: splitLink({
-        // The player's last report goes out as the page closes: at once, since
-        // a batch waits for a timer that may never run, and with `keepalive`,
-        // or the browser would cancel it.
-        condition: (op) => op.path === 'media.recordViewSeconds',
-        true: httpLink({
-          ...sharedLinkOpts,
-          fetch: (url, options) =>
-            sharedLinkOpts.fetch(url, { ...options, keepalive: true }),
+const createClient = () =>
+  createTRPCClient<AppRouter>({
+    links: [
+      splitLink({
+        condition: (op) => STREAMING_PATHS.has(op.path),
+        // One call per request: a batch shares a single HTTP request, so
+        // aborting one answer (a new query, StrictMode's remount) couldn't stop
+        // it server-side.
+        true: httpBatchStreamLink({ ...sharedLinkOpts, maxItems: 1 }),
+        false: splitLink({
+          // The player's last report goes out as the page closes: at once, since
+          // a batch waits for a timer that may never run, and with `keepalive`,
+          // or the browser would cancel it.
+          condition: (op) => op.path === 'media.recordViewSeconds',
+          true: httpLink({
+            ...sharedLinkOpts,
+            fetch: (url, options) =>
+              sharedLinkOpts.fetch(url, { ...options, keepalive: true }),
+          }),
+          false: httpBatchLink(sharedLinkOpts),
         }),
-        false: httpBatchLink(sharedLinkOpts),
       }),
-    }),
-  ],
-});
+    ],
+  });
+
+/** The browser's client. On the server, each page has its own: `getContext`. */
+export const trpcClient = createClient();
 
 /**
  * Context for tanstack start related to trpc and react-query
- * Creates a fresh QueryClient per request to prevent state pollution in SSR
+ * Creates a fresh QueryClient per request to prevent state pollution in SSR,
+ * and a fresh tRPC client: calls made at the same moment share one request,
+ * so with a shared client one visitor's calls would go out with another's
+ * session.
  */
 export function getContext() {
   const queryClient = createQueryClient();
+  const client = typeof window === 'undefined' ? createClient() : trpcClient;
 
   const trpcQueryProxy = createTRPCOptionsProxy({
-    client: trpcClient,
+    client,
     queryClient: queryClient,
   });
 
   return {
     queryClient,
+    trpcClient: client,
     trpc: trpcQueryProxy,
   };
 }
@@ -133,12 +142,14 @@ export function getContext() {
 export function Provider({
   children,
   queryClient,
+  trpcClient: client,
 }: {
   children: React.ReactNode;
   queryClient: QueryClient;
+  trpcClient: typeof trpcClient;
 }) {
   return (
-    <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+    <TRPCProvider trpcClient={client} queryClient={queryClient}>
       {children}
     </TRPCProvider>
   );

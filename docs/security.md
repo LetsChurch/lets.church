@@ -108,6 +108,12 @@ client-supplied id. Don't let a client choose which resource a write targets
 Don't infer "this user can see it" from a user-scoped join row they were able to
 create. Centralize the access predicate so call sites can't drift.
 
+While the server renders a page, its tRPC calls carry the visitor's cookie, and
+calls made at the same moment share one request. So each page gets its own client
+from `getContext` (`trpc/react.tsx`, in both apps). Never use the module's
+`trpcClient` in code that runs during rendering on the server: one visitor's calls
+could go out with another's session.
+
 Example: dashboard multipart uploads (`dashboard.channels.createMultipartUpload`
 / `finalizeMultipartUpload`) check the permission for the kind of upload. Media
 needs `canEdit`, or `canUpload` on the caller's own record that has no file

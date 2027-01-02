@@ -34,19 +34,23 @@ import {
 } from '@/local/chapter-cache';
 import { precacheTranslation } from '@/local/precache';
 import { recordReading, useChapterMarks } from '@/local/store';
-import { trpcClient, useTRPC } from '@/trpc/react';
+import { useTRPC, useTRPCClient } from '@/trpc/react';
 
 type Trpc = ReturnType<typeof useTRPC>;
+type TrpcClient = ReturnType<typeof useTRPCClient>;
 type CrossRefs = Awaited<
-  ReturnType<typeof trpcClient.bible.chapterCrossReferences.query>
+  ReturnType<TrpcClient['bible']['chapterCrossReferences']['query']>
 >;
 
 // Cross-references power the OT-quotation overlays — an enhancement, not core
 // reading. Wrap the query so it never rejects: offline (or any failure) it
 // resolves to an empty map and the chapter still renders. Reuses the tRPC
 // queryKey so the loader prefetch and the component's read share one cache entry.
+// `client` is the page's own: on the server, the module's would be shared by all
+// readers.
 function crossRefsQueryOptions(
   trpc: Trpc,
+  client: TrpcClient,
   params: { book: string; chapter: number; translation?: string },
 ) {
   const opts = trpc.bible.chapterCrossReferences.queryOptions(params);
@@ -54,7 +58,7 @@ function crossRefsQueryOptions(
     queryKey: opts.queryKey,
     queryFn: async (): Promise<CrossRefs> => {
       try {
-        return await trpcClient.bible.chapterCrossReferences.query(params);
+        return await client.bible.chapterCrossReferences.query(params);
       } catch {
         return {} as CrossRefs;
       }
@@ -76,7 +80,11 @@ export const Route = createFileRoute('/bible/$book/$chapter')({
     translation: search.translation,
     view: search.view,
   }),
-  loader: async ({ context: { queryClient, trpc }, params, deps }) => {
+  loader: async ({
+    context: { queryClient, trpc, trpcClient },
+    params,
+    deps,
+  }) => {
     const book = bookBySlug(params.book);
     const chapter = Number(params.chapter);
     if (
@@ -124,7 +132,7 @@ export const Route = createFileRoute('/bible/$book/$chapter')({
         chapterQueryOptions({ book: params.book, chapter, translationId }),
       ),
       queryClient.ensureQueryData(
-        crossRefsQueryOptions(trpc, {
+        crossRefsQueryOptions(trpc, trpcClient, {
           book: params.book,
           chapter,
           translation: translationId,
@@ -250,6 +258,7 @@ function Reader() {
   const { v, translation, view, fromSearch, fromTranslation } =
     Route.useSearch();
   const trpc = useTRPC();
+  const trpcClient = useTRPCClient();
   const navigate = useNavigate();
   // Start point of an in-progress touch, for the mobile swipe-to-page gesture.
   const swipeStart = useRef<{ x: number; y: number } | null>(null);
@@ -323,7 +332,7 @@ function Reader() {
   // Cross-references for the chapter — power the OT-quotation tooltips. Resilient
   // (returns {} offline / on failure) so the reader still renders without them.
   const { data: crossRefs } = useSuspenseQuery(
-    crossRefsQueryOptions(trpc, {
+    crossRefsQueryOptions(trpc, trpcClient, {
       book: bookSlug,
       chapter: chapterNum,
       translation: currentTranslation,

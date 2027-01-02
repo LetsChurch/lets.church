@@ -10,7 +10,8 @@ import superjson from 'superjson';
 
 import type { AppRouter } from '@/trpc';
 
-export const { TRPCProvider, useTRPC } = createTRPCContext<AppRouter>();
+export const { TRPCProvider, useTRPC, useTRPCClient } =
+  createTRPCContext<AppRouter>();
 
 function getUrl() {
   const base =
@@ -34,21 +35,28 @@ const getIncomingHeaders = createIsomorphicFn()
     return headers;
   });
 
-export const trpcClient = createTRPCClient<AppRouter>({
-  links: [
-    httpBatchLink({
-      transformer: superjson,
-      url: getUrl(),
-      headers: () => getIncomingHeaders(),
-      fetch(url, options) {
-        return fetch(url, { ...options, credentials: 'include' });
-      },
-    }),
-  ],
-});
+const createClient = () =>
+  createTRPCClient<AppRouter>({
+    links: [
+      httpBatchLink({
+        transformer: superjson,
+        url: getUrl(),
+        headers: () => getIncomingHeaders(),
+        fetch(url, options) {
+          return fetch(url, { ...options, credentials: 'include' });
+        },
+      }),
+    ],
+  });
 
-// Fresh QueryClient + tRPC proxy per request to avoid SSR state pollution.
+/** The browser's client. On the server, each page has its own: `getContext`. */
+export const trpcClient = createClient();
+
+// Fresh QueryClient + tRPC client per request to avoid SSR state pollution.
+// Calls made at the same moment share one request, so with a shared client one
+// reader's calls would go out with another's session.
 export function getContext() {
+  const client = typeof window === 'undefined' ? createClient() : trpcClient;
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { staleTime: 60_000 },
@@ -58,22 +66,24 @@ export function getContext() {
   });
 
   const trpc = createTRPCOptionsProxy({
-    client: trpcClient,
+    client,
     queryClient,
   });
 
-  return { queryClient, trpc };
+  return { queryClient, trpc, trpcClient: client };
 }
 
 export function Provider({
   children,
   queryClient,
+  trpcClient: client,
 }: {
   children: React.ReactNode;
   queryClient: QueryClient;
+  trpcClient: typeof trpcClient;
 }) {
   return (
-    <TRPCProvider trpcClient={trpcClient} queryClient={queryClient}>
+    <TRPCProvider trpcClient={client} queryClient={queryClient}>
       {children}
     </TRPCProvider>
   );
