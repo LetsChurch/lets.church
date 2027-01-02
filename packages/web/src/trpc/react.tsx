@@ -45,6 +45,14 @@ const getIncomingHeaders = createIsomorphicFn()
   });
 
 /**
+ * While rendering on the server, the signal of the request for the page. It
+ * aborts when the visitor leaves.
+ */
+const getPageSignal = createIsomorphicFn()
+  .client((): AbortSignal | undefined => undefined)
+  .server((): AbortSignal | undefined => getRequest().signal);
+
+/**
  * This trpc client uses the above getIncomingHeaders function to properly set
  * headers.
  */
@@ -85,6 +93,8 @@ const STREAMING_PATHS = new Set([
   'dashboard.admin.evaluateLlmModel',
 ]);
 
+const UNBATCHED_SEARCHES = new Set(['search.hybridSearch', 'search.suggest']);
+
 const createClient = () =>
   createTRPCClient<AppRouter>({
     links: [
@@ -104,7 +114,24 @@ const createClient = () =>
             fetch: (url, options) =>
               sharedLinkOpts.fetch(url, { ...options, keepalive: true }),
           }),
-          false: httpBatchLink(sharedLinkOpts),
+          // These stop when the visitor leaves. They're sent alone, since
+          // leaving a batch wouldn't stop the other calls in it.
+          false: splitLink({
+            condition: (op) => UNBATCHED_SEARCHES.has(op.path),
+            true: httpLink({
+              ...sharedLinkOpts,
+              fetch: (url, options) => {
+                const page = getPageSignal();
+                // Only on the server: older browsers lack `AbortSignal.any`.
+                const signal =
+                  page && options?.signal
+                    ? AbortSignal.any([page, options.signal])
+                    : (page ?? options?.signal);
+                return sharedLinkOpts.fetch(url, { ...options, signal });
+              },
+            }),
+            false: httpBatchLink(sharedLinkOpts),
+          }),
         }),
       }),
     ],

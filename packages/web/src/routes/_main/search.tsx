@@ -112,7 +112,7 @@ export const Route = createFileRoute('/_main/search')({
     dateEnd: search.dateEnd,
     skipLogging: search.skipLogging,
   }),
-  loader: async ({ context, deps }) => {
+  loader: async ({ context, deps, preload }) => {
     // Run the search when there's a query OR any facet (a facet-only browse,
     // e.g. a `?bibleRefs=[...]` link with no `q`, still returns results).
     const hasFacets =
@@ -141,7 +141,7 @@ export const Route = createFileRoute('/_main/search')({
             dateLte: deps.dateEnd,
             skipLogging: deps.skipLogging,
           },
-          { getNextPageParam: getNextCursor },
+          { getNextPageParam: getNextCursor, trpc: { abortOnUnmount: true } },
         ),
         // Search requests are expensive and should never multiply themselves
         // after a server or network failure.
@@ -186,7 +186,11 @@ export const Route = createFileRoute('/_main/search')({
         };
       }
 
-      void context.queryClient.prefetchInfiniteQuery(searchOptions);
+      // Not when someone only points at a link: a search is costly, and nothing
+      // would stop one they don't go on to open.
+      if (!preload) {
+        void context.queryClient.prefetchInfiniteQuery(searchOptions);
+      }
       return {
         query: deps.q,
         firstResultThumbnailUrl: null,
@@ -536,7 +540,12 @@ function SearchResults({ q }: { q: string }) {
         dateLte: dateEnd,
         skipLogging,
       },
-      { getNextPageParam: getNextCursor, initialCursor: 0 },
+      {
+        getNextPageParam: getNextCursor,
+        initialCursor: 0,
+        // Stops a search once another replaces it.
+        trpc: { abortOnUnmount: true },
+      },
     ),
     // Changing a filter (channel, date, sort) re-keys this query. Keep the
     // previous results + facets on screen while the new ones load instead of
@@ -588,7 +597,12 @@ function SearchResults({ q }: { q: string }) {
         skipLogging,
         deep: true,
       },
-      { getNextPageParam: getNextCursor, initialCursor: 0 },
+      {
+        getNextPageParam: getNextCursor,
+        initialCursor: 0,
+        // Stops a search once another replaces it.
+        trpc: { abortOnUnmount: true },
+      },
     ),
     enabled: wantDeep,
     retry: false,

@@ -502,6 +502,27 @@ describe('search_sermons languages', () => {
     // A language filter alone counts as a filter; it has no did-you-mean.
     expect(result.unmatchedFilters).toEqual([]);
   });
+
+  it("doesn't call a filter unmatched when its lookup fails", async () => {
+    const caller = fakeCaller({
+      search: {
+        hybridSearch: vi.fn(async () => emptyResult),
+        suggest: vi.fn(async () => {
+          throw new TRPCError({ code: 'TOO_MANY_REQUESTS' });
+        }),
+      },
+    });
+
+    const result = await handlers.searchSermons(caller, {
+      query: 'grace',
+      speakers: ['Jane Doe'],
+      sort: 'relevance',
+      limit: 10,
+      offset: 0,
+    });
+
+    expect(result.unmatchedFilters).toEqual([]);
+  });
 });
 
 describe('find_filter_values languages', () => {

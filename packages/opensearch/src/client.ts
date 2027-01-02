@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { Client } from '@opensearch-project/opensearch';
 import waitOn from 'wait-on';
 import { z } from 'zod';
@@ -52,6 +54,45 @@ export async function waitForOpenSearch() {
 export type OsQuery = Record<string, unknown>;
 export type OsMsearchItem = Record<string, unknown>;
 
+const visitorSignal = new AsyncLocalStorage<AbortSignal>();
+
+/**
+ * Run searches for a visitor who may leave. Once `signal` aborts, the searches
+ * `run` makes with `osSearch` and `osMsearch` are cancelled, in OpenSearch too
+ * (it stops a search whose connection closes), and no new ones start. They also
+ * aren't retried: one that timed out is most likely slow because OpenSearch is
+ * overloaded, and the client's three retries would make that worse.
+ */
+export function withVisitorSignal<T>(
+  signal: AbortSignal,
+  run: () => Promise<T>,
+): Promise<T> {
+  return visitorSignal.run(signal, run);
+}
+
+type Cancellable<T> = PromiseLike<T> & { abort: () => unknown };
+
+/** `start`, cancelled when the visitor it's for leaves. */
+export async function forVisitor<T>(
+  start: (options: { maxRetries?: number }) => Cancellable<T>,
+): Promise<T> {
+  const signal = visitorSignal.getStore();
+  if (!signal) return await start({});
+  signal.throwIfAborted();
+  const request = start({ maxRetries: 0 });
+  const abort = () => {
+    // Returning the request would make Node throw its error uncaught: it treats
+    // what a listener returns as a promise.
+    request.abort();
+  };
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    return await request;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
 // Transport wrappers that hide OpenSearch's request `body` wrapping and its
 // `{ body, statusCode, ... }` response envelope, returning the response body in
 // the flattened shape our zod schemas already expect (matching the previous
@@ -65,13 +106,17 @@ export async function osSearch(
   },
 ): Promise<Record<string, unknown>> {
   const { index, scroll, search_pipeline, ...body } = params;
-  const res = await client.search({ index, scroll, search_pipeline, body });
+  const res = await forVisitor((options) =>
+    client.search({ index, scroll, search_pipeline, body }, options),
+  );
   return res.body as Record<string, unknown>;
 }
 
 export async function osMsearch(
   searches: Array<OsMsearchItem>,
 ): Promise<Record<string, unknown>> {
-  const res = await client.msearch({ body: searches });
+  const res = await forVisitor((options) =>
+    client.msearch({ body: searches }, options),
+  );
   return res.body as Record<string, unknown>;
 }

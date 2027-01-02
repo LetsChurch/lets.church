@@ -50,6 +50,7 @@ vi.mock('@letschurch/opensearch', async () => {
     mergeParagraphSnippets: vi.fn(),
     msearchChannels: vi.fn(),
     osMsearch: async () => ({}),
+    withVisitorSignal: (_signal: AbortSignal, run: () => unknown) => run(),
     runMediaFacets: async () => null,
     runMediaHybridSearch: async (query: { queryVector?: Array<number> }) => ({
       // How the search ran, where a test can see it.

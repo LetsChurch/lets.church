@@ -13,6 +13,7 @@ export {
   osMsearch,
   osSearch,
   waitForOpenSearch,
+  withVisitorSignal,
 } from './client';
 export * from './media-search';
 export {

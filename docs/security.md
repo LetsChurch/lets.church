@@ -185,6 +185,15 @@ first charge at once could otherwise leave none of them the rest. lets.bible doe
 this for its verse-finder (`enforceAnswerClientUpgrade`,
 `enforceAnswerQuestionUpgrade`, `returnAnswerCharge`).
 
+A limit per client can't stop a scraper with thousands of addresses, so the
+search itself is bounded too. `searchGate` (`src/util/search-gate.ts`) caps how
+many anonymous `search.hybridSearch` calls each web server runs at once, lets a
+few wait, and turns away the rest with a 429. `suggestGate` does the same for the
+search bar's suggestions. Every search stops when its visitor leaves or one of
+its queries fails: `searchForVisitor` cancels its OpenSearch queries, and they
+aren't retried. In the browser, a search query needs `trpc: { abortOnUnmount:
+true }` to stop when another replaces it.
+
 Per-client limiters key on the trusted client IP, grouped with `clientNetwork`
 (`@letschurch/util/request-ip`): an IPv4 address stands for itself, and an IPv6
 address for its /64, which one host usually holds whole and could otherwise

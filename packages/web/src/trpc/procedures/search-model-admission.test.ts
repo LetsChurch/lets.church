@@ -32,6 +32,7 @@ const mocks = vi.hoisted(() => ({
   parseSearchQuery: vi.fn(),
   runMediaHybridSearch: vi.fn(),
   shouldWarmEmbed: vi.fn(),
+  suggestMediaPalette: vi.fn(),
 }));
 
 vi.mock('@letschurch/db', () => ({
@@ -58,7 +59,8 @@ vi.mock('@letschurch/opensearch', () => {
     runMediaFacets: vi.fn(),
     runMediaFilterSearch: vi.fn(),
     runMediaHybridSearch: mocks.runMediaHybridSearch,
-    suggestMediaPalette: vi.fn(),
+    suggestMediaPalette: mocks.suggestMediaPalette,
+    withVisitorSignal: (_signal: AbortSignal, run: () => unknown) => run(),
   };
 });
 vi.mock('@/ai/abuse-control', () => ({
@@ -288,6 +290,21 @@ describe('public search model admission', () => {
     expect(mocks.runMediaHybridSearch).not.toHaveBeenCalled();
     expect(ctx.resHeaders.get('Cache-Control')).toBe('no-store');
     expect(ctx.resHeaders.get('Retry-After')).toBe('13');
+  });
+
+  it('says so when suggestions are busy, and finds none when they fail', async () => {
+    const suggest = () =>
+      searchRouter.createCaller(callerContext()).suggest({ q: 'grace' });
+    const slow = Promise.withResolvers<never>();
+    mocks.suggestMediaPalette.mockReturnValue(slow.promise);
+    const taken = Array.from({ length: 12 }, suggest);
+    await expect(suggest()).rejects.toMatchObject({
+      code: 'TOO_MANY_REQUESTS',
+    });
+
+    const none = { titles: [], facetGroups: [] };
+    slow.reject(new Error('OpenSearch is down'));
+    await expect(Promise.all(taken)).resolves.toEqual(taken.map(() => none));
   });
 
   it('rejects suggestions before invoking the completion cache helper', async () => {

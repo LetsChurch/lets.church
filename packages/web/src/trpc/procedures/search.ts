@@ -32,6 +32,7 @@ import { escapeHtml } from '@/util/html-escape';
 import logger from '@/util/logger';
 import { isChannelRoutable } from '@/util/media-visibility';
 import { getQueryEmbeddingCached, shouldWarmEmbed } from '@/util/query-embed';
+import { searchForVisitor, searchGate, suggestGate } from '@/util/search-gate';
 import {
   recordShownResults,
   signSearchReceipt,
@@ -459,6 +460,9 @@ async function channelSlugsToIds(slugs: string[]): Promise<string[]> {
   return channels.map((c) => c.id);
 }
 
+// Longer than anyone types while looking at suggestions.
+const MAX_SUGGEST_CHARS = 200;
+
 export const searchProcedures = {
   ...searchAiProcedures,
   getUploadThumbnail: publicProcedure
@@ -537,8 +541,14 @@ export const searchProcedures = {
       } = input;
 
       // Search is intentionally public, but each request fans out into several
-      // OpenSearch operations. Bound sustained anonymous traffic per client;
-      // authenticated sessions remain unrestricted.
+      // OpenSearch operations. Bound sustained anonymous traffic per client, and
+      // all of it together (`searchGate`); authenticated sessions remain
+      // unrestricted.
+      const { signal } = ctx.req;
+      const searchOpenSearch = <T>(run: () => Promise<T>) =>
+        ctx.session
+          ? searchForVisitor(signal, run)
+          : searchGate.run(signal, () => searchForVisitor(signal, run));
       let chargeEmbedding: (() => Promise<void>) | undefined;
       if (!ctx.session) {
         const rateLimit = await enforceSearchRateLimit({
@@ -635,32 +645,34 @@ export const searchProcedures = {
           };
         }
 
-        const [filtered, facets] = await Promise.all([
-          runMediaFilterSearch({
-            channelIds,
-            publishedAt,
-            bibleRefs,
-            bibleBooks,
-            speakers,
-            languages,
-            from: cursor,
-            size: limit,
-            sort: hybridSort ?? [{ publishedAt: 'desc' }],
-          }),
-          cursor === 0
-            ? runMediaFacets({
-                lexicalText: '',
-                channelIds,
-                publishedAt,
-                bibleRefs,
-                bibleBooks,
-                speakers,
-                languages,
-                // Unused for a filter-only facet body; satisfies the arg type.
-                queryVector: [],
-              }).catch(() => null)
-            : Promise.resolve(null),
-        ]);
+        const [filtered, facets] = await searchOpenSearch(() =>
+          Promise.all([
+            runMediaFilterSearch({
+              channelIds,
+              publishedAt,
+              bibleRefs,
+              bibleBooks,
+              speakers,
+              languages,
+              from: cursor,
+              size: limit,
+              sort: hybridSort ?? [{ publishedAt: 'desc' }],
+            }),
+            cursor === 0
+              ? runMediaFacets({
+                  lexicalText: '',
+                  channelIds,
+                  publishedAt,
+                  bibleRefs,
+                  bibleBooks,
+                  speakers,
+                  languages,
+                  // Unused for a filter-only facet body; satisfies the arg type.
+                  queryVector: [],
+                }).catch(() => null)
+              : Promise.resolve(null),
+          ]),
+        );
 
         const uploadIds = filtered.hits.map((h) => h._id);
         // For a verse facet, surface the transcript paragraphs that actually
@@ -738,50 +750,52 @@ export const searchProcedures = {
       // overview already provides. BM25's `minimum_should_match` is the relevance
       // gate now (no lexical match → no results). The structured LLM parse +
       // related searches stay decoupled in `searchMeta`.
-      const [hybrid, facets, channelsRaw] = await Promise.all([
-        runMediaHybridSearch({
-          lexicalText: q,
-          quotes: quoteList,
-          channelIds,
-          publishedAt,
-          bibleRefs,
-          bibleBooks,
-          speakers,
-          languages,
-          from: cursor,
-          size: limit,
-          sort: hybridSort,
-          // Present only on the deep fallback pass → hybrid path; null keeps the
-          // instant list a pure-BM25 query (no embed, no kNN, no cold-graph tail).
-          queryVector: queryVector ?? undefined,
-          // Nested inner_hits materialize paragraph sources on the OpenSearch
-          // heap. Keep the eager page bounded; more transcript context can be
-          // loaded from the media page without multiplying every search cost.
-          innerHitsSize: 3,
-          knnInnerHitsSize: 1,
-        }),
-        // All facet lists (channels, speakers, verses, years) with leave-one-out
-        // scoping: each facet drops its OWN selection but respects the others, so
-        // (e.g.) scoping to a channel narrows the speaker/verse/year facets to that
-        // channel while the channel facet still lists alternatives. Every offered
-        // option is guaranteed to return results when combined with the current
-        // selections. The result set is still the AND of all selections (the main
-        // lexical query above). Only page 0 consumes the facets, so skip on later
-        // pages. Facets are computed lexically (BM25 min_score floor) — no vector.
-        cursor === 0
-          ? runMediaFacets({
-              lexicalText: q,
-              quotes: quoteList,
-              channelIds,
-              publishedAt,
-              bibleRefs,
-              bibleBooks,
-              speakers,
-              languages,
-            }).catch(() => null)
-          : Promise.resolve(null),
-        osMsearch(msearchChannels(q, 0, 10)),
-      ]);
+      const [hybrid, facets, channelsRaw] = await searchOpenSearch(() =>
+        Promise.all([
+          runMediaHybridSearch({
+            lexicalText: q,
+            quotes: quoteList,
+            channelIds,
+            publishedAt,
+            bibleRefs,
+            bibleBooks,
+            speakers,
+            languages,
+            from: cursor,
+            size: limit,
+            sort: hybridSort,
+            // Present only on the deep fallback pass → hybrid path; null keeps the
+            // instant list a pure-BM25 query (no embed, no kNN, no cold-graph tail).
+            queryVector: queryVector ?? undefined,
+            // Nested inner_hits materialize paragraph sources on the OpenSearch
+            // heap. Keep the eager page bounded; more transcript context can be
+            // loaded from the media page without multiplying every search cost.
+            innerHitsSize: 3,
+            knnInnerHitsSize: 1,
+          }),
+          // All facet lists (channels, speakers, verses, years) with leave-one-out
+          // scoping: each facet drops its OWN selection but respects the others, so
+          // (e.g.) scoping to a channel narrows the speaker/verse/year facets to that
+          // channel while the channel facet still lists alternatives. Every offered
+          // option is guaranteed to return results when combined with the current
+          // selections. The result set is still the AND of all selections (the main
+          // lexical query above). Only page 0 consumes the facets, so skip on later
+          // pages. Facets are computed lexically (BM25 min_score floor) — no vector.
+          cursor === 0
+            ? runMediaFacets({
+                lexicalText: q,
+                quotes: quoteList,
+                channelIds,
+                publishedAt,
+                bibleRefs,
+                bibleBooks,
+                speakers,
+                languages,
+              }).catch(() => null)
+            : Promise.resolve(null),
+          osMsearch(msearchChannels(q, 0, 10)),
+        ]),
+      );
 
       const channelFacetBuckets = facets?.channels ?? [];
       const speakerFacetBuckets = facets?.speakers ?? [];
@@ -1096,19 +1110,26 @@ export const searchProcedures = {
   // slot in here later for the empty-`q` zero-state; see docs/search-scaling-guide.md.)
   suggest: publicProcedure
     .input(z.object({ q: z.string() }))
-    .query(async ({ input }) => {
+    .query(async ({ input, ctx }) => {
       const empty: SuggestResult = { titles: [], facetGroups: [] };
-      const trimmed = input.q.trim();
+      const trimmed = input.q.trim().slice(0, MAX_SUGGEST_CHARS);
       if (!trimmed) return empty;
 
       try {
         // Over-fetch (perGroup) so the relevance reorder has candidates beyond the
         // top-by-count; rank against the typed query, then trim to the display cap.
-        const palette = await suggestMediaPalette({
-          query: trimmed,
-          titleSize: 6,
-          perGroup: 15,
-        });
+        const { signal } = ctx.req;
+        const run = () =>
+          searchForVisitor(signal, () =>
+            suggestMediaPalette({
+              query: trimmed,
+              titleSize: 6,
+              perGroup: 15,
+            }),
+          );
+        const palette = await (ctx.session
+          ? run()
+          : suggestGate.run(signal, run));
         const cap = 6;
         // Single batched Postgres read resolves all channel buckets to slug/name/avatar.
         const groups: SuggestFacetGroup[] = [
@@ -1238,11 +1259,13 @@ export const searchProcedures = {
               facetMatchScore(a.rows[0].label, trimmed),
           );
         return { titles: palette.titles, facetGroups } satisfies SuggestResult;
-      } catch (err) {
+      } catch (error) {
+        // Busy isn't the same as no matches: callers would take it for an answer.
+        if (error instanceof TRPCError) throw error;
         moduleLogger.warn(
           {
             context: {
-              error: err instanceof Error ? err.message : String(err),
+              error: error instanceof Error ? error.message : String(error),
               q: trimmed,
             },
           },

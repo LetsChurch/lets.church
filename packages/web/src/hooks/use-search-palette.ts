@@ -52,10 +52,16 @@ export function useSearchPalette(
   const [debounced] = useDebounce(query.trim(), 150);
 
   const { data, isPlaceholderData } = useQuery({
-    ...trpc.search.suggest.queryOptions({ q: debounced }),
+    ...trpc.search.suggest.queryOptions(
+      { q: debounced },
+      // Stops the query for what was typed before.
+      { trpc: { abortOnUnmount: true } },
+    ),
     enabled: enabled && debounced.length > 0,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
+    // It fails when the server is busy.
+    retry: false,
   });
 
   return data

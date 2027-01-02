@@ -249,10 +249,10 @@ async function findUnmatchedFilters(
         candidate.kind === 'channel'
           ? candidate.value.replace(/[-_]+/g, ' ')
           : candidate.value;
-      const values = filterValuesFromSuggest(
-        await caller.search.suggest({ q }),
-        5,
-      );
+      // The search itself went fine, so without an answer here say nothing.
+      const suggestions = await caller.search.suggest({ q }).catch(() => null);
+      if (!suggestions) return null;
+      const values = filterValuesFromSuggest(suggestions, 5);
       const near =
         candidate.kind === 'speaker' ? values.speakers : values.channels;
       if (near.some((n) => n.value === candidate.value)) return null;

@@ -14,6 +14,10 @@ import { useTRPC } from '@/trpc/react';
 import { cn } from '@/util/cn';
 import { formatTime } from '@/util/format';
 import { getNextCursor } from '@/util/next-cursor';
+import {
+  isTooManyRequestsError,
+  SEARCH_RATE_LIMIT_MESSAGE,
+} from '@/util/search-rate-limit-error';
 
 type TranscriptSegment = {
   start: number;
@@ -90,7 +94,7 @@ export const Route = createFileRoute('/embed/channel/$slug')({
             sort: deps.sort,
             dateRange: deps.dateRange,
           },
-          { getNextPageParam: getNextCursor },
+          { getNextPageParam: getNextCursor, trpc: { abortOnUnmount: true } },
         ),
       );
       await Promise.all([channelPromise, searchPromise]);
@@ -430,6 +434,7 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
 
   const {
     data: searchData,
+    error,
     fetchNextPage,
     hasNextPage,
     isFetchingNextPage,
@@ -443,8 +448,14 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
         sort: search.sort,
         dateRange: search.dateRange,
       },
-      { getNextPageParam: getNextCursor, initialCursor: 0 },
+      {
+        getNextPageParam: getNextCursor,
+        initialCursor: 0,
+        trpc: { abortOnUnmount: true },
+      },
     ),
+    // As on the search page: a busy or failed search shouldn't multiply itself.
+    retry: false,
   });
   useRecordShownResults(
     searchData?.pages,
@@ -457,7 +468,7 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
       (entries) => {
         const target = entries[0];
         if (target?.isIntersecting) {
-          if (hasNextPage && !isFetchingNextPage) {
+          if (hasNextPage && !isFetchingNextPage && error == null) {
             fetchNextPage();
           }
         }
@@ -476,7 +487,7 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
     return () => {
       observer.disconnect();
     };
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+  }, [error, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   // Add click handler to intercept internal links and open externally
   useEffect(() => {
@@ -511,6 +522,12 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
       return [];
     }) ?? [];
 
+  const errorMessage =
+    error &&
+    (isTooManyRequestsError(error)
+      ? SEARCH_RATE_LIMIT_MESSAGE
+      : 'Please wait a moment and try again.');
+
   return (
     <div className="space-y-6">
       {isPending ? (
@@ -520,11 +537,23 @@ function SearchResults({ q, channelSlug }: { q: string; channelSlug: string }) {
           {items.map((item) => (
             <Result key={item.id} item={item} />
           ))}
+          {errorMessage ? (
+            <div className="text-sm text-gray-600" role="status">
+              {errorMessage}{' '}
+              <button
+                type="button"
+                className="cursor-pointer underline"
+                onClick={() => void fetchNextPage()}
+              >
+                Load more
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : (
         <EmptyState
-          emptyTitle="No matches found"
-          emptyBody="Try rephrasing your search query"
+          emptyTitle={error ? 'Search could not be loaded' : 'No matches found'}
+          emptyBody={errorMessage ?? 'Try rephrasing your search query'}
           variant="error"
         />
       )}
